@@ -486,12 +486,17 @@ type Ready = std::sync::Arc<
         + Sync,
 >;
 
+type BbsReady = std::sync::Arc<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> + Send + Sync,
+>;
+
 struct Running {
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<anyhow::Result<()>>,
     /// Ask the relay a directory query as BBS's stream would.
     ask: Ask,
     ready: Ready,
+    bbs_ready: BbsReady,
 }
 
 impl Running {
@@ -503,6 +508,7 @@ impl Running {
         let adapter = Adapter::open(settings, store, opts).unwrap();
         let ask: Ask = std::sync::Arc::new(adapter.remote_directory_asker());
         let ready: Ready = std::sync::Arc::new(adapter.relay_ready());
+        let bbs_ready: BbsReady = std::sync::Arc::new(adapter.bbs_ready());
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(adapter.run(async {
             let _ = stopped.await;
@@ -512,6 +518,7 @@ impl Running {
             task,
             ask,
             ready,
+            bbs_ready,
         }
     }
 
@@ -1156,14 +1163,22 @@ async fn a_directory_query_without_bbs_says_the_home_is_offline() {
 // ---- remote directories --------------------------------------------------------
 
 /// BBS's `RemoteDirectory` as human `will`, in the background, once BBS has
-/// the adapter's stream (until then BBS says the integration is not
+/// `adapter`'s stream (until then BBS says the integration is not
 /// connected).
 fn remote_directory(
     bbs: &Bbs,
+    adapter: &Running,
     req: proto::RemoteDirectoryRequest,
 ) -> JoinHandle<anyhow::Result<proto::RemoteDirectoryResponse>> {
     let addr = bbs.main.to_string();
+    let ready = adapter.bbs_ready.clone();
     tokio::spawn(async move {
+        assert!(
+            timeout(WAIT, ready())
+                .await
+                .expect("the adapter connects to BBS in time"),
+            "the adapter stopped before connecting to BBS"
+        );
         let remote = backend::Remote::connect(
             &addr,
             service::Caller {
@@ -1173,19 +1188,7 @@ fn remote_directory(
         )
         .await
         .unwrap();
-        let mut b = backend::Backend::Remote(remote);
-        let start = tokio::time::Instant::now();
-        loop {
-            match b.remote_directory(req.clone()).await {
-                Err(e)
-                    if e.to_string().contains("integration hub is not connected")
-                        && start.elapsed() < WAIT =>
-                {
-                    tokio::time::sleep(Duration::from_millis(25)).await
-                }
-                r => return r,
-            }
-        }
+        backend::Backend::Remote(remote).remote_directory(req).await
     })
 }
 
@@ -1269,7 +1272,7 @@ async fn remote_directory_queries_are_signed_and_answered() {
     let mut w = World::new().await;
     let adapter = w.adapter();
     let mut peer = w.relay.accept(&adapter).await;
-    let listing = remote_directory(&w.bbs, hub_listing());
+    let listing = remote_directory(&w.bbs, &adapter, hub_listing());
     let (rec, q) = asked(&mut peer).await;
     let who = q.requester.unwrap().entity.unwrap();
     assert_eq!(
@@ -1302,6 +1305,7 @@ async fn remote_directory_queries_are_signed_and_answered() {
     // A lookup by alias carries it.
     let lookup = remote_directory(
         &w.bbs,
+        &adapter,
         proto::RemoteDirectoryRequest {
             alias: "will".into(),
             ..hub_listing()
@@ -1340,7 +1344,7 @@ async fn remote_directory_refusals_reach_bbs_as_errors() {
         ),
         ("", "home_offline", tonic::Code::Unavailable),
     ] {
-        let listing = remote_directory(&w.bbs, hub_listing());
+        let listing = remote_directory(&w.bbs, &adapter, hub_listing());
         let (_, q) = asked(&mut peer).await;
         peer.send(F::DirectoryUnavailable(mp::DirectoryUnavailable {
             query_id: q.query_id,
@@ -1352,7 +1356,7 @@ async fn remote_directory_refusals_reach_bbs_as_errors() {
         assert_eq!(status_of(&err).code(), grpc, "{err:#}");
         assert!(err.to_string().starts_with(&format!("{want}: ")), "{err:#}");
     }
-    let listing = remote_directory(&w.bbs, hub_listing());
+    let listing = remote_directory(&w.bbs, &adapter, hub_listing());
     let (rec, q) = asked(&mut peer).await;
     peer.send(hub_answer(
         sign::hash(&rec).unwrap().to_vec(),
@@ -1576,7 +1580,7 @@ async fn forged_or_malformed_directory_answers_are_refused() {
         ),
     ];
     for (i, (want, grpc, detail, forge)) in cases.iter().enumerate() {
-        let listing = remote_directory(&w.bbs, hub_listing());
+        let listing = remote_directory(&w.bbs, &adapter, hub_listing());
         let (rec, q) = asked(&mut peer).await;
         peer.send(forge(&rec, &q.query_id)).await;
         let err = listing.await.unwrap().unwrap_err();
@@ -1592,7 +1596,7 @@ async fn forged_or_malformed_directory_answers_are_refused() {
     // the stream (answers are found by the hash they bind, as in Hub), so
     // it is ignored: the query is still waiting, and here ends with the
     // relay's refusal.
-    let listing = remote_directory(&w.bbs, hub_listing());
+    let listing = remote_directory(&w.bbs, &adapter, hub_listing());
     let (_, q) = asked(&mut peer).await;
     let other = sign::sign(
         &key(BBS_INSTALLATION),
@@ -1655,7 +1659,7 @@ async fn an_answer_from_a_revoked_key_is_refused() {
     let claim = peer.route().await;
     peer.route_result(claim, true).await;
     adapter.ready(&peer).await;
-    let listing = remote_directory(&w.bbs, hub_listing());
+    let listing = remote_directory(&w.bbs, &adapter, hub_listing());
     let (rec, q) = asked(&mut peer).await;
     peer.send(hub_answer(
         sign::hash(&rec).unwrap().to_vec(),
@@ -1689,9 +1693,9 @@ async fn answers_to_waiting_queries_find_their_own_query() {
         alias: alias.into(),
         ..hub_listing()
     };
-    let ada = remote_directory(&w.bbs, lookup("ada"));
+    let ada = remote_directory(&w.bbs, &adapter, lookup("ada"));
     let (rec_ada, q_ada) = asked(&mut peer).await;
-    let bob = remote_directory(&w.bbs, lookup("bob"));
+    let bob = remote_directory(&w.bbs, &adapter, lookup("bob"));
     let (rec_bob, q_bob) = asked(&mut peer).await;
     assert_eq!((q_ada.alias.as_str(), q_bob.alias.as_str()), ("ada", "bob"));
     // Bob's answer first, then Ada's; each names the other's query ID in
@@ -1900,7 +1904,7 @@ async fn too_many_queries_waiting_on_the_relay_is_queue_full() {
             .0,
         );
     }
-    let err = remote_directory(&w.bbs, hub_listing())
+    let err = remote_directory(&w.bbs, &adapter, hub_listing())
         .await
         .unwrap()
         .unwrap_err();
@@ -1923,7 +1927,7 @@ async fn unanswered_remote_directories_time_out_and_need_the_relay() {
     let mut w = World::new().await;
     let adapter = w.adapter();
     let mut peer = w.relay.accept(&adapter).await;
-    let listing = remote_directory(&w.bbs, hub_listing());
+    let listing = remote_directory(&w.bbs, &adapter, hub_listing());
     let (rec, q) = asked(&mut peer).await;
     let err = listing.await.unwrap().unwrap_err();
     assert_eq!(
@@ -1949,7 +1953,7 @@ async fn unanswered_remote_directories_time_out_and_need_the_relay() {
     assert!(peer.quiet().await.is_none());
     // The relay's stream ends: a query waiting on it fails at once, and
     // until another stream is up, BBS hears so at once.
-    let listing = remote_directory(&w.bbs, hub_listing());
+    let listing = remote_directory(&w.bbs, &adapter, hub_listing());
     asked(&mut peer).await;
     drop(peer);
     let err = timeout(Duration::from_secs(3), listing)
@@ -1964,7 +1968,7 @@ async fn unanswered_remote_directories_time_out_and_need_the_relay() {
     );
     let start = tokio::time::Instant::now();
     loop {
-        let err = remote_directory(&w.bbs, hub_listing())
+        let err = remote_directory(&w.bbs, &adapter, hub_listing())
             .await
             .unwrap()
             .unwrap_err();

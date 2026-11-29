@@ -134,7 +134,8 @@ pub(crate) struct Shared {
     pub s: Settings,
     pub opts: Options,
     store: Mutex<Store>,
-    pub bbs: Mutex<Option<link::Sender<pb::AdapterFrame>>>,
+    /// Watched, like `relay`, so a test can wait for the stream.
+    pub bbs: watch::Sender<Option<link::Sender<pb::AdapterFrame>>>,
     /// Watched, so a test can wait for a stream to become ready.
     pub relay: watch::Sender<Option<RelayLink>>,
     /// Wakes outbound dispatch to the relay.
@@ -291,7 +292,7 @@ impl Shared {
     }
 
     pub fn bbs_link(&self) -> Option<link::Sender<pb::AdapterFrame>> {
-        lock(&self.bbs).clone()
+        self.bbs.borrow().clone()
     }
 
     /// Settle work past its deadline, both ways, and report it; then drop
@@ -506,7 +507,7 @@ impl Adapter {
                 s: settings,
                 opts,
                 store: Mutex::new(st),
-                bbs: Mutex::new(None),
+                bbs: watch::Sender::new(None),
                 relay: watch::Sender::new(None),
                 relay_kick: Notify::new(),
                 bbs_kick: Notify::new(),
@@ -558,6 +559,20 @@ impl Adapter {
                     .await
                     .is_ok()
             })
+        }
+    }
+
+    /// Wait until the adapter has a stream to BBS, which BBS registers
+    /// before its hello: for tests. False if the adapter has stopped.
+    #[doc(hidden)]
+    pub fn bbs_ready(
+        &self,
+    ) -> impl Fn() -> std::pin::Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync + 'static
+    {
+        let ready = self.shared.bbs.subscribe();
+        move || {
+            let mut ready = ready.clone();
+            Box::pin(async move { ready.wait_for(Option::is_some).await.is_ok() })
         }
     }
 
@@ -639,7 +654,7 @@ impl Adapter {
         let _ = sweeper.await;
         // Taken out of their slots first: a slot is never held while a
         // queue lock is taken.
-        let bbs_link = lock(&shared.bbs).take();
+        let bbs_link = shared.bbs.send_replace(None);
         if let Some(s) = bbs_link {
             s.close();
         }
