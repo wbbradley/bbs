@@ -1347,6 +1347,15 @@ pub(crate) fn seal(shared: &Shared, message: &[u8]) -> Vec<u8> {
     .encode_to_vec()
 }
 
+/// Aborts its task when dropped, so a session's helper tasks end with it.
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1369,14 +1378,5 @@ mod tests {
         assert_eq!(remote.len(), 1, "a stray answer leaves the query waiting");
         assert!(answered(&mut remote, "a", &[7; 32]).is_some());
         assert!(remote.is_empty());
-    }
-}
-
-/// Aborts its task when dropped, so a session's helper tasks end with it.
-struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
-
-impl<T> Drop for AbortOnDrop<T> {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }

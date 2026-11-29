@@ -183,6 +183,8 @@ static LAST_SET_AT: AtomicI64 = AtomicI64::new(i64::MIN);
 fn now_s() -> String {
     let now = Utc::now().timestamp_micros();
     let next = |last: i64| now.max(last.saturating_add(1));
+    // `try_update`, its new name, needs a newer Rust than our MSRV.
+    #[allow(deprecated)]
     let last = LAST_SET_AT
         .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |last| Some(next(last)))
         .expect("the update always succeeds");

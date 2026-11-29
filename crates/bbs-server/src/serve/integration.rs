@@ -411,15 +411,15 @@ fn close(queue: &Queue) -> Vec<i64> {
     claims
 }
 
-/// Queue `item` in the room `permit` reserved, unless the queue has closed,
-/// in which case it is handed back: it was never queued.
-fn enqueue(queue: &Queue, permit: mpsc::OwnedPermit<Item>, item: Item) -> Result<(), Item> {
+/// Queue `item` in the room `permit` reserved, unless the queue has closed;
+/// false means it was never queued.
+fn enqueue(queue: &Queue, permit: mpsc::OwnedPermit<Item>, item: Item) -> bool {
     let out = lock(queue);
     if out.closed {
-        return Err(item);
+        return false;
     }
     permit.send(item);
-    Ok(())
+    true
 }
 
 /// Take the next frame for the transport; `Ready(None)` once the queue is
@@ -858,7 +858,7 @@ impl Session {
                     frame: frame(Out::Outgoing(offer)),
                     claim: Some(outbox),
                 };
-                if enqueue(&queue, permit, item).is_err() {
+                if !enqueue(&queue, permit, item) {
                     // Closed since the room was reserved: never queued.
                     integration::requeue(conn, &[outbox])?;
                     return Ok((false, false, claim.failed));

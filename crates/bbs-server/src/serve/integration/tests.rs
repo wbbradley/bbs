@@ -1406,8 +1406,9 @@ fn a_claim_queued_as_the_stream_closes_is_sent_or_requeued_never_both() {
                         frame: frame(Out::Ping(pb::Ping { nonce: 0 })),
                         claim: Some(claim),
                     };
-                    if let Err(item) = enqueue(&queue, permit, item) {
-                        refused.extend(item.claim);
+                    let held = item.claim;
+                    if !enqueue(&queue, permit, item) {
+                        refused.extend(held);
                     }
                 }
                 refused
