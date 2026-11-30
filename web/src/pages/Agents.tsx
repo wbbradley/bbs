@@ -70,7 +70,7 @@ export function AgentsPage({ openNav }: PageProps) {
               <tr>
                 <th>Agent</th>
                 <th>Owner</th>
-                <th title="Open blockers in the agent's groups">Blockers</th>
+                <th title="Open blockers the agent created">Blockers</th>
                 <th title="Unread mail to you">✉</th>
                 <th className="hide-narrow" title="Unseen activity">•</th>
                 <th>Active</th>

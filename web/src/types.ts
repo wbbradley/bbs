@@ -205,8 +205,6 @@ export interface BlockerGoal {
 
 export interface Blocker {
   id: number;
-  group_id: number;
-  group: string;
   creator: Principal | null;
   body: string;
   created_at: string;

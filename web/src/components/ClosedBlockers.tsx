@@ -67,7 +67,7 @@ export function ClosedBlockers() {
             className={`blocker-row closed-blocker-row${current?.root_id === b.root_id ? " sel" : ""}`}
             aria-pressed={current?.root_id === b.root_id}
             onClick={() => setSelected(b.root_id)}>
-            <div className="meta">#{b.id} · {statusName(b.status)} · <span className="group">@{b.group}</span> · <BlockerCreator b={b} /> · {ago(b.outcome?.created_at ?? b.created_at)}</div>
+            <div className="meta">#{b.id} · {statusName(b.status)} · <BlockerCreator b={b} /> · {ago(b.outcome?.created_at ?? b.created_at)}</div>
             <div className="preview">{b.body.split("\n")[0].replace(/[*_`#>]/g, "")}</div>
           </button>
         ))}

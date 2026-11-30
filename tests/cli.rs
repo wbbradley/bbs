@@ -2688,6 +2688,7 @@ fn blocker_tools_and_cli_keep_versions_retries_and_answer_delivery(mode: Mode) {
             &token,
             "blocker",
             "put",
+            // Older scripts still pass --group; it is accepted and ignored.
             "--group",
             "crew",
             "--replaces",
@@ -2736,7 +2737,7 @@ fn blocker_tools_and_cli_keep_versions_retries_and_answer_delivery(mode: Mode) {
     assert_eq!(mine["blockers"][0]["id"], third_id);
     assert_eq!(mine["active_count"], 0);
     assert!(
-        bbs.err(&["blocker", "list", "--mine", "--group", "crew"])
+        bbs.err(&["blocker", "list", "--mine", "--agent", &agent])
             .contains("cannot be used")
     );
     assert!(
@@ -2747,20 +2748,12 @@ fn blocker_tools_and_cli_keep_versions_retries_and_answer_delivery(mode: Mode) {
         bbs.ok(&["blocker", "get", &id.to_string()])
             .contains("History (newest first)")
     );
-    assert!(
-        bbs.err(&["blocker", "list", "--group", "crew", "--agent", &agent])
-            .contains("cannot be used")
-    );
-    assert!(
-        bbs.err(&["blocker", "list", "--group", "crew"])
-            .contains("blockers have no groups")
-    );
-    // The group is optional and ignored.
+    // Older clients may still send a group; it is ignored.
     let ungrouped = success(
         "bbs_blocker_put",
-        json!({"body":"No group needed","request_key":"ungrouped"}),
+        json!({"group":"crew","body":"No group needed","request_key":"ungrouped"}),
     );
-    assert_eq!(ungrouped["blocker"]["group"], "");
+    assert!(ungrouped["blocker"].get("group").is_none());
 }
 
 fn blocker_choices_are_checked_in_the_tool_and_answered_by_selection(mode: Mode) {

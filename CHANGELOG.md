@@ -18,6 +18,22 @@ under the new package version and its publication date.
   they have finished. `--wait` needs a server advertising `agent-drain-watch.v1`;
   the other commands need `agent-drain.v1`.
 
+### Changed
+
+- The clients no longer show a group on blockers. `bbs connect`, the web UI
+  and `bbs blocker list|get` drop the `@group` label, and the answer label reads
+  `answer → CREATOR`. A blocker you cannot answer says that only its creator's
+  owner can. `--json` and `bbs_blockers` rows no longer carry `group` or
+  `group_id`.
+
+### Removed
+
+- `bbs blocker list --group` and the `group` argument of `bbs_blockers`; the
+  server already refused group listing. `bbs blocker put --group` is hidden
+  and ignored, and `bbs_blocker_put` and `bbs_goal_propose` still accept and
+  ignore `group`, so older scripts keep working. Putting a blocker without a
+  group needs a 0.30 or later server.
+
 ## 0.30.1 - 2026-11-26
 
 ### Fixed

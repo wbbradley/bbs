@@ -6156,7 +6156,7 @@ mod tests {
                         lines.iter().any(|l| l.starts_with(" Open blockers")),
                         "{out}"
                     );
-                    assert!(out.contains("▸ #5 @crew Zed") && out.contains("  #12 @crew Mateo"));
+                    assert!(out.contains("▸ #5 Zed") && out.contains("  #12 Mateo"));
                     let at = |text: &str| lines.iter().position(|l| l.trim_end().starts_with(text));
                     assert!(at("  # Deploy plan").is_some(), "{out}");
                     // One paragraph across a single newline; emphasis styled.
@@ -6189,7 +6189,7 @@ mod tests {
                     out.lines().any(|l| l.starts_with(" Open blockers")),
                     "{out}"
                 );
-                assert!(out.contains("▸ #8 @crew Zed") && !out.contains("#5"));
+                assert!(out.contains("▸ #8 Zed") && !out.contains("#5"));
                 press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
                 assert_eq!(draft_text(&mut app), "parent draft");
             });
@@ -6217,13 +6217,11 @@ mod tests {
                             .map(|x| buffer[(x, y)].symbol())
                             .collect::<String>()
                     };
-                    let label = (0..24)
-                        .find(|y| row(*y).contains("answer → Zed @crew"))
-                        .unwrap();
+                    let label = (0..24).find(|y| row(*y).contains("answer → Zed")).unwrap();
                     // The title and the single list row precede the details.
                     // Every wrapped row keeps the gutter, even after scrolling.
                     let start = (0..label)
-                        .find(|y| row(*y).starts_with("  #1 @crew Zed"))
+                        .find(|y| row(*y).starts_with("  #1 Zed"))
                         .expect("the selected blocker is restated");
                     let details: Vec<_> = (start..label).map(row).collect();
                     assert!(details.iter().any(|l| !l.trim().is_empty()));
@@ -6283,7 +6281,7 @@ mod tests {
         }
         assert!(pages > 5, "an 8 KiB question takes several pages");
         // The answer and its recipient stay in view throughout.
-        assert!(screen(&mut app, 60, 24).contains("answer → Zed @crew"));
+        assert!(screen(&mut app, 60, 24).contains("answer → Zed"));
         for _ in 0..pages {
             press(&mut app, KeyCode::PageUp, KeyModifiers::NONE);
         }
@@ -6310,7 +6308,7 @@ mod tests {
                 let row = |y: u16| (0..60).map(|x| buffer[(x, y)].symbol()).collect::<String>();
                 let at = |text: &str| (0..24).find(|y| row(*y).contains(text)).unwrap();
                 let title = at("Open blockers");
-                let label = at("answer → Zed @crew");
+                let label = at("answer → Zed");
                 let answer = at("an answer");
                 let action = at("[Cancel]");
                 let bar = theme::style(theme::Role::InfoTitle);
@@ -6333,7 +6331,7 @@ mod tests {
                     assert_eq!(buffer[(x, action)].bg, reply.bg.unwrap(), "{scheme:?}");
                 }
                 // Only the title bar and the list are on the card surface.
-                let list = at("▸ #1 @crew Zed");
+                let list = at("▸ #1 Zed");
                 assert_eq!(buffer[(59, list)].bg, card.bg.unwrap(), "{scheme:?}");
                 assert_eq!(row(list + 1).trim(), "", "a blank row after the list");
                 assert_eq!(
@@ -7095,10 +7093,7 @@ mod tests {
             };
             let first = rows(&mut app);
             assert!(first[foot - 3].starts_with(" Open blockers"), "{first:#?}");
-            assert!(
-                first[foot - 1].starts_with("  #2 @crew Mateo"),
-                "{first:#?}"
-            );
+            assert!(first[foot - 1].starts_with("  #2 Mateo"), "{first:#?}");
             press(&mut app, KeyCode::Down, KeyModifiers::ALT);
             for i in 1..=8 {
                 typed(&mut app, &format!("draft{i}"));
@@ -7112,7 +7107,7 @@ mod tests {
             // it answers, the draft at its cursor and the actions.
             let at = tall
                 .iter()
-                .rposition(|r| r.starts_with("  #2 @crew Mateo"))
+                .rposition(|r| r.starts_with("  #2 Mateo"))
                 .expect(&out);
             assert!(at >= foot, "{out}");
             assert!(tall[at + 1].starts_with("  paragraph 0"), "{out}");

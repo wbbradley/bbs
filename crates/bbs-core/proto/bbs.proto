@@ -123,17 +123,18 @@ service Bbs {
   // One agent's side state: the owner, or the driver with its generation.
   rpc SideReport(SideReportRequest) returns (SideReportResponse);
 
-  // Immutable group blockers; all require blockers.v1. Reads are board-wide
-  // for authenticated callers. Writes enforce current group relationships.
+  // Immutable blockers; all require blockers.v1. Reads are board-wide for
+  // authenticated callers. Writes go through the creating agent's owner.
   rpc ListBlockers(ListBlockersRequest) returns (ListBlockersResponse);
   rpc GetBlocker(GetBlockerRequest) returns (GetBlockerResponse);
-  // Agent group members create a new version, optionally replacing the head
-  // of a prior blocker's chain. Original content is never edited.
+  // An agent with an owner creates a new version, optionally replacing the
+  // head of a prior blocker's chain. Original content is never edited.
   rpc PutBlocker(PutBlockerRequest) returns (BlockerMutationResponse);
-  // A human owning any current group member answers and resolves the exact
-  // version, atomically delivering ordinary mail to its creating agent.
+  // The creating agent's owner answers and resolves the exact version,
+  // atomically delivering ordinary mail to its creating agent.
   rpc AnswerBlocker(AnswerBlockerRequest) returns (BlockerMutationResponse);
-  // Current member agents and humans owning a member may cancel; no mail.
+  // The creating agent, its owner, or another agent of that owner may cancel.
+  // The creator gets a notice unless it cancelled its own.
   rpc CancelBlocker(CancelBlockerRequest) returns (BlockerMutationResponse);
 
   // Private per-human agent notes; both require agent-notes.v1 and a human
@@ -256,6 +257,7 @@ message BlockerGoal {
 
 message Blocker {
   int64 id = 1;
+  // Unused: blockers have no groups. Always 0 and empty.
   int64 group_id = 2;
   string group = 3;
   Principal creator = 4;
@@ -274,14 +276,15 @@ message Blocker {
 }
 
 message ListBlockersRequest {
-  // Mutually exclusive group, agent and mine scopes. None means the whole board.
+  // Mutually exclusive agent and mine scopes. None means the whole board.
+  // Blockers have no groups; a set group is refused.
   optional string group = 1;
   optional string agent = 2;
   bool include_closed = 3;
   optional uint32 limit = 4;
   // Exclusive stable-root cursor; oldest roots first, including replacements.
   optional int64 after_root_id = 5;
-  // Human only: current active groups containing a live agent the caller owns.
+  // Human only: blockers created by agents the caller owns.
   // Requires blockers-mine.v1, so an older server cannot silently ignore it.
   bool mine = 6;
   // Terminal current versions only, newest stable roots first.
@@ -315,6 +318,7 @@ message GetBlockerResponse {
 }
 
 message PutBlockerRequest {
+  // Ignored: blockers have no groups.
   string group = 1;
   string body = 2;
   optional int64 replaces = 3;
@@ -750,7 +754,7 @@ message Agent {
   // The newest direct message between the agent and any human, either way;
   // absent when there was none (or the server is too old to say).
   optional string last_human_conversation_at = 12;
-  // Open blockers across the agent's current active groups; absent on older servers.
+  // Open blockers the agent created; absent on older servers.
   optional uint64 blocker_count = 13;
   // The stable agent id; a reused name is a different id.
   optional int64 id = 14;
@@ -882,7 +886,7 @@ message AgentSummary {
   optional string effort_reported_at = 8;
   // As Agent.last_human_conversation_at.
   optional string last_human_conversation_at = 9;
-  // As Agent.blocker_count; updated when blockers or group membership change.
+  // As Agent.blocker_count; updated when the agent's blockers change.
   optional uint64 blocker_count = 10;
   // As Agent.id.
   optional int64 agent_id = 11;

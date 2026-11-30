@@ -858,8 +858,6 @@ impl Blockers {
             let mut line = Line::from(vec![
                 Span::raw(if chosen { "▸ " } else { "  " }),
                 Span::raw(format!("#{} ", row.id)),
-                Span::styled(format!("@{}", row.group), theme::style(Role::Group)),
-                Span::raw(" "),
                 Span::styled(creator(row), theme::style(Role::Agent)),
                 Span::raw("  "),
                 Span::raw(row.body.lines().next().unwrap_or_default().to_string()),
@@ -890,8 +888,6 @@ impl Blockers {
         };
         let selected = Line::from(vec![
             Span::raw(format!("  #{} ", row.id)),
-            Span::styled(format!("@{}", row.group), theme::style(Role::Group)),
-            Span::raw(" "),
             Span::styled(creator(row), theme::style(Role::Agent)),
         ])
         .style(Style::new().add_modifier(Modifier::BOLD));
@@ -912,8 +908,6 @@ impl Blockers {
             Line::from(vec![
                 Span::styled("answer → ", theme::dim()),
                 Span::styled(creator(row), theme::style(Role::Agent)),
-                Span::raw(" "),
-                Span::styled(format!("@{}", row.group), theme::style(Role::Group)),
             ])
         } else if row.can_cancel {
             // The server allows answering whoever may cancel, unless the
@@ -927,10 +921,7 @@ impl Blockers {
             )
         } else {
             Line::styled(
-                format!(
-                    "Read only: answering needs an agent of yours in @{}.",
-                    row.group
-                ),
+                format!("Read only: only {}'s owner can answer it.", creator(row)),
                 theme::dim(),
             )
         };
@@ -1548,22 +1539,19 @@ mod tests {
                     let top = usize::from(list_height(height));
                     let title = top - 3;
                     assert!(rows[title].starts_with(" Open blockers"), "{out}");
-                    assert!(rows[top - 2].starts_with("▸ #1 @crew Zed  first?"), "{out}");
-                    assert!(
-                        rows[top - 1].starts_with("  #2 @crew Mateo  second?"),
-                        "{out}"
-                    );
-                    let at = restated(&rows, "#1 @crew Zed");
+                    assert!(rows[top - 2].starts_with("▸ #1 Zed  first?"), "{out}");
+                    assert!(rows[top - 1].starts_with("  #2 Mateo  second?"), "{out}");
+                    let at = restated(&rows, "#1 Zed");
                     assert!(at > top, "{out}");
                     assert_eq!(rows[at - 1].trim(), "", "a blank row before it: {out}");
-                    assert_eq!(rows[at].trim_end(), "  #1 @crew Zed", "{out}");
+                    assert_eq!(rows[at].trim_end(), "  #1 Zed", "{out}");
                     assert!(rows[at + 1].starts_with("  first?"), "{out}");
                     assert_eq!(
                         rows[at + 2].trim(),
                         "",
                         "one gap before the recipient: {out}"
                     );
-                    assert!(rows[at + 3].starts_with("answer → Zed @crew"), "{out}");
+                    assert!(rows[at + 3].starts_with("answer → Zed"), "{out}");
                     // One blank row, then the answer box.
                     assert_eq!(rows[at + 4].trim(), "", "{out}");
                     if let Some(bg) = theme::style(Role::HumanSurface).bg {
@@ -1639,14 +1627,11 @@ mod tests {
             let (first, _) = drawn(&mut blockers, width, height, now);
             let out = first.join("\n");
             assert!(first[top - 3].starts_with(" Open blockers"), "{out}");
-            assert!(first[top - 2].starts_with("▸ #1 @crew Zed"), "{out}");
-            assert!(first[top - 1].starts_with("  #2 @crew Mateo"), "{out}");
+            assert!(first[top - 2].starts_with("▸ #1 Zed"), "{out}");
+            assert!(first[top - 1].starts_with("  #2 Mateo"), "{out}");
             blockers.key(SCREEN, alt(KeyCode::Down), now);
             let (second, _) = drawn(&mut blockers, width, height, now);
-            assert!(
-                second[top - 1].starts_with("▸ #2 @crew Mateo"),
-                "{second:#?}"
-            );
+            assert!(second[top - 1].starts_with("▸ #2 Mateo"), "{second:#?}");
             assert_eq!(head(&second), head(&first), "{width}x{height}");
             // A tall draft takes the details' rows, never the list's.
             for _ in 0..8 {
@@ -1691,7 +1676,7 @@ mod tests {
                     // The details: from the blocker restated to who answers it.
                     let from = rows
                         .iter()
-                        .rposition(|r| r.starts_with("  #1 @crew Zed"))
+                        .rposition(|r| r.starts_with("  #1 Zed"))
                         .unwrap() as u16;
                     let to = rows.iter().position(|r| r.starts_with("answer →")).unwrap() as u16;
                     for y in from..to {
@@ -1830,7 +1815,7 @@ mod tests {
             rows[6].starts_with("▸ #1") && rows[7].starts_with("  #2"),
             "{out}"
         );
-        let at = restated(&rows, "#1 @crew Zed");
+        let at = restated(&rows, "#1 Zed");
         assert_eq!(at, 9, "one blank row, then the details: {out}");
         assert!(rows[at + 1].starts_with("  line 0"), "{out}");
         let label = rows
@@ -1858,14 +1843,14 @@ mod tests {
         assert_eq!(paged[label + 1..], rows[label + 1..]);
         // A taller window shows more of it, still from where it was.
         let (tall, _) = drawn(&mut blockers, 60, 40, now);
-        assert_eq!(restated(&tall, "#1 @crew Zed"), 14);
+        assert_eq!(restated(&tall, "#1 Zed"), 14);
         // A multiline answer takes rows from the text only.
         let shown = blockers.text_rows.1;
         blockers.key(SCREEN, alt(KeyCode::Enter), now);
         blockers.key(SCREEN, alt(KeyCode::Enter), now);
         let (grown, _) = drawn(&mut blockers, 60, 40, now);
         assert_eq!(blockers.text_rows.1, shown - 2, "{grown:#?}");
-        assert_eq!(restated(&grown, "#1 @crew Zed"), 14);
+        assert_eq!(restated(&grown, "#1 Zed"), 14);
         assert_eq!(grown[..13], tall[..13], "the top third never moves");
     }
 
@@ -1881,7 +1866,7 @@ mod tests {
         blockers.open().unwrap();
         let (rows, _) = drawn(&mut blockers, 80, 24, now);
         let out = rows.join("\n");
-        let at = restated(&rows, "#1 @crew Zed");
+        let at = restated(&rows, "#1 Zed");
         assert!(rows[at + 1].starts_with("  watch only?"), "{out}");
         assert_eq!(rows[at + 2].trim(), "", "{out}");
         assert!(rows[at + 3].starts_with("Read only:"), "{out}");
@@ -2689,7 +2674,7 @@ mod tests {
         blockers.key(SCREEN, alt(KeyCode::Down), now);
         assert_eq!(
             label(&blockers),
-            "Read only: answering needs an agent of yours in @crew."
+            "Read only: only Mateo's owner can answer it."
         );
     }
 

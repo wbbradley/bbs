@@ -25,7 +25,6 @@ pub fn row(blocker: &proto::Blocker) -> Value {
     };
     json!({
         "id": blocker.id, "root_id": blocker.root_id,
-        "group": blocker.group, "group_id": blocker.group_id,
         "creator": blocker.creator.as_ref().map(identity),
         "body": blocker.body, "created_at": blocker.created_at,
         "replaces": blocker.replaces, "replaced_by": blocker.replaced_by,
@@ -70,7 +69,6 @@ pub fn mutation(response: &proto::BlockerMutationResponse, key: &str) -> Value {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ListArgs {
-    group: Option<String>,
     agent: Option<String>,
     #[serde(default)]
     include_closed: bool,
@@ -82,7 +80,6 @@ pub fn list_request(args: &Value) -> Result<proto::ListBlockersRequest> {
     let args: ListArgs =
         serde_json::from_value(args.clone()).context("invalid blocker list arguments")?;
     Ok(proto::ListBlockersRequest {
-        group: args.group,
         agent: args.agent,
         include_closed: args.include_closed,
         limit: args.limit,
@@ -113,8 +110,9 @@ pub fn get_request(args: &Value) -> Result<proto::GetBlockerRequest> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PutArgs {
-    #[serde(default)]
-    group: String,
+    /// Ignored: blockers have no groups. Accepted so older prompts work.
+    #[serde(default, rename = "group")]
+    _group: Option<serde::de::IgnoredAny>,
     body: String,
     replaces: Option<i64>,
     request_key: String,
@@ -175,20 +173,20 @@ pub fn put_request(args: &Value) -> Result<proto::PutBlockerRequest> {
         })
         .transpose()?;
     Ok(proto::PutBlockerRequest {
-        group: args.group,
         body: args.body,
         replaces: args.replaces,
         request_key: args.request_key,
         choices,
-        goal: None,
+        ..Default::default()
     })
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GoalArgs {
-    #[serde(default)]
-    group: String,
+    /// Ignored: blockers have no groups. Accepted so older prompts work.
+    #[serde(default, rename = "group")]
+    _group: Option<serde::de::IgnoredAny>,
     objective: String,
     body: String,
     #[serde(rename = "for")]
@@ -216,12 +214,11 @@ pub fn goal_request(args: &Value) -> Result<proto::PutBlockerRequest> {
     };
     bbs_core::blocker_choices::validate_goal(&goal)?;
     Ok(proto::PutBlockerRequest {
-        group: args.group,
         body: args.body,
         replaces: args.replaces,
         request_key: args.request_key,
-        choices: None,
         goal: Some(goal),
+        ..Default::default()
     })
 }
 
@@ -247,9 +244,8 @@ fn request_key(key: Option<String>) -> String {
 
 fn human_row(value: &Value) -> String {
     let mut text = format!(
-        "#{} @{} [{}] {}\n{}\n",
+        "#{} [{}] {}\n{}\n",
         value["id"],
-        value["group"].as_str().unwrap_or_default(),
         value["status"].as_str().unwrap_or_default(),
         value["creator"]["name"].as_str().unwrap_or_default(),
         value["body"].as_str().unwrap_or_default()
@@ -277,7 +273,6 @@ pub async fn run(
 ) -> Result<String> {
     let value = match command {
         BlockerCommand::List {
-            group,
             agent,
             mine,
             include_closed,
@@ -286,7 +281,6 @@ pub async fn run(
         } => {
             let response = backend
                 .list_blockers(proto::ListBlockersRequest {
-                    group,
                     agent,
                     mine,
                     include_closed,
@@ -309,13 +303,13 @@ pub async fn run(
             })
             .await?),
         BlockerCommand::Put {
-            group,
+            group: _,
             replaces,
             request_key: key,
             body,
         } => {
             let key = request_key(key);
-            let response = backend.put_blocker(proto::PutBlockerRequest { group, body: crate::app::read_body(body)?, replaces, request_key: key.clone(), choices: None, goal: None }).await
+            let response = backend.put_blocker(proto::PutBlockerRequest { body: crate::app::read_body(body)?, replaces, request_key: key.clone(), ..Default::default() }).await
                 .with_context(|| format!("blocker request key {key}; reuse --request-key with the same payload if retrying"))?;
             mutation(&response, &key)
         }

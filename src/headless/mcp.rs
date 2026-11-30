@@ -604,7 +604,6 @@ pub fn tool_list() -> Value {
             "name": "bbs_blockers",
             "description": "List blockers, oldest first. Authenticated reads cover the whole board. Optional live agent scope: the blockers it created. Returns current versions, exact active_count and pagination. Requires blockers.v1; never reads or sends mail.",
             "inputSchema": object(json!({
-                "group": string("Not supported: blockers have no groups. Use agent."),
                 "agent": string("Live agent name; the blockers it created."),
                 "include_closed": { "type":"boolean", "description":"Include answered/cancelled chain heads; default false." },
                 "limit": { "type":"integer", "minimum":1, "maximum":100, "description":"Page size; default 50." },

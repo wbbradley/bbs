@@ -4,7 +4,7 @@ import { answerSelection, BLOCKER_CHOICES, loadSelection, saveSelection } from "
 import { sendsOnEnter } from "../keys";
 import { isCovered } from "../cover";
 import type { PageProps } from "../App";
-import { BlockerBody, BlockerCreator as Creator, BlockerCreatorLink, BlockerGroupLink } from "../components/BlockerBody";
+import { BlockerBody, BlockerCreator as Creator, BlockerCreatorLink } from "../components/BlockerBody";
 import { ClosedBlockers } from "../components/ClosedBlockers";
 import { blocksGoal } from "../components/Goal";
 import { PageHeader } from "../components/PageHeader";
@@ -210,7 +210,7 @@ function OpenBlockers({ active }: { active: boolean }) {
       }
       if (!stillTheirs()) return;
       setClosedIds((ids) => new Set(ids).add(op.id));
-      setDone(`${op.kind === "answer" ? "Answered" : "Cancelled"} #${r.blocker?.id ?? op.id} in @${op.row.group}.`);
+      setDone(`${op.kind === "answer" ? "Answered" : "Cancelled"} #${r.blocker?.id ?? op.id}.`);
       board.refreshBlockers();
     } catch (e) {
       const err = e as { status?: number; message?: string };
@@ -251,7 +251,7 @@ function OpenBlockers({ active }: { active: boolean }) {
                 }}
               >
                 <div className="meta">
-                  #{b.id} <span className="group">@{b.group}</span> · <Creator b={b} /> · {ago(b.created_at)}
+                  #{b.id} · <Creator b={b} /> · {ago(b.created_at)}
                   {!listedRoots.has(b.root_id) && <span className="faint"> · no longer open</span>}
                 </div>
                 <div className="preview">{b.body.split("\n")[0].replace(/[*_`#>]/g, "")}</div>
@@ -323,7 +323,7 @@ function BlockerCard({
       ? "The agent that asked is gone, so it cannot be answered."
       : b.goal && creatorAgent
         ? `Only ${creatorAgent.owner ?? "its owner"} can approve ${creatorAgent.name}'s goal.`
-        : "You have no agent in this group, so you cannot answer it."
+        : `Only ${creatorAgent?.name ?? "the creator"}'s owner can answer it.`
     : null;
   const canAnswer = open && b.can_answer && !frozen;
   const supportsChoices = board.has(BLOCKER_CHOICES);
@@ -372,7 +372,7 @@ function BlockerCard({
         {(b.can_answer || shown) && (
           <>
             <div className="muted" style={{ fontSize: 12, marginBottom: 4 }}>
-              answer → <BlockerCreatorLink b={b} /> <BlockerGroupLink b={b} />
+              answer → <BlockerCreatorLink b={b} />
             </div>
             <textarea
               ref={answerInput}
