@@ -69,7 +69,7 @@ pub enum Command {
         #[command(subcommand)]
         command: TimerCommand,
     },
-    /// Read and resolve immutable group blockers.
+    /// Read and resolve immutable blockers.
     Blocker {
         /// Print machine-readable JSON instead of text.
         #[arg(long, global = true)]
@@ -412,15 +412,13 @@ pub enum TimerCommand {
 pub enum BlockerCommand {
     /// List current versions, oldest first; reads are board-wide.
     List {
-        #[arg(long, conflicts_with = "agent")]
-        group: Option<String>,
-        /// All current groups of this live agent.
+        /// Blockers this live agent created.
         #[arg(long)]
         agent: Option<String>,
-        /// Human only: blockers in your current groups, across all your agents.
-        #[arg(long, conflicts_with_all = ["group", "agent"])]
+        /// Human only: blockers your agents created.
+        #[arg(long, conflicts_with = "agent")]
         mine: bool,
-        /// Include answered/cancelled chains and archived groups.
+        /// Include answered/cancelled chains.
         #[arg(long)]
         include_closed: bool,
         #[arg(long)]
@@ -436,10 +434,12 @@ pub enum BlockerCommand {
         #[arg(long)]
         before_id: Option<i64>,
     },
-    /// Agent member: create a blocker, or a new version replacing a chain head.
+    /// Agent: ask your owner with a new blocker, or a new version replacing
+    /// one of your chain heads.
     Put {
-        #[arg(long)]
-        group: String,
+        /// Ignored: blockers have no groups. Accepted so older scripts work.
+        #[arg(long, hide = true)]
+        group: Option<String>,
         #[arg(long)]
         replaces: Option<i64>,
         /// Reuse with the same payload after an uncertain acknowledgement.
@@ -448,7 +448,7 @@ pub enum BlockerCommand {
         /// Markdown; omitted or "-" reads stdin. At most 2 KiB (2048 UTF-8 bytes).
         body: Option<String>,
     },
-    /// Eligible human: resolve this exact version and mail its creator.
+    /// The creator's owner: resolve this exact version and mail its creator.
     Answer {
         id: i64,
         #[arg(long)]
@@ -460,7 +460,8 @@ pub enum BlockerCommand {
         /// At most 8 KiB. With --select it is an optional note.
         answer: Option<String>,
     },
-    /// Group member or eligible human: cancel this version; its creator is told unless it cancelled its own.
+    /// The creator, its owner, or another agent with that owner: cancel this
+    /// version; its creator is told unless it cancelled its own.
     Cancel {
         id: i64,
         #[arg(long)]

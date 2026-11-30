@@ -15,8 +15,6 @@ import { loadDraft, saveDraft, setDraftOwner } from "./util";
 
 const row = (root: number, id = root, body = `question ${root}?`): Blocker => ({
   id,
-  group_id: 1,
-  group: "crew",
   creator: { kind: 2, id: 100 + root, name: "Zed", owner: "ada" },
   body,
   created_at: "2026-10-26T12:00:00Z",
@@ -221,7 +219,7 @@ describe("blockers", () => {
     const again = api.take("answer_blocker");
     expect(again.req).toEqual(first.req);
     await act(async () => again.resolve({ blocker: row(1), replayed: true, message_id: 5 }));
-    expect(screen.getByText("Answered #1 in @crew.")).toBeTruthy();
+    expect(screen.getByText("Answered #1.")).toBeTruthy();
     expect(loadDraft("blocker:1")).toBe("");
   });
 

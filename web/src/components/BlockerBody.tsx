@@ -19,20 +19,11 @@ export function BlockerCreatorLink({ b }: { b: Blocker }) {
   );
 }
 
-/** The blocker's group, linked to the group's page. */
-export function BlockerGroupLink({ b }: { b: Blocker }) {
-  return (
-    <NameLink to={paths.group(b.group)} className="group">
-      @{b.group}
-    </NameLink>
-  );
-}
-
 export function BlockerBody({ b }: { b: Blocker }) {
   return (
     <>
       <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
-        #{b.id} in <span className="group">@{b.group}</span> from <BlockerCreatorLink b={b} />, {ago(b.created_at)} ·{" "}
+        #{b.id} from <BlockerCreatorLink b={b} />, {ago(b.created_at)} ·{" "}
         <span title={fullTime(b.created_at)}>{new Date(b.created_at).toLocaleString()}</span>
         {b.replaces && <span> · replaces #{b.replaces}</span>}
       </div>

@@ -12,7 +12,7 @@ import { BLOCKER_CHOICES } from "./blockerChoices";
 import { BlockerChoiceMode, BlockerStatus, type Blocker } from "./types";
 
 const row = (id: number, status: number = BlockerStatus.Open): Blocker => ({
-  id, root_id: id, group_id: 1, group: "crew", creator: { id: 10, kind: 1, name: "Mateo", owner: "ada" },
+  id, root_id: id, creator: { id: 10, kind: 1, name: "Mateo", owner: "ada" },
   body: `Question ${id}?`, created_at: "2026-10-31T12:00:00Z", replaces: null, replaced_by: null,
   status, can_answer: true, can_cancel: true,
   outcome: status === BlockerStatus.Open ? null : {

@@ -27,7 +27,7 @@ const agent = (id: number, name: string, owner: string, extra: Partial<Agent> = 
   effort: null,
   effort_reported_at: null,
   last_human_conversation_at: null,
-  // Every agent in @crew shares the group's open blockers.
+  // Open blockers the agent created.
   blocker_count: 4,
   ...extra,
 });
@@ -52,8 +52,6 @@ const blocker = (creator: { kind: 1 | 2; id: number; name: string }): Blocker =>
   root++;
   return {
     id: root,
-    group_id: 1,
-    group: "crew",
     creator: { ...creator, owner: null },
     body: `question ${root}?`,
     created_at: before(60),
@@ -430,7 +428,7 @@ describe("creator counts", () => {
     expect(await counting).toBeNull();
   });
 
-  it("leave the Agents page's order to the groups' blockers", () => {
+  it("leave the Agents page's order to the agents' blockers", () => {
     const live = (a: Agent, blocker_count: number): LiveAgent => ({ ...a, blocker_count, unread: 0, unseen: 0, oldestUnread: null });
     expect(sortAgents([live(JEFE, 1), live(ZED, 3)]).map((a) => a.name)).toEqual(["Zed", "Jefe"]);
     expect(sortAgents([live(JEFE, 1), live(ZED, 3)], (a) => (a.name === "Jefe" ? 2 : 0)).map((a) => a.name)).toEqual([
