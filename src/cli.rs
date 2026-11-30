@@ -108,6 +108,17 @@ pub enum Command {
         #[arg(long)]
         off: bool,
     },
+    /// Prepare your agents for a restart, as Settings → Restart agents does
+    /// in the web UI (humans only). `start` pauses new mail to all your agents
+    /// and asks them to finish their work; restart them once the status is
+    /// `ready`, then `resume`. After 20 minutes it is `timed_out` instead.
+    Drain {
+        /// Print one JSON object instead of text.
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        command: DrainCommand,
+    },
     /// Send a message to an agent, a human, or @group.
     Send {
         /// Recipient name, @group to broadcast, or a canonical address
@@ -340,6 +351,26 @@ pub enum AdminHumanCommand {
     Rotate { name: String },
     /// Disable human access and owned agents on authenticated servers.
     Revoke { name: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DrainCommand {
+    /// Pause delivery and ask every agent you own to finish its work. Starting
+    /// an existing drain changes nothing.
+    Start {
+        /// Wait until the drain is `ready` (exit 0) or `timed_out` (exit 1).
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Show the drain: `running`, `draining`, `ready` or `timed_out`, and
+    /// each agent's unread mail and whether it has finished.
+    Status {
+        /// Wait while the status is `draining`; exit 1 if it times out.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// End the drain and resume delivery, after restarting the agents.
+    Resume,
 }
 
 #[derive(Subcommand, Debug)]

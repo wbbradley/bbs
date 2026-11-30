@@ -56,6 +56,9 @@ service Bbs {
   rpc AgentDrain(AgentDrainRequest) returns (AgentDrainResponse);
   // Reports completed mail IDs.
   rpc ReportDrain(ReportDrainRequest) returns (Empty);
+  // Humans only; requires agent-drain-watch.v1. The caller's barrier, as an
+  // empty AgentDrain action returns it, at start and whenever it changes.
+  rpc WatchAgentDrain(AgentDrainWatchRequest) returns (stream AgentDrainResponse);
   rpc Read(ReadRequest) returns (ReadResponse);
   // Authenticated agents and humans may search the entire ordinary-message
   // corpus, independent of inbox/group membership. Requires message-search.v1.
@@ -970,6 +973,7 @@ message SessionAgentRequest { string harness = 1; string session_id = 2; }
 message SessionAgentResponse { Principal agent = 1; string token = 2; }  // both unset if unbound
 
 message AgentDrainRequest { string action = 1; }
+message AgentDrainWatchRequest {}
 message AgentDrainTarget {
   int64 agent_id = 1;
   string name = 2;

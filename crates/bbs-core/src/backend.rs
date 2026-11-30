@@ -44,6 +44,9 @@ pub const AGENT_NOTES: &str = "agent-notes.v1";
 /// Replicating the caller's whole personal history with `FeedRequest.sync`.
 pub const FEED_SYNC: &str = "feed-sync.v1";
 pub const AGENT_FOCUS: &str = "agent-focus.v1";
+pub const AGENT_DRAIN: &str = "agent-drain.v1";
+/// Streaming the caller's restart barrier with `WatchAgentDrain`.
+pub const AGENT_DRAIN_WATCH: &str = "agent-drain-watch.v1";
 pub const AGENT_GOAL: &str = "agent-goal.v1";
 pub const TIMERS_EDIT: &str = "timers-edit.v1";
 /// Listing and looking up another namespace's entities through Hub.
@@ -709,7 +712,21 @@ impl Backend {
     pub async fn report_drain(&mut self, req: proto::ReportDrainRequest) -> Result<proto::Empty> {
         match self {
             Backend::Local(l) => service::report_drain(&mut l.conn, &l.caller, req),
-            Backend::Remote(r) => rpc!(r, report_drain, req, &["agent-drain.v1"]),
+            Backend::Remote(r) => rpc!(r, report_drain, req, &[AGENT_DRAIN]),
+        }
+    }
+
+    /// Query the caller's restart barrier (empty action), or `start` or
+    /// `resume` it (humans only).
+    pub async fn agent_drain(
+        &mut self,
+        req: proto::AgentDrainRequest,
+    ) -> Result<proto::AgentDrainResponse> {
+        match self {
+            Backend::Local(l) => service::agent_drain(&mut l.conn, &l.caller, req),
+            Backend::Remote(r) => {
+                rpc!(r, agent_drain, req, &[AGENT_DRAIN]).map_err(|e| missing_rpc(e, AGENT_DRAIN))
+            }
         }
     }
 
@@ -884,6 +901,18 @@ impl Backend {
         })
     }
 
+    /// Watch the caller's restart barrier (humans only).
+    pub async fn watch_agent_drain(&mut self) -> Result<DrainWatch<'_>> {
+        let req = proto::AgentDrainWatchRequest {};
+        Ok(match self {
+            Backend::Local(local) => Watch::local(local, req),
+            Backend::Remote(r) => Watch::Remote(
+                rpc!(r, watch_agent_drain, req, &[AGENT_DRAIN_WATCH])
+                    .map_err(|e| missing_rpc(e, AGENT_DRAIN_WATCH))?,
+            ),
+        })
+    }
+
     pub async fn mark_seen(
         &mut self,
         req: proto::MarkSeenRequest,
@@ -932,6 +961,7 @@ fn feed_filtered(req: &proto::FeedRequest) -> bool {
 pub type FeedWatch<'a> = Watch<'a, proto::FeedRequest>;
 pub type ActivityWatch<'a> = Watch<'a, proto::ActivityRequest>;
 pub type SummaryWatch<'a> = Watch<'a, proto::AgentSummaryRequest>;
+pub type DrainWatch<'a> = Watch<'a, proto::AgentDrainWatchRequest>;
 
 /// A watched query's snapshots: the feed's, or agent activity's.
 pub enum Watch<'a, R: Watched> {
@@ -1028,6 +1058,12 @@ impl ActivityWatch<'_> {
 impl SummaryWatch<'_> {
     /// The whole snapshot, with its private notes revision.
     pub async fn next_snapshot(&mut self) -> Result<proto::AgentSummarySnapshot> {
+        self.snapshot().await
+    }
+}
+
+impl DrainWatch<'_> {
+    pub async fn next_snapshot(&mut self) -> Result<proto::AgentDrainResponse> {
         self.snapshot().await
     }
 }
