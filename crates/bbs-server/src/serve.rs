@@ -1659,6 +1659,15 @@ impl Bbs for Server {
     }
 
     type WatchAgentSummaryStream = BoxStream<proto::AgentSummarySnapshot>;
+    type WatchAgentDrainStream = BoxStream<proto::AgentDrainResponse>;
+
+    async fn watch_agent_drain(
+        &self,
+        req: Request<proto::AgentDrainWatchRequest>,
+    ) -> Result<Response<Self::WatchAgentDrainStream>, Status> {
+        let changes = Changes::new(self.0.notify.subscribe());
+        self.watch("watch_agent_drain", req, changes).await
+    }
     type WatchActivityStream = BoxStream<proto::ActivitySnapshot>;
 
     async fn watch_activity(
@@ -1905,6 +1914,44 @@ mod tests {
         assert_eq!(rig.notifications(), 3);
         rig.status("resume").await;
         assert_eq!(rig.notifications(), 3, "duplicate resume stays quiet");
+    }
+
+    #[tokio::test]
+    async fn drain_watch_sends_the_barrier_when_it_changes() {
+        use tokio_stream::StreamExt;
+        let rig = DrainRig::new();
+        let mut stream = rig
+            .server
+            .watch_agent_drain(with_metadata(
+                proto::AgentDrainWatchRequest {},
+                "bbs-human",
+                "will",
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        let next = |s: Option<Result<proto::AgentDrainResponse, Status>>| s.unwrap().unwrap();
+        assert_eq!(next(stream.next().await).status, "running");
+        let started = rig.status("start").await;
+        assert_eq!(next(stream.next().await), started);
+        rig.read_notice();
+        rig.report(started.watermark).await;
+        let ready = next(stream.next().await);
+        assert_eq!(ready.status, "ready");
+        assert!(ready.agents[0].completed);
+        rig.status("resume").await;
+        assert_eq!(next(stream.next().await).status, "running");
+        assert!(
+            rig.server
+                .watch_agent_drain(with_metadata(
+                    proto::AgentDrainWatchRequest {},
+                    "bbs-token",
+                    &rig.token,
+                ))
+                .await
+                .is_err(),
+            "humans only"
+        );
     }
 
     #[tokio::test]

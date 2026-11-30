@@ -1165,6 +1165,111 @@ fn owners_rotate_agent_tokens(mode: Mode) {
     );
 }
 
+fn drain_starts_reports_waits_and_resumes(mode: Mode) {
+    let bbs = Bbs::with_mode("drain", mode);
+    let (a, token) = bbs.register();
+    assert_eq!(bbs.ok(&["drain", "status"]), "Delivery is running.\n");
+    assert!(
+        bbs.err(&["--token", &token, "drain", "status"])
+            .contains("humans only")
+    );
+
+    let out = bbs.ok(&["drain", "start"]);
+    assert!(out.starts_with("Draining: "), "{out}");
+    assert!(
+        out.ends_with(&format!("  {a}: working, 1 unread\n")),
+        "{out}"
+    );
+    let status: serde_json::Value =
+        serde_json::from_str(&bbs.ok(&["drain", "status", "--json"])).unwrap();
+    assert_eq!(status["status"], "draining");
+    assert_eq!(status["frozen"], true);
+    assert!(status["deadline"].is_string(), "{status}");
+    assert_eq!(status["agents"][0]["name"], a.as_str());
+    assert_eq!(status["agents"][0]["unread"], 1);
+    assert_eq!(status["agents"][0]["completed"], false);
+    // Starting again keeps the same barrier.
+    let again: serde_json::Value =
+        serde_json::from_str(&bbs.ok(&["drain", "start", "--json"])).unwrap();
+    assert_eq!(again["deadline"], status["deadline"]);
+
+    // A resume, before or after the waiter starts, is not `ready`: it fails.
+    let waiter = bbs
+        .command(&["drain", "status", "--wait"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert_eq!(bbs.ok(&["drain", "resume"]), "Delivery is running.\n");
+    let out = waiter.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "Delivery is running.\n"
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no drain is in progress"));
+
+    // A human without agents is ready at once.
+    bbs.ok(&["human", "add", "alice"]);
+    let out = bbs.ok(&["--as", "alice", "drain", "start", "--wait"]);
+    assert!(out.starts_with("Ready: "), "{out}");
+    bbs.ok(&["--as", "alice", "drain", "resume"]);
+
+    if matches!(mode, Mode::Local) {
+        // The waiter ends with `ready` once the agent finishes, whichever
+        // comes first. (The server's stream has its own test in serve.rs.)
+        let started: serde_json::Value =
+            serde_json::from_str(&bbs.ok(&["drain", "start", "--json"])).unwrap();
+        assert_eq!(started["status"], "draining");
+        let waiter = bbs
+            .command(&["drain", "status", "--wait"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut conn = bbs_core::db::open(&bbs.home.join(".local/state/bbs/bbs.db")).unwrap();
+        let agent = bbs_core::service::Caller {
+            token: Some(token.clone()),
+            ..Default::default()
+        };
+        bbs_core::service::read(&mut conn, &agent, Default::default()).unwrap();
+        let watermark: i64 = conn
+            .query_row("SELECT watermark FROM agent_drains", [], |r| r.get(0))
+            .unwrap();
+        bbs_core::service::report_drain(
+            &mut conn,
+            &agent,
+            bbs_core::proto::ReportDrainRequest {
+                completed_through: watermark,
+            },
+        )
+        .unwrap();
+        let out = waiter.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(stdout.starts_with("Ready: "), "{stdout}");
+        assert!(
+            stdout.ends_with(&format!("  {a}: finished, 0 unread\n")),
+            "{stdout}"
+        );
+        bbs.ok(&["drain", "resume"]);
+
+        // A timeout ends the wait with an error. (A server records it itself.)
+        bbs.ok(&["drain", "start"]);
+        conn.execute("UPDATE agent_drains SET status = 'timed_out'", [])
+            .unwrap();
+        let out = bbs.run(&["drain", "status", "--wait"]);
+        assert!(!out.status.success());
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(stdout.starts_with("Timed out: "), "{stdout}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("the drain timed out"));
+    }
+}
+
 fn idle_agents_stay_live_and_restart_with_their_identity(mode: Mode) {
     let bbs = Bbs::with_mode("idle", mode);
     // A harness that exits at once: `run` fails after settling the token.
@@ -5137,6 +5242,7 @@ fn headless_run_takes_over_an_owned_agent(mode: Mode) {
 
 both_modes!(
     blocker_tools_and_cli_keep_versions_retries_and_answer_delivery,
+    drain_starts_reports_waits_and_resumes,
     blocker_choices_are_checked_in_the_tool_and_answered_by_selection,
     requested_names_are_validated_and_reserved,
     concurrent_registration_reserves_one_name,

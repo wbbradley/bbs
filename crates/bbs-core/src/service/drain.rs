@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{Caller, Ctx, fmt_time, with_ctx};
+use super::{Caller, Ctx, Watched, fmt_time, with_ctx};
 use crate::entity::EntityKind;
 use crate::{db, proto};
 
@@ -101,6 +101,36 @@ pub fn report_drain_with_changes(
         let reconciled = reconcile(ctx)?;
         Ok((proto::Empty {}, updated > 0 || reconciled > 0))
     })
+}
+
+/// The caller's barrier, without reconciling it: a watch reads it after the
+/// changes that move it, and the scheduler records a timeout.
+pub fn agent_drain_status(
+    conn: &mut Connection,
+    caller: &Caller,
+    _req: proto::AgentDrainWatchRequest,
+) -> Result<proto::AgentDrainResponse> {
+    with_ctx(conn, caller, |ctx| {
+        let me = ctx.human()?;
+        snapshot(ctx, me.id)
+    })
+}
+
+impl Watched for proto::AgentDrainWatchRequest {
+    type Snapshot = proto::AgentDrainResponse;
+    const ONLY_CHANGES: bool = true;
+    fn fetch(conn: &mut Connection, caller: &Caller, req: Self) -> Result<Self::Snapshot> {
+        agent_drain_status(conn, caller, req)
+    }
+    fn advance(&mut self, _sent: &Self::Snapshot) -> bool {
+        false
+    }
+    fn has_cursor(&self) -> bool {
+        false
+    }
+    fn is_empty(_snapshot: &Self::Snapshot) -> bool {
+        false
+    }
 }
 
 fn snapshot(ctx: &Ctx<'_>, human: i64) -> Result<proto::AgentDrainResponse> {

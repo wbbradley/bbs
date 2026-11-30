@@ -115,6 +115,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             );
             Ok(())
         }
+        Command::Drain { command, json } => crate::drain::run(&mut backend, command, json).await,
         command => {
             print!("{}", dispatch(&mut backend, command).await?);
             if notice && let Some(line) = crate::protocol::update_notice() {
@@ -142,6 +143,7 @@ async fn dispatch(backend: &mut Backend, command: Command) -> Result<String> {
         | Command::Version { .. }
         | Command::Setup(_)
         | Command::View(_)
+        | Command::Drain { .. }
         | Command::Connect => {
             unreachable!()
         }

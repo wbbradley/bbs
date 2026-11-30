@@ -6,6 +6,7 @@ mod blockers;
 mod cli;
 mod config;
 mod connect;
+mod drain;
 mod headless;
 mod hook;
 mod serve;
