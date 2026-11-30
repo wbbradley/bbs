@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.31.0 - 2026-11-30
+
 ### Added
 
 - `bbs drain start|status|resume` (humans only) runs restart preparation from
