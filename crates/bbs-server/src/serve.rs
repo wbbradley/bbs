@@ -62,6 +62,7 @@ pub struct Web {
     pub origin: Option<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     listen: SocketAddr,
     web: Option<Web>,
@@ -91,6 +92,7 @@ pub async fn run(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn serve(
     mut conn: Connection,
     listen: SocketAddr,

@@ -1003,7 +1003,7 @@ mod search_tests {
             .unwrap()
             .token;
         let mut ada = open(human("ada")).await.unwrap();
-        let mut say = async |b: &mut Backend, body: &str| {
+        let say = async |b: &mut Backend, body: &str| {
             b.send(proto::SendRequest {
                 to: "Agent".into(),
                 body: body.into(),
