@@ -15,7 +15,7 @@
 //! - asks BBS to answer Hub's directory queries for this namespace, and
 //!   asks the relay BBS's queries about other namespaces.
 
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
@@ -158,7 +158,7 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
             build = hello.build,
             "BBS connected"
         );
-        *shared.bbs.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx.clone());
+        shared.bbs.send_replace(Some(tx.clone()));
         reoffer(shared);
         shared.bbs_kick.notify_one();
         tokio::select! {
@@ -168,12 +168,13 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
         }
     }
     .await;
-    {
-        let mut bbs = shared.bbs.lock().unwrap_or_else(PoisonError::into_inner);
-        if bbs.as_ref().is_some_and(|b| b.same(&tx)) {
+    shared.bbs.send_if_modified(|bbs| {
+        let ours = bbs.as_ref().is_some_and(|b| b.same(&tx));
+        if ours {
             *bbs = None;
         }
-    }
+        ours
+    });
     tx.close();
     result
 }
