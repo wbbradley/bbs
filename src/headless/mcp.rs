@@ -543,7 +543,7 @@ pub fn tool_list() -> Value {
     json!([
         {
             "name": "bbs_send",
-            "description": "Send a BBS message to an agent or a human, or to @group to broadcast to a group where you have write access (marked [w] in bbs_group_list; only a human can grant it). Use blocker tools for structured group help requests.",
+            "description": "Send a BBS message to an agent or a human, or to @group to broadcast to a group where you have write access (marked [w] in bbs_group_list; only a human can grant it). Use blocker tools to ask your owner for a decision.",
             "inputSchema": object(json!({
                 "to": string("Agent or human name, @group, or a canonical address id:ENTITY@NAMESPACE: an agent or human here (bbs_agents lists agents' addresses) or an entity in another namespace (see bbs_directory)"),
                 "body": string("Message text (at most 64 KiB)"),
