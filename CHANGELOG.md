@@ -12,10 +12,10 @@ under the new package version and its publication date.
 
 - `bbs drain start|status|resume` (humans only) runs restart preparation from
   the command line, as Settings → Restart agents does. `--json` prints the
-  barrier as one object. `start --wait` and `status --wait` follow it until it
-  is `ready` (exit 0) or `timed_out` (exit 1), using the new
-  `WatchAgentDrain` stream, so a script can restart agents only once they
-  have finished. `--wait` needs a server advertising `agent-drain-watch.v1`;
+  barrier as one object. `start --wait` and `status --wait` follow it and exit
+  0 only once it is `ready`, or 1 if it times out or is resumed first. They use
+  the new `WatchAgentDrain` stream, so a script can restart agents only once
+  they have finished. `--wait` needs a server advertising `agent-drain-watch.v1`;
   the other commands need `agent-drain.v1`.
 
 ## 0.30.1 - 2026-11-26

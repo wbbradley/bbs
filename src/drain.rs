@@ -30,10 +30,16 @@ pub async fn run(backend: &mut Backend, command: DrainCommand, json: bool) -> Re
         state = settled(backend).await?;
     }
     print!("{}", format(&state, json)?);
-    if wait && state.status == "timed_out" {
-        bail!("the drain timed out; check the agents that have not finished before restarting");
+    // After --wait, success means only `ready`: a script restarts agents on it.
+    match state.status.as_str() {
+        _ if !wait => Ok(()),
+        "ready" => Ok(()),
+        "timed_out" => {
+            bail!("the drain timed out; check the agents that have not finished before restarting")
+        }
+        "running" => bail!("no drain is in progress: it was resumed or never started"),
+        other => bail!("the drain is {other}, not ready"),
     }
-    Ok(())
 }
 
 /// The barrier once it is no longer `draining`.
@@ -53,7 +59,9 @@ async fn settled(backend: &mut Backend) -> Result<proto::AgentDrainResponse> {
                 return Ok(state);
             }
         }
-        // Past the deadline with no change seen: a query reconciles the barrier.
+        // Past the deadline with no change seen. This query reconciles the
+        // barrier to `timed_out`, which ends the loop; another round happens
+        // only if this clock runs ahead of the server's.
         let state = backend
             .agent_drain(proto::AgentDrainRequest::default())
             .await?;

@@ -358,14 +358,16 @@ pub enum DrainCommand {
     /// Pause delivery and ask every agent you own to finish its work. Starting
     /// an existing drain changes nothing.
     Start {
-        /// Wait until the drain is `ready` (exit 0) or `timed_out` (exit 1).
+        /// Wait until the drain is `ready` (exit 0); exit 1 if it times out or
+        /// is resumed first.
         #[arg(long)]
         wait: bool,
     },
     /// Show the drain: `running`, `draining`, `ready` or `timed_out`, and
     /// each agent's unread mail and whether it has finished.
     Status {
-        /// Wait while the status is `draining`; exit 1 if it times out.
+        /// Wait while the status is `draining`; exit 0 only if it becomes
+        /// `ready`, and 1 if it times out, is resumed, or was not started.
         #[arg(long)]
         wait: bool,
     },

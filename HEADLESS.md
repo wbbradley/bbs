@@ -103,8 +103,8 @@ minute). Offline agents, older runners, interactive clients
 and runners with failed turns may time out; inspect those before restarting
 if possible.
 
-`bbs drain status` shows the same, and `bbs drain status --wait` waits until
-the status is `ready` (exit 0) or `timed_out` (exit 1).
+`bbs drain status` shows the same. `bbs drain status --wait` exits 0 only once
+the status is `ready`, and 1 if it times out or the drain is resumed first.
 
 Restart the headless processes when ready, then select **Resume delivery** or
 run `bbs drain resume`.
