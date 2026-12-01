@@ -91,6 +91,7 @@ fn format(state: &proto::AgentDrainResponse, json: bool) -> Result<String> {
                 "unread": a.unread,
                 "completed": a.completed,
             })).collect::<Vec<_>>(),
+            "send_only": state.send_only,
         });
         return Ok(format!("{}\n", serde_json::to_string(&value)?));
     }
@@ -108,6 +109,9 @@ fn format(state: &proto::AgentDrainResponse, json: bool) -> Result<String> {
     for a in &state.agents {
         let done = if a.completed { "finished" } else { "working" };
         out.push_str(&format!("  {}: {done}, {} unread\n", a.name, a.unread));
+    }
+    for name in &state.send_only {
+        out.push_str(&format!("  {name}: send-only, not waited for\n"));
     }
     Ok(out)
 }

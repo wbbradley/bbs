@@ -103,6 +103,13 @@ minute). Offline agents, older runners, interactive clients
 and runners with failed turns may time out; inspect those before restarting
 if possible.
 
+An agent whose mail nothing reads, such as a notification script, can never
+confirm. Mark it once with `bbs send-only <agent>` (`--off` reverses it): drains
+then neither notify it nor wait for it, and list it as not waited for, so check
+it yourself if it matters to the restart. Marking it during a drain takes effect
+at once; new mail to it is still held during a drain. Server capability:
+`agent-send-only.v1`.
+
 `bbs drain status` shows the same. `bbs drain status --wait` exits 0 only once
 the status is `ready`, and 1 if it times out or the drain is resumed first.
 

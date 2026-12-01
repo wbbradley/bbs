@@ -50,8 +50,9 @@ pub fn agent_drain_with_changes(
                 if !exists {
                     changed = true;
                     // Snapshot every live owned agent, including offline/older runners.
-                    // They must never silently disappear from the safety assessment.
-                    let ids = ctx.conn.prepare("SELECT a.id FROM agents a JOIN agent_owners o ON o.agent_id = a.id WHERE o.human_id = ?1 AND a.retired_at IS NULL ORDER BY a.id")?
+                    // They must never silently disappear from the safety assessment;
+                    // the snapshot names the send-only ones left out.
+                    let ids = ctx.conn.prepare("SELECT a.id FROM agents a JOIN agent_owners o ON o.agent_id = a.id WHERE o.human_id = ?1 AND a.retired_at IS NULL AND a.send_only = 0 ORDER BY a.id")?
                         .query_map([me.id], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?;
                     let deadline = fmt_time(ctx.now + chrono::Duration::minutes(20));
                     ctx.conn.execute("INSERT INTO agent_drains(human_id, watermark, deadline, status) VALUES (?1, 0, ?2, 'draining')", params![me.id, deadline])?;
@@ -72,6 +73,39 @@ pub fn agent_drain_with_changes(
         }
         changed |= reconcile(ctx)? > 0;
         Ok((snapshot(ctx, me.id)?, changed))
+    })
+}
+
+/// Mark one live agent send-only, or not; only its owner may. A drain already
+/// waiting for it stops waiting. The agent is not told: nothing reads its mail.
+pub fn set_send_only(
+    conn: &mut Connection,
+    caller: &Caller,
+    req: proto::SetSendOnlyRequest,
+) -> Result<proto::SetSendOnlyResponse> {
+    with_ctx(conn, caller, |ctx| {
+        let me = ctx.human()?;
+        let Some(agent) = db::live_agent_by_name(ctx.conn, &req.agent)? else {
+            bail!("no live agent named {:?}", req.agent);
+        };
+        if db::agent_owner_id(ctx.conn, agent.id)? != Some(me.id) {
+            bail!("{} is not your agent", agent.name);
+        }
+        let changed = db::set_send_only(ctx.conn, agent.id, req.send_only)?;
+        if changed {
+            tracing::info!(
+                by = me.name,
+                agent = agent.name,
+                send_only = req.send_only,
+                "set send-only"
+            );
+            reconcile(ctx)?;
+        }
+        Ok(proto::SetSendOnlyResponse {
+            agent: agent.name,
+            send_only: req.send_only,
+            changed,
+        })
     })
 }
 
@@ -166,12 +200,22 @@ fn snapshot(ctx: &Ctx<'_>, human: i64) -> Result<proto::AgentDrainResponse> {
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    let send_only = ctx
+        .conn
+        .prepare(
+            "SELECT a.name FROM agents a JOIN agent_owners o ON o.agent_id = a.id
+             WHERE o.human_id = ?1 AND a.retired_at IS NULL AND a.send_only = 1
+             ORDER BY lower(a.name)",
+        )?
+        .query_map([human], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
     Ok(proto::AgentDrainResponse {
         frozen: true,
         status,
         watermark,
         deadline,
         agents,
+        send_only,
     })
 }
 
@@ -207,7 +251,7 @@ fn reconcile(ctx: &Ctx<'_>) -> Result<usize> {
             .filter(|a| !a.completed || a.unread > 0)
             .map(|a| a.name.as_str())
             .collect();
-        let body = if ready {
+        let mut body = if ready {
             "BBS restart preparation complete: all agents read their mail through the watermark and reported their turns and reply queues finished. It is safe to restart your headless agents. After restarting, resume delivery in Settings.".to_string()
         } else {
             format!(
@@ -215,6 +259,12 @@ fn reconcile(ctx: &Ctx<'_>) -> Result<usize> {
                 pending.join(", ")
             )
         };
+        if !state.send_only.is_empty() {
+            body.push_str(&format!(
+                " Not waited for, as send-only: {}.",
+                state.send_only.join(", ")
+            ));
+        }
         let human = db::find_human(ctx.conn, &name)?.expect("human joined above");
         db::insert_message(
             ctx.conn,
@@ -232,12 +282,12 @@ fn reconcile(ctx: &Ctx<'_>) -> Result<usize> {
     Ok(changed)
 }
 
-/// Each target agent of human ?1's drain: its id, name, completion, and
+/// Each target agent of human ?1's drain not since marked send-only: its id, name, completion, and
 /// unread mail up to the watermark ?2.
 fn targets_sql() -> String {
     format!("SELECT t.agent_id, a.name, t.completed,
         (SELECT count(*) FROM deliveries d WHERE d.recipient_address_id = {} AND d.recipient_run_id = '' AND d.message_id <= ?2 AND d.archived_at IS NULL)
-        FROM agent_drain_targets t JOIN agents a ON a.id = t.agent_id WHERE t.human_id = ?1 ORDER BY lower(a.name)",
+        FROM agent_drain_targets t JOIN agents a ON a.id = t.agent_id WHERE t.human_id = ?1 AND a.send_only = 0 ORDER BY lower(a.name)",
         db::address_sql(EntityKind::Agent, "t.agent_id"))
 }
 
@@ -550,6 +600,72 @@ mod tests {
         assert!(b.read().is_empty());
         b.drain("resume");
         assert_eq!(b.read()[0].id, held);
+    }
+
+    fn mark(b: &mut Board, by: &Caller, send_only: bool) -> Result<proto::SetSendOnlyResponse> {
+        let req = proto::SetSendOnlyRequest {
+            agent: "worker".into(),
+            send_only,
+        };
+        set_send_only(&mut b.conn, by, req)
+    }
+
+    #[test]
+    fn a_send_only_agent_is_named_but_neither_notified_nor_waited_for() {
+        let mut b = Board::new();
+        let owner = b.owner.clone();
+        b.send("never read");
+        assert!(mark(&mut b, &owner, true).unwrap().changed);
+        assert!(!mark(&mut b, &owner, true).unwrap().changed);
+        let drain = b.drain("start");
+        assert_eq!(drain.status, "ready");
+        assert!(drain.agents.is_empty());
+        assert_eq!(drain.send_only, ["worker"]);
+        let told: String = b
+            .conn
+            .query_row(
+                "SELECT body FROM messages ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            told.ends_with("Not waited for, as send-only: worker."),
+            "{told}"
+        );
+        assert!(b.read().iter().all(|m| m.body != NOTICE));
+        b.drain("resume");
+        assert!(b.drain("").send_only.is_empty());
+
+        // Unmarked, it is waited for again.
+        assert!(mark(&mut b, &owner, false).unwrap().changed);
+        let drain = b.drain("start");
+        assert_eq!((drain.status.as_str(), drain.agents.len()), ("draining", 1));
+        assert!(drain.send_only.is_empty());
+    }
+
+    #[test]
+    fn marking_an_agent_send_only_ends_a_drain_waiting_for_it() {
+        let mut b = Board::new();
+        let owner = b.owner.clone();
+        assert_eq!(b.drain("start").status, "draining");
+        mark(&mut b, &owner, true).unwrap();
+        let status =
+            agent_drain_status(&mut b.conn, &owner, proto::AgentDrainWatchRequest {}).unwrap();
+        assert_eq!(status.status, "ready");
+        assert_eq!(status.send_only, ["worker"]);
+        assert_eq!(b.notifications(), 1);
+    }
+
+    #[test]
+    fn only_the_owner_may_mark_an_agent_send_only() {
+        let mut b = Board::new();
+        let (other, agent) = (b.other.clone(), b.agent.clone());
+        let err = mark(&mut b, &other, true).unwrap_err();
+        assert!(format!("{err:#}").contains("not your agent"), "{err:#}");
+        let err = mark(&mut b, &agent, true).unwrap_err();
+        assert!(format!("{err:#}").contains("humans only"), "{err:#}");
+        assert_eq!(b.drain("start").agents.len(), 1);
     }
 
     #[test]

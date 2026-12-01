@@ -108,6 +108,16 @@ pub enum Command {
         #[arg(long)]
         off: bool,
     },
+    /// Mark one of your agents send-only, or not with --off (humans only):
+    /// nothing reads its mail, as for a notification script, so `bbs drain`
+    /// neither notifies it nor waits for it, and names it instead. Its mail is
+    /// otherwise unaffected, and it is not told.
+    SendOnly {
+        agent: String,
+        /// Wait for it in drains again.
+        #[arg(long)]
+        off: bool,
+    },
     /// Prepare your agents for a restart, as Settings → Restart agents does
     /// in the web UI (humans only). `start` pauses new mail to all your agents
     /// and asks them to finish their work; restart them once the status is

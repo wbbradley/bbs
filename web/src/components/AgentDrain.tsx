@@ -7,6 +7,7 @@ interface Drain {
   watermark: number;
   deadline: string;
   agents: { agent_id: number; name: string; unread: number; completed: boolean }[];
+  send_only?: string[];
 }
 
 export function AgentDrain() {
@@ -79,6 +80,7 @@ export function AgentDrain() {
                 : agent.completed ? "finished" : "waiting for turn completion"}
             </li>)}
           </ul>}
+          {!!drain.send_only?.length && <p className="muted">Not waited for, as send-only: {drain.send_only.join(", ")}.</p>}
         </>}
         <button disabled={busy} onClick={() => void act(drain.frozen ? "resume" : "start")}>
           {busy ? "Updating…" : drain.frozen ? "Resume delivery" : "Prepare agents for restart"}

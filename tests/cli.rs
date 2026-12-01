@@ -264,13 +264,13 @@ fn version_reports_identity_without_side_effects() {
             );
             assert_eq!(report["protocol"]["epoch"], 3);
             assert!(report["protocol"]["capabilities"].as_array().unwrap().len() >= 4);
-            assert_eq!(report["schema_version"], 29);
+            assert_eq!(report["schema_version"], 30);
             assert_eq!(report["config_format"], 4);
             assert!(!report["target"].as_str().unwrap().is_empty());
         } else {
             assert!(stdout.starts_with(&format!("bbs {} (", env!("CARGO_PKG_VERSION"))));
             assert!(stdout.contains("\nprotocol bbs.v2, epoch 3: "), "{stdout}");
-            assert!(stdout.contains("\nschema 29, "), "{stdout}");
+            assert!(stdout.contains("\nschema 30, "), "{stdout}");
         }
     }
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
@@ -1208,6 +1208,41 @@ fn drain_starts_reports_waits_and_resumes(mode: Mode) {
         "Delivery is running.\n"
     );
     assert!(String::from_utf8_lossy(&out.stderr).contains("no drain is in progress"));
+
+    // A send-only agent is named, not waited for; marking it ends a drain
+    // that was waiting for it alone.
+    bbs.ok(&["drain", "start"]);
+    let waiter = bbs
+        .command(&["drain", "status", "--wait"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert_eq!(
+        bbs.ok(&["send-only", &a]),
+        format!("{a} is send-only: drains do not wait for it.\n")
+    );
+    let out = waiter.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let out = String::from_utf8(out.stdout).unwrap();
+    assert!(out.starts_with("Ready: "), "{out}");
+    assert!(
+        out.ends_with(&format!("  {a}: send-only, not waited for\n")),
+        "{out}"
+    );
+    let status: serde_json::Value =
+        serde_json::from_str(&bbs.ok(&["drain", "status", "--json"])).unwrap();
+    assert_eq!(status["send_only"], serde_json::json!([a.as_str()]));
+    assert!(bbs.ok(&["agents", "--json"]).contains("\"send_only\":true"));
+    assert_eq!(
+        bbs.ok(&["send-only", &a]),
+        format!("{a} is already send-only.\n")
+    );
+    bbs.ok(&["drain", "resume"]);
+    bbs.ok(&["send-only", &a, "--off"]);
+    assert!(
+        bbs.err(&["--token", &token, "send-only", &a])
+            .contains("humans only")
+    );
 
     // A human without agents is ready at once.
     bbs.ok(&["human", "add", "alice"]);

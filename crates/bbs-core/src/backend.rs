@@ -44,6 +44,8 @@ pub const AGENT_NOTES: &str = "agent-notes.v1";
 /// Replicating the caller's whole personal history with `FeedRequest.sync`.
 pub const FEED_SYNC: &str = "feed-sync.v1";
 pub const AGENT_FOCUS: &str = "agent-focus.v1";
+/// Marking agents send-only with `SetSendOnly`.
+pub const AGENT_SEND_ONLY: &str = "agent-send-only.v1";
 pub const AGENT_DRAIN: &str = "agent-drain.v1";
 /// Streaming the caller's restart barrier with `WatchAgentDrain`.
 pub const AGENT_DRAIN_WATCH: &str = "agent-drain-watch.v1";
@@ -706,6 +708,17 @@ impl Backend {
             Backend::Remote(r) => {
                 rpc!(r, set_focus, req, &[AGENT_FOCUS]).map_err(|e| missing_rpc(e, AGENT_FOCUS))
             }
+        }
+    }
+
+    pub async fn set_send_only(
+        &mut self,
+        req: proto::SetSendOnlyRequest,
+    ) -> Result<proto::SetSendOnlyResponse> {
+        match self {
+            Backend::Local(l) => service::set_send_only(&mut l.conn, &l.caller, req),
+            Backend::Remote(r) => rpc!(r, set_send_only, req, &[AGENT_SEND_ONLY])
+                .map_err(|e| missing_rpc(e, AGENT_SEND_ONLY)),
         }
     }
 

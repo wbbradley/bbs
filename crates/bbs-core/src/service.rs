@@ -28,7 +28,7 @@ mod drain;
 pub mod integration;
 pub use drain::{
     NOTICE as DRAIN_NOTICE, agent_drain, agent_drain_status, agent_drain_with_changes,
-    check_agent_drains, report_drain, report_drain_with_changes,
+    check_agent_drains, report_drain, report_drain_with_changes, set_send_only,
 };
 mod notes;
 pub use notes::{MAX_NOTE_BYTES, list_agent_notes, put_agent_note};
@@ -1949,6 +1949,7 @@ pub fn list_agents(
                 goal: a.goal.as_deref().and_then(goal_from_json),
                 goal_reported_at: a.goal_reported_at,
                 turn_event: a.turn_event,
+                send_only: a.send_only,
             })
             .collect();
         Ok(proto::ListAgentsResponse { humans, agents })
