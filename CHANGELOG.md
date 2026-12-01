@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.32.0 - 2026-12-01
+
 ### Added
 
 - `bbs send-only <agent>` (the owning human only; `--off` reverses it) marks an
