@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.32.1 - 2026-12-01
+
 ### Added
 
 - In the web UI, each code block in a blocker's details has a Copy button that
