@@ -1267,6 +1267,18 @@ mark {
   background: none;
   padding: 0;
 }
+.md .code-block {
+  position: relative;
+  margin: 1em 0;
+}
+.md .code-block > pre {
+  margin: 0;
+}
+.md .code-copy {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+}
 .md blockquote {
   border-left: 3px solid var(--selection);
   margin: 0.5em 0;
