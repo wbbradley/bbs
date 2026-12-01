@@ -37,6 +37,13 @@ describe("code block copy", () => {
     expect(screen.getByRole("button", { name: "Copy failed" })).toBeTruthy();
   });
 
+  it("reports a failure when the clipboard is unavailable, outside a secure context", async () => {
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    render(<Markdown text={fenced} copyCode />);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Copy" })));
+    expect(screen.getByRole("button", { name: "Copy failed" })).toBeTruthy();
+  });
+
   it("adds no button unless asked, as in messages", () => {
     render(<Markdown text={fenced} />);
     expect(screen.queryByRole("button")).toBeNull();

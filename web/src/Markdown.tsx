@@ -15,7 +15,7 @@ const components: Components = {
 };
 
 // The text a code block holds, as written: the code element's text without
-// the newline Markdown adds after its last line, so a pasted command doesn't run.
+// the newline Markdown adds after its last line, so a pasted last line doesn't run.
 type Node = { type: string; value?: string; children?: Node[] };
 const rawText = (n: Node): string => (n.type === "text" ? (n.value ?? "") : (n.children ?? []).map(rawText).join(""));
 
@@ -28,15 +28,19 @@ function CodeBlock({ node, children }: { children?: ReactNode } & ExtraProps) {
   }, [state]);
   const copy = () => {
     const raw = node ? rawText(node as unknown as Node).replace(/\n$/, "") : "";
-    navigator.clipboard.writeText(raw).then(
-      () => setState("copied"),
-      () => setState("failed"),
-    );
+    // Outside a secure context navigator.clipboard is undefined; starting from a
+    // resolved promise turns that, or any synchronous throw, into a failure.
+    Promise.resolve()
+      .then(() => navigator.clipboard.writeText(raw))
+      .then(
+        () => setState("copied"),
+        () => setState("failed"),
+      );
   };
   return (
     <div className="code-block">
       <pre>{children}</pre>
-      <button type="button" className="btn small code-copy" onClick={copy}>
+      <button type="button" className="btn small code-copy" aria-live="polite" onClick={copy}>
         {state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : "Copy"}
       </button>
     </div>
