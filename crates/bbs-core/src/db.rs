@@ -58,6 +58,7 @@ const MIGRATIONS: &[&str] = &[
 const POST_HUB_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0028_blocker_cancel_message.sql"),
     include_str!("../migrations/0029_blockers_without_groups.sql"),
+    include_str!("../migrations/0030_agent_send_only.sql"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +109,8 @@ pub struct AgentRow {
     /// steer, tool, thought, text, turn_end, turn_error, cancel or stop); None
     /// when there is none.
     pub turn_event: Option<String>,
+    /// Whether its owner marked it send-only.
+    pub send_only: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -700,6 +703,16 @@ pub fn set_focus(conn: &Connection, id: i64, now: Option<&str>) -> Result<bool> 
     Ok(changed > 0)
 }
 
+/// Mark a live agent send-only, or not; returns whether it changed.
+pub fn set_send_only(conn: &Connection, id: i64, send_only: bool) -> Result<bool> {
+    let changed = conn.execute(
+        "UPDATE agents SET send_only = ?2
+         WHERE id = ?1 AND retired_at IS NULL AND send_only != ?2",
+        params![id, send_only],
+    )?;
+    Ok(changed > 0)
+}
+
 /// When the agent's focus mode began; None when it is not focused.
 pub fn focused_at(conn: &Connection, id: i64) -> Result<Option<String>> {
     Ok(conn
@@ -819,7 +832,8 @@ pub fn list_agents(conn: &Connection, include_retired: bool) -> Result<Vec<Agent
                 a.focused_at, a.goal, a.goal_reported_at,
                 (SELECT event FROM activity
                  WHERE agent_id = a.id AND event IN ('prompt', 'steer', 'tool', 'thought', 'text', 'turn_end', 'turn_error', 'cancel', 'stop')
-                 ORDER BY id DESC LIMIT 1)
+                 ORDER BY id DESC LIMIT 1),
+                a.send_only
          FROM agents a
          LEFT JOIN agent_owners o ON o.agent_id = a.id
          LEFT JOIN humans h ON h.id = o.human_id
@@ -846,6 +860,7 @@ pub fn list_agents(conn: &Connection, include_retired: bool) -> Result<Vec<Agent
                 goal: r.get(13)?,
                 goal_reported_at: r.get(14)?,
                 turn_event: r.get(15)?,
+                send_only: r.get(16)?,
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -3657,6 +3672,7 @@ mod tests {
         // The agent's value is its newest pair; a new agent reusing a retired
         // one's name does not inherit its pairs.
         cut_over(&mut old);
+        migrate(&mut old).unwrap();
         record_human_conversation(&old, 1, 2, &t(7)).unwrap();
         record_human_conversation(&old, 1, 2, &t(6)).unwrap();
         let talked: Vec<_> = list_agents(&old, true)

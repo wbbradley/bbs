@@ -313,6 +313,25 @@ async fn dispatch(backend: &mut Backend, command: Command) -> Result<String> {
                 (true, false) => format!("{} is not in focus mode.\n", r.agent),
             }
         }
+        Command::SendOnly { agent, off } => {
+            let r = backend
+                .set_send_only(proto::SetSendOnlyRequest {
+                    agent,
+                    send_only: !off,
+                })
+                .await?;
+            match (off, r.changed) {
+                (false, true) => {
+                    format!("{} is send-only: drains do not wait for it.\n", r.agent)
+                }
+                (false, false) => format!("{} is already send-only.\n", r.agent),
+                (true, true) => format!(
+                    "{} is no longer send-only: new drains wait for it.\n",
+                    r.agent
+                ),
+                (true, false) => format!("{} is not send-only.\n", r.agent),
+            }
+        }
         Command::Send { to, body } => {
             let req = proto::SendRequest {
                 to,
@@ -688,6 +707,8 @@ struct AgentJson<'a> {
     status: Option<&'a str>,
     /// When its owner put it in focus mode; null when not focused.
     focused_at: Option<&'a str>,
+    /// Whether its owner marked it send-only; false for humans.
+    send_only: bool,
     /// Its canonical address, `id:ENTITY@NAMESPACE`; null for humans and on
     /// servers without local-ids.v1.
     address: Option<&'a str>,
@@ -889,6 +910,7 @@ fn agents_json(r: &proto::ListAgentsResponse) -> Result<String> {
         pwd: None,
         status: None,
         focused_at: None,
+        send_only: false,
         address: None,
     });
     let agents = r.agents.iter().map(|a| AgentJson {
@@ -902,6 +924,7 @@ fn agents_json(r: &proto::ListAgentsResponse) -> Result<String> {
         pwd: Some(&a.pwd),
         status: a.status.as_deref(),
         focused_at: a.focused_at.as_deref(),
+        send_only: a.send_only,
         address: a.address.as_deref(),
     });
     json_lines(humans.chain(agents))

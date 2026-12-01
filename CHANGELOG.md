@@ -8,6 +8,21 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- `bbs send-only <agent>` (the owning human only; `--off` reverses it) marks an
+  agent whose mail nothing reads, such as a notification script. `bbs drain`
+  and Settings → Restart agents neither notify it nor wait for it, so a drain
+  can become `ready`; they name it as not waited for. Marking it during a drain
+  takes effect at once. `bbs agents --json` and `bbs drain --json` gain
+  `send_only`. Needs a server advertising `agent-send-only.v1`.
+
+### Changed
+
+- Database schema 30 adds `agents.send_only`. The server applies it on its
+  first open; back up first: 0.31.0 and earlier refuse schema 30, so rolling
+  back needs the backup taken before it.
+
 ## 0.31.0 - 2026-11-30
 
 ### Added

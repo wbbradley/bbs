@@ -28,6 +28,12 @@ it("starts a drain, distinguishes read from finished, and requires manual resume
   expect(screen.getByRole("status").textContent).toContain("Delivery is running");
 });
 
+it("names send-only agents it does not wait for", async () => {
+  render(<AgentDrain />);
+  await act(async () => api.take("agent_drain").resolve({ ...draining, send_only: ["PRBot"] }));
+  expect(screen.getByText("Not waited for, as send-only: PRBot.")).toBeTruthy();
+});
+
 it("shows timeout stragglers and retains resume after a failed request", async () => {
   render(<AgentDrain />);
   await act(async () => api.take("agent_drain").resolve({ ...draining, status: "timed_out" }));

@@ -149,6 +149,11 @@ service Bbs {
   // other senders are refused, broadcasts and others' timers are not
   // delivered to it, and the agent can message only its owner.
   rpc SetFocus(SetFocusRequest) returns (SetFocusResponse);
+  // Send-only (agent-send-only.v1): the owning human marks one live agent as
+  // one whose mail nothing reads, such as a notification script. Restart
+  // preparation neither notifies it nor waits for it, and names it instead.
+  // Its mail is otherwise unaffected, and it is not told.
+  rpc SetSendOnly(SetSendOnlyRequest) returns (SetSendOnlyResponse);
 
   // Hub federation (remote-directory.v1): list or look up the entities
   // another namespace's home publishes, asked through the integration that
@@ -193,6 +198,16 @@ message SetFocusResponse {
   string agent = 1;                  // canonical name
   optional string focused_at = 2;    // when focus began; absent when not focused
   bool changed = 3;                  // false: it already was (or wasn't) focused
+}
+
+message SetSendOnlyRequest {
+  string agent = 1;
+  bool send_only = 2;
+}
+message SetSendOnlyResponse {
+  string agent = 1;  // canonical name
+  bool send_only = 2;
+  bool changed = 3;  // false: it already was (or wasn't) send-only
 }
 
 enum BlockerStatus {
@@ -773,6 +788,8 @@ message Agent {
   optional string turn_event = 18;
   // The agent's canonical address, `id:ENTITY@NAMESPACE` (local-ids.v1).
   optional string address = 19;
+  // Whether its owner marked it send-only (agent-send-only.v1).
+  bool send_only = 20;
 }
 
 // The window is the most recent `backlog` (1 to 1000) messages that match every
@@ -992,6 +1009,9 @@ message AgentDrainResponse {
   int64 watermark = 3;
   string deadline = 4;
   repeated AgentDrainTarget agents = 5;
+  // The caller's live send-only agents, which the barrier does not wait for;
+  // empty when there is no barrier.
+  repeated string send_only = 6;
 }
 message ReportDrainRequest {
   int64 completed_through = 1;

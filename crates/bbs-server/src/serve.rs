@@ -1082,6 +1082,15 @@ impl Bbs for Server {
             .await
     }
 
+    async fn set_send_only(
+        &self,
+        req: Request<proto::SetSendOnlyRequest>,
+    ) -> Result<Response<proto::SetSendOnlyResponse>, Status> {
+        // A write: it can make a waiting drain ready.
+        self.unary("set_send_only", req, Effect::Write, service::set_send_only)
+            .await
+    }
+
     async fn rotate_agent_token(
         &self,
         req: Request<proto::RetireRequest>,
