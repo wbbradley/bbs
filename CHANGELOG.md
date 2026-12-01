@@ -8,6 +8,12 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- In the web UI, each code block in a blocker's details has a Copy button that
+  puts the block's raw text on the clipboard, without the trailing newline, so
+  the last line of a pasted command does not run on its own.
+
 ## 0.32.0 - 2026-12-01
 
 ### Added

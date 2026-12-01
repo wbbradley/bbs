@@ -27,7 +27,7 @@ export function BlockerBody({ b }: { b: Blocker }) {
         <span title={fullTime(b.created_at)}>{new Date(b.created_at).toLocaleString()}</span>
         {b.replaces && <span> · replaces #{b.replaces}</span>}
       </div>
-      <Markdown text={b.goal ? goalDetails(b.body, b.goal) : b.body} />
+      <Markdown text={b.goal ? goalDetails(b.body, b.goal) : b.body} copyCode />
       {b.goal && (
         <div className="blocker-goal" aria-label="Proposed goal">
           <div className="blocker-goal-label">

@@ -1,5 +1,5 @@
-import { memo } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import { memo, useEffect, useState, type ReactNode } from "react";
+import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 // Agent text is untrusted. react-markdown builds React elements from the
@@ -14,12 +14,49 @@ const components: Components = {
   img: ({ alt }) => <span className="faint">[image{alt ? `: ${alt}` : ""}]</span>,
 };
 
+// The text a code block holds, as written: the code element's text without
+// the newline Markdown adds after its last line, so a pasted last line doesn't run.
+type Node = { type: string; value?: string; children?: Node[] };
+const rawText = (n: Node): string => (n.type === "text" ? (n.value ?? "") : (n.children ?? []).map(rawText).join(""));
+
+function CodeBlock({ node, children }: { children?: ReactNode } & ExtraProps) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  useEffect(() => {
+    if (state === "idle") return;
+    const t = setTimeout(() => setState("idle"), 1500);
+    return () => clearTimeout(t);
+  }, [state]);
+  const copy = () => {
+    const raw = node ? rawText(node as unknown as Node).replace(/\n$/, "") : "";
+    // Outside a secure context navigator.clipboard is undefined; starting from a
+    // resolved promise turns that, or any synchronous throw, into a failure.
+    Promise.resolve()
+      .then(() => navigator.clipboard.writeText(raw))
+      .then(
+        () => setState("copied"),
+        () => setState("failed"),
+      );
+  };
+  return (
+    <div className="code-block">
+      <pre>{children}</pre>
+      <button type="button" className="btn small code-copy" aria-live="polite" onClick={copy}>
+        {state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : "Copy"}
+      </button>
+    </div>
+  );
+}
+
+const withCopy: Components = { ...components, pre: CodeBlock };
+
 const safe = (url: string) => (/^(https?:|mailto:|#|\/)/i.test(url) ? url : "");
 
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
+/** Renders untrusted Markdown. With copyCode, each code block gets a Copy
+ * button that puts its raw text on the clipboard. */
+export const Markdown = memo(function Markdown({ text, copyCode = false }: { text: string; copyCode?: boolean }) {
   return (
     <div className="md">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} urlTransform={safe}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={copyCode ? withCopy : components} urlTransform={safe}>
         {text}
       </ReactMarkdown>
     </div>
