@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.32.2 - 2026-12-02
+
 ### Changed
 
 - In the web UI, send-only agents are shown in italics, sorted last among your
