@@ -8,6 +8,12 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Changed
+
+- In the web UI, send-only agents are shown in italics, sorted last among your
+  agents in the sidebar, and can't be messaged from their page: the composer is
+  disabled and says why. Sending from the CLI is unchanged.
+
 ## 0.32.1 - 2026-12-01
 
 ### Added

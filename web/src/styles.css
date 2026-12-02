@@ -241,6 +241,9 @@ kbd {
   background: var(--selection);
   font-weight: 600;
 }
+.nav-item.send-only .label {
+  font-style: italic;
+}
 .nav-item .label {
   overflow: hidden;
   text-overflow: ellipsis;

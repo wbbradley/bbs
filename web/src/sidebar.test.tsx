@@ -264,6 +264,24 @@ describe("the sidebar's agents", () => {
     history.pushState(null, "", "/");
   });
 
+  it("list your send-only agents last, in italics", async () => {
+    listings(new Map([[0, page([])]]));
+    const bot = agent(30, "Announcer", "ada", { send_only: true, status: "posts digests" });
+    const quiet = agent(31, "Bulletin", "ada", { send_only: true });
+    const theirs = agent(32, "Broadcast", "bob", { send_only: true });
+    api.auto.set("list_agents", () => ({ agents: [bot, JEFE, quiet, ZED, theirs], humans: [] }));
+    await show();
+    expect(rows()).toEqual(["Jefenow", "Zed", "Announcer", "Bulletin"]);
+    const link = (name: string) => document.querySelector(`a.nav-item[href="${paths.agent(name)}"]`)!;
+    expect(link("Announcer").className).toContain("send-only");
+    expect(link("Announcer").getAttribute("title")).toBe("send-only · posts digests");
+    expect(link("Bulletin").getAttribute("title")).toBe("send-only");
+    expect(link("Jefe").className).not.toContain("send-only");
+    // Others' send-only agents are italic too.
+    fireEvent.click(screen.getByText("show 1"));
+    expect(link("Broadcast").className).toContain("send-only");
+  });
+
   it("say so when every one of your agents is inactive", async () => {
     listings(new Map([[0, page([])]]));
     api.auto.set("list_agents", () => ({ agents: [agent(20, "Stale", "ada", { active_at: before(8 * 24 * 3600) })], humans: [] }));

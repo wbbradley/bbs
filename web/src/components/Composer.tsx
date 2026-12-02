@@ -63,7 +63,7 @@ export const Composer = forwardRef<
 
   const submit = async () => {
     const body = text;
-    if (!body.trim() || sending) return;
+    if (disabled || !body.trim() || sending) return;
     setSending(true);
     setError(null);
     try {
