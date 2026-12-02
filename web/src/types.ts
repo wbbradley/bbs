@@ -115,6 +115,9 @@ export interface Agent {
   /** The newest activity event that starts, continues or ends a turn; null
    * when there is none, absent from older servers. */
   turn_event?: string | null;
+  /** Whether its owner marked it send-only: nothing reads its mail
+   * (agent-send-only.v1). */
+  send_only?: boolean;
 }
 
 /** A headless runner's goal as it last reported it (agent-goal.v1). */

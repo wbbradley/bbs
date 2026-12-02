@@ -344,12 +344,14 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
           <Composer
             ref={composer}
             draftKey={`agent:${agent.toLowerCase()}`}
-            placeholder={`Message ${agent}`}
-            disabled={!info && board.agentsLoaded}
+            placeholder={info?.send_only ? `${agent} is send-only` : `Message ${agent}`}
+            disabled={(!info && board.agentsLoaded) || !!info?.send_only}
             onSubmit={send}
             hint={
               notice ??
-              (owned
+              (info?.send_only
+                ? `${agent} is send-only: nothing reads its mail, so it can't be messaged`
+                : owned
                 ? "/answer · /context"
                 : info?.focused_at
                   ? `${agent} is in focus mode with ${info.owner ?? "its owner"} and is not accepting messages`

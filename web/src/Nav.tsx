@@ -41,9 +41,14 @@ export function Nav({ onSearch }: { onSearch: () => void }) {
   // An agent's flag is the blockers it opened itself, by its stable id, never
   // those of the groups it shares.
   const created = (a: LiveAgent) => (a.id === null ? 0 : (board.createdBlockers?.get(a.id) ?? 0));
+  // Send-only agents go last: nothing reads their mail.
   const mine = board.agents
     .filter((a) => same(a.owner, board.me.name))
-    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+    .sort(
+      (a, b) =>
+        Number(!!a.send_only) - Number(!!b.send_only) ||
+        a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+    );
   // Inactive agents are hidden until asked for, so an owner can still find one to
   // retire. One with unread mail or open blockers, or whose page is open, stays.
   const hidden = (a: LiveAgent) =>
@@ -200,7 +205,11 @@ function AgentLink({
   activity?: boolean;
 }) {
   return (
-    <Link to={paths.agent(agent.name)} className={`nav-item${active ? " active" : ""}`} title={agent.status ?? undefined}>
+    <Link
+      to={paths.agent(agent.name)}
+      className={`nav-item${active ? " active" : ""}${agent.send_only ? " send-only" : ""}`}
+      title={agent.send_only ? ["send-only", agent.status].filter(Boolean).join(" · ") : (agent.status ?? undefined)}
+    >
       <span className="nav-glyph agent">◆</span>
       <span className="label">
         <span className="agent">{agent.name}</span>

@@ -104,6 +104,28 @@ describe("reading", () => {
   });
 });
 
+describe("send-only agents", () => {
+  it("can't be messaged from their page", async () => {
+    go("/agents/Mateo");
+    api.auto.set("list_agents", () => ({ agents: [{ ...mateo, send_only: true }], humans: [] }));
+    api.auto.set("list_agent_notes", () => ({ notes: [], has_more: false, next_after_revision: 0 }));
+    api.auto.set("side_report", () => ({}));
+    render(
+      <Board>
+        <Conversation agent="Mateo" openNav={() => {}} />
+      </Board>,
+    );
+    await act(async () => {});
+    const box = screen.getByPlaceholderText("Mateo is send-only") as HTMLTextAreaElement;
+    expect(box.disabled).toBe(true);
+    expect(screen.getByText("Mateo is send-only: nothing reads its mail, so it can't be messaged")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(box, { key: "Enter" });
+    await act(async () => {});
+    expect(api.pending("send")).toHaveLength(0);
+  });
+});
+
 describe("focus mode", () => {
   it("lets the owner start and end it, refreshing the agent", async () => {
     const info = { capabilities: ["agent-focus.v1"], release: null, require_human_token: true } as never;
