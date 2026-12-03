@@ -302,11 +302,13 @@ message ListBlockersRequest {
   // Human only: blockers created by agents the caller owns.
   // Requires blockers-mine.v1, so an older server cannot silently ignore it.
   bool mine = 6;
-  // Terminal current versions only, newest stable roots first.
-  // Requires blockers-closed.v1. Cannot use after_root_id in this mode.
+  // Terminal current versions only, most recently closed first. Requires
+  // blockers-closed-order.v1. Cannot use after_root_id in this mode.
   bool closed_only = 7;
-  // Exclusive descending root cursor, only with closed_only.
-  optional int64 before_root_id = 8;
+  // Field 8 was a root cursor for closed_only, which listed by root.
+  reserved 8;
+  // Exclusive cursor, only with closed_only: next_before_closed_id.
+  optional int64 before_closed_id = 9;
 }
 
 message ListBlockersResponse {
@@ -314,7 +316,9 @@ message ListBlockersResponse {
   uint64 active_count = 2;
   bool has_more = 3;
   optional int64 next_after_root_id = 4;
-  optional int64 next_before_root_id = 5;
+  reserved 5;
+  // With closed_only and has_more: pass as before_closed_id for the next page.
+  optional int64 next_before_closed_id = 6;
 }
 
 message GetBlockerRequest {
