@@ -8,6 +8,11 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- The web UI plays a short pop when a new blocker for you opens. Settings →
+  Sound turns it off for this browser.
+
 ## 0.34.0 - 2026-12-03
 
 ### Changed

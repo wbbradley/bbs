@@ -12,6 +12,7 @@ import { GroupsPage } from "./pages/Groups";
 import { SettingsPage } from "./pages/Settings";
 import { TimerPage, TimersPage } from "./pages/Timers";
 import { navigate, paths, usePath } from "./router";
+import { useBlockerSound } from "./sound";
 import { BoardProvider } from "./store";
 import type { Principal, ServerInfo } from "./types";
 import { setDraftOwner } from "./util";
@@ -82,6 +83,7 @@ function Shell() {
   const path = usePath();
   const [navOpen, setNavOpen] = useState(false);
   const [launcher, setLauncher] = useState(false);
+  useBlockerSound();
 
   useEffect(() => setNavOpen(false), [path]);
   useEffect(() => {

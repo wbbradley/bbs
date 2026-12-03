@@ -36,6 +36,11 @@ interface Board {
    * over every page; the last complete count, null until there is one.
    */
   createdBlockers: Map<number, number> | null;
+  /**
+   * The newest open blocker in your scope by root id, over every page; 0
+   * with none, null until there is a complete count.
+   */
+  newestBlocker: number | null;
   notes: Map<number, AgentNote>;
   /** Every stored note has arrived once; until then none may be written. */
   notesLoaded: boolean;
@@ -63,22 +68,25 @@ const BLOCKER_BACKSTOP_MS = 60000;
 const BLOCKER_PAGE = 50;
 
 /**
- * Count the open blockers of a listing by creating agent, reading the pages
- * after `first` to the end; null if a page fails, the cursor does not move
- * on, or `going` says to stop, so no partial count is ever taken for whole.
+ * Count the open blockers of a listing by creating agent, and find the
+ * newest root, reading the pages after `first` to the end; null if a page
+ * fails, the cursor does not move on, or `going` says to stop, so no partial
+ * count is ever taken for whole.
  */
-export async function countCreators(
+export async function tallyBlockers(
   first: ListBlockersResponse,
   going: () => boolean = () => true,
-): Promise<Map<number, number> | null> {
+): Promise<{ counts: Map<number, number>; newest: number } | null> {
   const counts = new Map<number, number>();
+  let newest = 0;
   let page = first;
   let cursor = 0;
   for (;;) {
     for (const b of page.blockers) {
       if (b.creator?.kind === Kind.Agent) counts.set(b.creator.id, (counts.get(b.creator.id) ?? 0) + 1);
+      newest = Math.max(newest, b.root_id);
     }
-    if (!page.has_more) return counts;
+    if (!page.has_more) return { counts, newest };
     const next = page.next_after_root_id;
     if (next === null || next === undefined || next <= cursor || !going()) return null;
     cursor = next;
@@ -110,6 +118,7 @@ export function BoardProvider({
   const [blockers, setBlockers] = useState<ListBlockersResponse | null>(null);
   const [blockersError, setBlockersError] = useState<string | null>(null);
   const [createdBlockers, setCreatedBlockers] = useState<Map<number, number> | null>(null);
+  const [newestBlocker, setNewestBlocker] = useState<number | null>(null);
   // Answers that arrive after the board is gone (signed out) are dropped.
   const live = useRef(true);
   useEffect(() => {
@@ -168,8 +177,11 @@ export function BoardProvider({
         // only complete the creators' counts.
         setBlockers(r);
         setBlockersError(null);
-        const counts = await countCreators(r, () => live.current);
-        if (counts && live.current) setCreatedBlockers((old) => (sameCounts(old, counts) ? old : counts));
+        const tally = await tallyBlockers(r, () => live.current);
+        if (!tally || !live.current) return;
+        const { counts, newest } = tally;
+        setCreatedBlockers((old) => (sameCounts(old, counts) ? old : counts));
+        setNewestBlocker(newest);
       })
       .catch((e) => live.current && setBlockersError(String(e.message ?? e)))
       .finally(() => {
@@ -313,6 +325,7 @@ export function BoardProvider({
     blockers,
     blockersError,
     createdBlockers,
+    newestBlocker,
     notes,
     notesLoaded,
     notesError,
@@ -365,10 +378,11 @@ export interface Prefs {
   theme: "dark" | "light";
   compact: boolean;
   compactHidesThoughts: boolean;
+  blockerSound: boolean;
 }
 
 const PREFS_KEY = "bbs-prefs";
-const defaults: Prefs = { theme: "dark", compact: false, compactHidesThoughts: false };
+const defaults: Prefs = { theme: "dark", compact: false, compactHidesThoughts: false, blockerSound: true };
 
 function loadPrefs(): Prefs {
   try {

@@ -6,7 +6,7 @@ vi.mock("./api", () => import("./test/fakeApi"));
 import * as api from "./test/fakeApi";
 import { Nav } from "./Nav";
 import { paths } from "./router";
-import { countCreators, sortAgents, useBoard, type LiveAgent } from "./store";
+import { tallyBlockers, sortAgents, useBoard, type LiveAgent } from "./store";
 import { Board } from "./test/setup";
 import { GoalStatus, type Agent, type AgentSummary, type Blocker, type GoalReport, type ListBlockersResponse } from "./types";
 
@@ -434,11 +434,11 @@ describe("the board", () => {
   });
 });
 
-describe("creator counts", () => {
+describe("blocker tallies", () => {
   it("are given up when the board is gone before the last page arrives", async () => {
     const first = page([blocker(by(JEFE))], 1);
     let going = true;
-    const counting = countCreators(first, () => going);
+    const counting = tallyBlockers(first, () => going);
     const later = api.take("list_blockers");
     expect(later.req).toEqual({ mine: true, limit: 50, after_root_id: 1 });
     going = false;
