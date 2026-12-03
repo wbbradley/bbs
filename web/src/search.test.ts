@@ -18,6 +18,16 @@ describe("search terms", () => {
     expect(findTerm("lib.rs", ".rs")).toBe(3);
   });
 
+  it("keep indices of the original text and fold case like the server", () => {
+    // Lowercasing İ adds a character; indices must not drift.
+    expect(findTerm("x İstanbul cat", "cat")).toBe(11);
+    expect(highlights("İİ cat", ["cat"])).toEqual([[3, 6]]);
+    for (const text of ["a σ", "a ς", "a Σ"]) expect(findTerm(text, "Σ")).toBe(2);
+    expect(findTerm("café", "cafe")).toBe(-1);
+    expect(scoreName("Σigma", ["σi"])).toBe(1);
+    expect(scoreName("big_Σtar", ["bς"])).toBe(3);
+  });
+
   it("must all match", () => {
     expect(matchesText("a cat and a dog", ["dog", "cat"])).toBe(true);
     expect(matchesText("a dog alone", ["dog", "cat"])).toBe(false);

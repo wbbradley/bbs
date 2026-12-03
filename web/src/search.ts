@@ -31,15 +31,28 @@ function startsWord(text: string, at: number): boolean {
   );
 }
 
-/** Where `term` first matches in `text`, or -1. */
-export function findTerm(text: string, term: string): number {
-  const t = text.toLowerCase();
-  const q = term.toLowerCase();
-  const word = ALNUM.test(term[0] ?? "");
-  for (let at = t.indexOf(q); at >= 0; at = t.indexOf(q, at + 1)) {
-    if (!word || startsWord(text, at)) return at;
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * The first [start, end) where `term` matches `text`, Unicode case-insensitive
+ * like the server (so Σ, σ and ς match one another), with indices into the
+ * original text; with `wordStart`, a term starting with a letter or digit
+ * must start a word. Null when it does not match.
+ */
+function find(text: string, term: string, wordStart: boolean): [number, number] | null {
+  const re = new RegExp(escape(term), "giu");
+  const word = wordStart && ALNUM.test(term[0] ?? "");
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (!word || startsWord(text, m.index)) return [m.index, m.index + m[0].length];
+    // Try again one character on: a later match may start a word.
+    re.lastIndex = m.index + (text.codePointAt(m.index)! > 0xffff ? 2 : 1);
   }
-  return -1;
+  return null;
+}
+
+/** Where `term` first matches in `text` (see find), or -1. */
+export function findTerm(text: string, term: string): number {
+  return find(text, term, true)?.[0] ?? -1;
 }
 
 /** Whether every term matches `text`. */
@@ -52,15 +65,18 @@ export function matchesText(text: string, ts: string[]): boolean {
  * in it, 3 its letters in order from word starts; null when none of these.
  */
 function nameTerm(name: string, term: string): number | null {
-  const t = name.toLowerCase();
-  const q = term.toLowerCase();
-  const at = t.indexOf(q);
-  if (at >= 0) return at === 0 ? (t === q ? 0 : 1) : 2;
+  const at = find(name, term, false);
+  if (at) return at[0] === 0 ? (at[1] === name.length ? 0 : 1) : 2;
   // Each letter continues the previous match or starts a word.
+  const letters = [...term].map((c) => new RegExp(`^${escape(c)}$`, "iu"));
+  const chars = [...name];
+  // Word starts by character, not UTF-16 unit.
+  const starts: boolean[] = [];
+  for (let i = 0, at = 0; i < chars.length; at += chars[i].length, i++) starts.push(startsWord(name, at));
   const fits = (i: number, from: number, joined: boolean): boolean => {
-    if (i === q.length) return true;
-    for (let j = from; j < t.length; j++) {
-      if (t[j] === q[i] && ((joined && j === from) || startsWord(name, j)) && fits(i + 1, j + 1, true)) return true;
+    if (i === letters.length) return true;
+    for (let j = from; j < chars.length; j++) {
+      if (letters[i].test(chars[j]) && ((joined && j === from) || starts[j]) && fits(i + 1, j + 1, true)) return true;
     }
     return false;
   };
@@ -80,12 +96,7 @@ export function scoreName(name: string, ts: string[]): number | null {
 
 /** The [start, end) ranges where terms match, merged, for highlighting. */
 export function highlights(text: string, ts: string[], anywhere = false): [number, number][] {
-  const ranges: [number, number][] = [];
-  const lower = text.toLowerCase();
-  for (const t of ts) {
-    const at = anywhere ? lower.indexOf(t.toLowerCase()) : findTerm(text, t);
-    if (at >= 0) ranges.push([at, at + t.length]);
-  }
+  const ranges = ts.map((t) => find(text, t, !anywhere)).filter((r) => r !== null);
   ranges.sort((a, b) => a[0] - b[0]);
   const merged: [number, number][] = [];
   for (const r of ranges) {
