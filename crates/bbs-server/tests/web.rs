@@ -187,7 +187,7 @@ fn humans_sign_in_with_their_token_and_use_the_api() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|c| c == "blockers-closed.v1")
+            .any(|c| c == "blockers-closed-order.v1")
     );
 
     let wrong = serde_json::json!({ "name": "ada", "token": "nope" }).to_string();
@@ -217,7 +217,7 @@ fn humans_sign_in_with_their_token_and_use_the_api() {
     assert_eq!(closed.status, 200, "{}", closed.body);
     assert_eq!(closed.json()["blockers"], serde_json::json!([]));
     assert_eq!(
-        closed.json()["next_before_root_id"],
+        closed.json()["next_before_closed_id"],
         serde_json::Value::Null
     );
     let invalid = server.request(

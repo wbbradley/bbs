@@ -6,6 +6,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::{Kind, Principal};
 
 pub struct Outcome {
+    /// The terminal event's id: it grows as blockers close.
+    pub id: i64,
     pub kind: String,
     pub actor: Principal,
     /// The acting agent's owner; none for a human actor.
@@ -39,7 +41,7 @@ const SELECT: &str = "SELECT b.id,
     b.replaces, successor.id, e.kind, e.actor_kind, e.actor_id,
     CASE e.actor_kind WHEN 'human' THEN eh.name ELSE ea.name END,
     e.created_at, e.answer, e.message_id,
-    actor_owner.name, b.choices, e.selected
+    actor_owner.name, b.choices, e.selected, e.id
     FROM blockers b JOIN agents a ON a.id = b.creator_id
     LEFT JOIN agent_owners owner ON owner.agent_id = a.id
     LEFT JOIN humans h ON h.id = owner.human_id
@@ -53,6 +55,7 @@ const SELECT: &str = "SELECT b.id,
 fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     let outcome = if let Some(kind) = r.get::<_, Option<String>>(9)? {
         Some(Outcome {
+            id: r.get(19)?,
             kind,
             actor: Principal {
                 kind: if r.get::<_, String>(10)? == "human" {
@@ -123,7 +126,9 @@ const SCOPE: &str = "(?1 IS NULL OR b.creator_id = ?1)
     AND (?2 IS NULL OR b.creator_id IN (SELECT agent_id FROM agent_owners WHERE human_id = ?2))";
 
 pub enum ListMode {
+    /// Open (and optionally closed) chains, oldest root first, after a root.
     All { include_closed: bool, after: i64 },
+    /// Closed chains, most recently closed first, before a terminal event id.
     Closed { before: Option<i64> },
 }
 
@@ -134,23 +139,24 @@ pub fn list(
     mode: ListMode,
     limit: usize,
 ) -> Result<Vec<Row>> {
-    let (predicate, order, cursor) = match mode {
+    let (predicate, key, comparison, order, cursor) = match mode {
         ListMode::All {
             include_closed,
             after,
         } => (
             if include_closed { "1" } else { "e.id IS NULL" },
+            "COALESCE(b.root_id, b.id)",
+            ">",
             "ASC",
             Some(after),
         ),
-        ListMode::Closed { before } => ("e.id IS NOT NULL", "DESC", before),
+        ListMode::Closed { before } => ("e.id IS NOT NULL", "e.id", "<", "DESC", before),
     };
-    let comparison = if order == "DESC" { "<" } else { ">" };
     let mut query = conn.prepare(&format!(
         "{select} WHERE {scope} AND successor.id IS NULL
          AND ({predicate})
-         AND (?3 IS NULL OR COALESCE(b.root_id, b.id) {comparison} ?3)
-         ORDER BY COALESCE(b.root_id, b.id) {order} LIMIT ?4",
+         AND (?3 IS NULL OR {key} {comparison} ?3)
+         ORDER BY {key} {order} LIMIT ?4",
         select = SELECT,
         scope = SCOPE
     ))?;

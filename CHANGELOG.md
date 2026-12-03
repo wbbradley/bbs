@@ -8,6 +8,15 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Changed
+
+- The web UI's closed blockers list is ordered by when each blocker closed,
+  most recent first, instead of by when it was first asked. `ListBlockers`
+  with `closed_only` orders the same way and pages with `before_closed_id` and
+  `next_before_closed_id`; `before_root_id` and `next_before_root_id` are
+  removed. Needs a server advertising `blockers-closed-order.v1`, which
+  replaces `blockers-closed.v1`.
+
 ## 0.33.0 - 2026-12-03
 
 ### Changed

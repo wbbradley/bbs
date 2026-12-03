@@ -21,8 +21,8 @@ const row = (id: number, status: number = BlockerStatus.Open): Blocker => ({
     message_id: null, selected: [],
   },
 });
-const listing = (blockers: Blocker[], has_more = false, next_before_root_id: number | null = null) => ({
-  blockers, active_count: 2, has_more, next_before_root_id, next_after_root_id: null,
+const listing = (blockers: Blocker[], has_more = false, next_before_closed_id: number | null = null) => ({
+  blockers, active_count: 2, has_more, next_before_closed_id, next_after_root_id: null,
 });
 
 function RefreshOpen() {
@@ -35,7 +35,7 @@ async function page(rows: Blocker[] = [row(1), row(2)], strict = false) {
     if (!req.closed_only) return listing(rows);
     return new Promise((resolve, reject) => api.calls.push({ method: "list_blockers", req, resolve, reject }));
   });
-  const content = <Board info={{ ...INFO, capabilities: [...INFO.capabilities, BLOCKER_CHOICES, "blockers-closed.v1"] }}><RefreshOpen /><BlockersPage openNav={() => {}} /></Board>;
+  const content = <Board info={{ ...INFO, capabilities: [...INFO.capabilities, BLOCKER_CHOICES, "blockers-closed-order.v1"] }}><RefreshOpen /><BlockersPage openNav={() => {}} /></Board>;
   const view = render(strict ? <StrictMode>{content}</StrictMode> : content);
   await act(async () => {});
   return view;
@@ -128,7 +128,7 @@ describe("closed blocker mode", () => {
     expect(closed().getByText("Saved answer")).toBeTruthy();
     fireEvent.click(closed().getByRole("button", { name: "Load more" }));
     let request = api.take("list_blockers");
-    expect(request.req).toEqual({ mine: true, closed_only: true, limit: 50, before_root_id: 120 });
+    expect(request.req).toEqual({ mine: true, closed_only: true, limit: 50, before_closed_id: 120 });
     await act(async () => request.resolve(listing([row(80, BlockerStatus.Cancelled)], true, 80)));
     fireEvent.click(closed().getByRole("button", { name: "Load more" }));
     request = api.take("list_blockers");

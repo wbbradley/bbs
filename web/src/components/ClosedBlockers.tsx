@@ -10,7 +10,10 @@ const statusName = (status: number) => status === BlockerStatus.Answered ? "Answ
   : status === BlockerStatus.Cancelled ? "Cancelled"
   : status === BlockerStatus.Superseded ? "Superseded" : "Closed";
 
-/** Closed current versions in the same scope as the open queue. No writes. */
+/**
+ * Closed current versions in the same scope as the open queue, most recently
+ * closed first. No writes.
+ */
 export function ClosedBlockers() {
   const [listing, setListing] = useState<ListBlockersResponse | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
@@ -25,10 +28,10 @@ export function ClosedBlockers() {
     try {
       const page = await rpc<ListBlockersResponse>("list_blockers", {
         mine: true, closed_only: true, limit: PAGE,
-        ...(before === undefined ? {} : { before_root_id: before }),
+        ...(before === undefined ? {} : { before_closed_id: before }),
       });
       if (request !== generation.current) return;
-      const next = page.next_before_root_id;
+      const next = page.next_before_closed_id;
       if (page.has_more && (!Number.isSafeInteger(next) || (next ?? 0) <= 0 || (before !== undefined && next! >= before))) {
         throw new Error("The server returned a history cursor that did not advance.");
       }
@@ -72,7 +75,7 @@ export function ClosedBlockers() {
           </button>
         ))}
         {listing?.has_more && <div className="blocker-list-title">
-          <button className="btn small" disabled={busy} onClick={() => load(listing.next_before_root_id!)}>{busy ? "Loading…" : "Load more"}</button>
+          <button className="btn small" disabled={busy} onClick={() => load(listing.next_before_closed_id!)}>{busy ? "Loading…" : "Load more"}</button>
         </div>}
       </div>
       <div className="blocker-detail">

@@ -227,7 +227,8 @@ export interface ListBlockersResponse {
   active_count: number;
   has_more: boolean;
   next_after_root_id: number | null;
-  next_before_root_id?: number | null;
+  /** With closed_only and has_more: the next page's before_closed_id. */
+  next_before_closed_id?: number | null;
 }
 
 export interface AgentNote {

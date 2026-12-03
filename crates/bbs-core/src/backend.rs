@@ -35,7 +35,8 @@ pub const AGENT_INTERACTIONS: &str = "agent-interactions.v1";
 pub const MESSAGE_SEARCH: &str = "message-search.v1";
 pub const BLOCKERS: &str = "blockers.v1";
 pub const BLOCKERS_MINE: &str = "blockers-mine.v1";
-pub const BLOCKERS_CLOSED: &str = "blockers-closed.v1";
+/// Closed-only blocker lists ordered by when each closed.
+pub const BLOCKERS_CLOSED_ORDER: &str = "blockers-closed-order.v1";
 /// Structured blocker options and answers selecting them.
 pub const BLOCKER_CHOICES: &str = "blocker-choices.v1";
 /// Goal proposals: blockers whose approval sets the agent's goal.
@@ -458,8 +459,8 @@ impl Backend {
         match self {
             Backend::Local(l) => service::list_blockers(&mut l.conn, &l.caller, req),
             Backend::Remote(r) => {
-                let capability = if req.closed_only || req.before_root_id.is_some() {
-                    BLOCKERS_CLOSED
+                let capability = if req.closed_only || req.before_closed_id.is_some() {
+                    BLOCKERS_CLOSED_ORDER
                 } else if req.mine {
                     BLOCKERS_MINE
                 } else {
@@ -1381,7 +1382,7 @@ mod tests {
                 ..Default::default()
             },
             proto::ListBlockersRequest {
-                before_root_id: Some(9),
+                before_closed_id: Some(9),
                 ..Default::default()
             },
         ] {
@@ -1460,8 +1461,8 @@ mod tests {
             ("GroupDescribe", Some("group-description.v1")),
             ("ListBlockers", Some("blockers.v1")),
             ("ListBlockers", Some("blockers-mine.v1")),
-            ("ListBlockers", Some("blockers-closed.v1")),
-            ("ListBlockers", Some("blockers-closed.v1")),
+            ("ListBlockers", Some("blockers-closed-order.v1")),
+            ("ListBlockers", Some("blockers-closed-order.v1")),
             ("GetBlocker", Some("blockers.v1")),
             ("PutBlocker", Some("blockers.v1")),
             ("AnswerBlocker", Some("blockers.v1")),

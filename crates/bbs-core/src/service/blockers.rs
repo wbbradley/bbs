@@ -158,14 +158,14 @@ pub fn list_blockers(
     if let Some(id) = req.after_root_id {
         positive(id, "root cursor")?;
     }
-    if let Some(id) = req.before_root_id {
-        positive(id, "root cursor")?;
+    if let Some(id) = req.before_closed_id {
+        positive(id, "closed cursor")?;
     }
     if req.closed_only && req.after_root_id.is_some() {
-        bail!("closed-only blockers use before_root_id, not after_root_id");
+        bail!("closed-only blockers use before_closed_id, not after_root_id");
     }
-    if !req.closed_only && req.before_root_id.is_some() {
-        bail!("before_root_id requires closed_only");
+    if !req.closed_only && req.before_closed_id.is_some() {
+        bail!("before_closed_id requires closed_only");
     }
     with_ctx(conn, caller, |ctx| {
         let actor = ctx.actor()?;
@@ -189,7 +189,7 @@ pub fn list_blockers(
             human,
             if req.closed_only {
                 store::ListMode::Closed {
-                    before: req.before_root_id,
+                    before: req.before_closed_id,
                 }
             } else {
                 store::ListMode::All {
@@ -201,7 +201,11 @@ pub fn list_blockers(
         )?;
         let has_more = rows.len() > limit;
         rows.truncate(limit);
-        let cursor = has_more.then(|| rows.last().expect("nonempty page").root_id);
+        let last = has_more.then(|| rows.last().expect("nonempty page"));
+        let next_after_root_id = last.filter(|_| !req.closed_only).map(|r| r.root_id);
+        let next_before_closed_id = last
+            .filter(|_| req.closed_only)
+            .map(|r| r.outcome.as_ref().expect("a closed blocker").id);
         Ok(proto::ListBlockersResponse {
             blockers: rows
                 .into_iter()
@@ -209,8 +213,8 @@ pub fn list_blockers(
                 .collect::<Result<_>>()?,
             active_count: store::active_count(ctx.conn, agent, human)?,
             has_more,
-            next_after_root_id: if req.closed_only { None } else { cursor },
-            next_before_root_id: if req.closed_only { cursor } else { None },
+            next_after_root_id,
+            next_before_closed_id,
         })
     })
 }
@@ -633,6 +637,7 @@ mod tests {
         let mut b = Board::memory();
         let will = b.humans[0].clone();
         let mut roots = Vec::new();
+        let mut opens = Vec::new();
         for n in 0..65 {
             let row = b.put(0, "closed question", None, &format!("closed-{n}"));
             if n % 2 == 0 {
@@ -649,9 +654,10 @@ mod tests {
                 .unwrap();
             }
             roots.push(row.id);
-            b.put(0, "still open", None, &format!("open-{n}"));
+            opens.push(b.put(0, "still open", None, &format!("open-{n}")).id);
         }
-        // A replacement stays at its root's position, not its newer version ID.
+        // Closing order decides position: the oldest root's replacement,
+        // answered last, comes first.
         let replacement = b.put(
             0,
             "replaced oldest question",
@@ -673,14 +679,14 @@ mod tests {
         .blocker
         .unwrap();
         b.answer(1, hidden.id, "answer-hidden").unwrap();
-        let list = |b: &mut Board, before_root_id| {
+        let list = |b: &mut Board, before_closed_id| {
             list_blockers(
                 &mut b.conn,
                 &will,
                 proto::ListBlockersRequest {
                     mine: true,
                     closed_only: true,
-                    before_root_id,
+                    before_closed_id,
                     limit: Some(50),
                     ..Default::default()
                 },
@@ -692,10 +698,14 @@ mod tests {
         assert_eq!(first.active_count, 65);
         assert!(first.has_more);
         assert_eq!(first.next_after_root_id, None);
-        assert_eq!(first.next_before_root_id, Some(roots[15]));
+        assert!(first.next_before_closed_id.is_some());
+        assert_eq!(first.blockers[0].id, replacement.id);
         assert_eq!(
             first.blockers.iter().map(|r| r.root_id).collect::<Vec<_>>(),
-            roots[15..].iter().rev().copied().collect::<Vec<_>>()
+            [roots[0]]
+                .into_iter()
+                .chain(roots[16..].iter().rev().copied())
+                .collect::<Vec<_>>()
         );
         assert!(
             first
@@ -703,23 +713,22 @@ mod tests {
                 .iter()
                 .all(|r| r.outcome.is_some() && !r.can_answer && !r.can_cancel)
         );
-        // A newly closed root appears on refresh, without shifting older pages.
-        let fresh = b.put(0, "newest", None, "fresh");
-        b.answer(0, fresh.id, "answer-fresh").unwrap();
-        let second = list(&mut b, first.next_before_root_id);
+        // A blocker opened long ago but closed now appears first on refresh,
+        // without shifting older pages.
+        b.answer(0, opens[0], "answer-late").unwrap();
+        let second = list(&mut b, first.next_before_closed_id);
         assert_eq!(second.blockers.len(), 15);
         assert!(!second.has_more);
-        assert_eq!(second.next_before_root_id, None);
-        assert_eq!(second.blockers.last().unwrap().id, replacement.id);
+        assert_eq!(second.next_before_closed_id, None);
         assert_eq!(
             second
                 .blockers
                 .iter()
                 .map(|r| r.root_id)
                 .collect::<Vec<_>>(),
-            roots[..15].iter().rev().copied().collect::<Vec<_>>()
+            roots[1..16].iter().rev().copied().collect::<Vec<_>>()
         );
-        assert_eq!(list(&mut b, None).blockers[0].id, fresh.id);
+        assert_eq!(list(&mut b, None).blockers[0].id, opens[0]);
         let old_queue = list_blockers(
             &mut b.conn,
             &will,
@@ -759,17 +768,17 @@ mod tests {
                 ..Default::default()
             },
             proto::ListBlockersRequest {
-                before_root_id: Some(1),
+                before_closed_id: Some(1),
                 ..Default::default()
             },
             proto::ListBlockersRequest {
                 closed_only: true,
-                before_root_id: Some(0),
+                before_closed_id: Some(0),
                 ..Default::default()
             },
             proto::ListBlockersRequest {
                 closed_only: true,
-                before_root_id: Some(-1),
+                before_closed_id: Some(-1),
                 ..Default::default()
             },
         ] {
