@@ -4071,7 +4071,7 @@ mod tests {
         assert!(!got.has_more);
         for position in [0, 30000, 60000] {
             let body = format!(
-                "{}ÉQUIPE{}",
+                "{} ÉQUIPE{}",
                 "界".repeat(position / 3),
                 "界".repeat((64000 - position) / 3)
             );

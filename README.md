@@ -347,8 +347,13 @@ are kept until you save or discard them. Editing needs a server advertising
 `Cmd-K` opens the launcher; the sidebar's Search button also opens it.
 `Ctrl-J` and `Ctrl-K` keep their normal browser behavior, including text editing.
 Arrow keys select results. The launcher finds the top-level Agents,
-Groups, Blockers, Timers, Feed and Settings pages by name, ahead of matching agents,
-groups, notes and messages. Enter opens the selected result; Esc, a click
+Groups, Blockers, Timers, Feed and Settings pages, agents (by name or status),
+groups, your notes and messages. Every whitespace-separated term must match, and
+matching terms are highlighted. In statuses, notes and messages a term must start
+a word, as in `bbs_search` (below). Names also match a term anywhere, or its
+letters in order where each continues the previous one or starts a word, so `kf`
+finds `kernel_factory`. Matches containing a term exactly come first, pages
+before agents, groups and notes, then the rest the same way, then messages. Enter opens the selected result; Esc, a click
 outside or `Cmd-K` again closes it and puts focus back where it was,
 such as your place in a draft. In conversation and blocker reply boxes, Enter
 sends and Shift-Enter adds a line. Conversation inputs have no chevron, keep
@@ -1216,8 +1221,9 @@ bbs agents                           # see who joined
 bbs send --to Juliana "rebase onto main before pushing"
 ```
 
-Agent tools include `bbs_search`, a literal substring search across the complete
-ordinary-message corpus, including direct messages and groups. It supports
+Agent tools include `bbs_search`, a search across the complete ordinary-message
+corpus, including direct messages and groups. Every whitespace-separated term
+must match, at the start of a word unless it starts with punctuation. It supports
 Unicode-aware case matching, sender/participant/group/time filters and backward
 pagination, with a default of 20 hits, at most 100, and a 32 KiB body-text budget.
 See [the headless tool reference](HEADLESS.md) for arguments and upgrade details.

@@ -579,9 +579,9 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "bbs_search",
-            "description": "Search literal substrings in ALL ordinary BBS message bodies, including other agents' direct messages and groups. Read-only; does not mark mail read. Unicode case-insensitive by default, accents significant. Newest message IDs first. Returns JSON hits with IDs, time, sender, destination and original body; oversized bodies are marked excerpts. At most 32 KiB of body text per call. For older results repeat the same query and filters with next_before_id as before_id; reuse the absolute since/until echoed in the response instead of reusing relative durations.",
+            "description": "Search ALL ordinary BBS message bodies for messages containing every whitespace-separated term, including other agents' direct messages and groups. Read-only; does not mark mail read. Unicode case-insensitive by default, accents significant. Newest message IDs first. Returns JSON hits with IDs, time, sender, destination and original body; oversized bodies are marked excerpts. At most 32 KiB of body text per call. For older results repeat the same query and filters with next_before_id as before_id; reuse the absolute since/until echoed in the response instead of reusing relative durations.",
             "inputSchema": object(json!({
-                "query": { "type": "string", "minLength": 1, "description": "Literal substring, including whitespace and punctuation; at most 4096 UTF-8 bytes. No regex or wildcard syntax." },
+                "query": { "type": "string", "minLength": 1, "description": "Whitespace-separated literal terms, all required; at most 4096 UTF-8 bytes. A term starting with a letter or digit must start a word (cat matches catalog, not locate; bot matches ReviewBot); one starting with punctuation (#12, .rs) may occur anywhere. No regex, wildcard or phrase syntax." },
                 "case_sensitive": { "type": "boolean", "default": false },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 },
                 "before_id": { "type": "integer", "minimum": 1, "description": "Exclusive message-ID cursor from the previous response's next_before_id." },

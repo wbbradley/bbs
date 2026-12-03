@@ -2559,7 +2559,7 @@ async fn replies_go_to_the_exact_sender_or_a_copys_original_sender() {
         &mut rig.conn(),
         &scout,
         proto::SearchRequest {
-            query: "copy c".into(),
+            query: "copy".into(),
             ..Default::default()
         },
     )
@@ -2573,6 +2573,7 @@ async fn replies_go_to_the_exact_sender_or_a_copys_original_sender() {
         found,
         [
             "id:carol@lab via id:release@hub (reported)",
+            "group id:release@hub (notice)",
             "id:ann@hub#r2 via id:release@hub",
         ]
     );

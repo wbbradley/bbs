@@ -464,7 +464,7 @@ describe("the launcher", () => {
     expect(api.pending("search")).toHaveLength(0);
   });
 
-  it("fuzzy page navigation respects a refused leave guard", async () => {
+  it("page navigation respects a refused leave guard", async () => {
     go("/agents/Mateo");
     render(<Board info={null}><Launcher onClose={() => {}} /></Board>);
     await act(async () => {});
@@ -472,7 +472,7 @@ describe("the launcher", () => {
     const remove = addLeaveGuard(guard);
     try {
       const input = screen.getByPlaceholderText("Pages, agents, groups, notes, messages…");
-      fireEvent.change(input, { target: { value: "blkr" } });
+      fireEvent.change(input, { target: { value: "lock" } });
       expect(document.querySelector(".launcher-item")?.textContent).toContain("Blockers");
       await act(async () => fireEvent.keyDown(input, { key: "Enter" }));
       expect(guard).toHaveBeenCalledTimes(1);
@@ -480,6 +480,37 @@ describe("the launcher", () => {
     } finally {
       remove();
     }
+  });
+
+  it("requires every term, by name or status, and puts exact matches before fuzzy ones", async () => {
+    const agent = (name: string, status: string | null = null) => ({ ...mateo, name, id: name.length, status });
+    api.auto.set("list_agents", () => ({
+      agents: [agent("kernel_factory"), agent("Setter", "deploying the gateway"), agent("Tim")],
+      humans: [],
+    }));
+    render(<Board info={null}><Launcher onClose={() => {}} /></Board>);
+    await act(async () => {});
+    const input = screen.getByPlaceholderText("Pages, agents, groups, notes, messages…");
+    // Each result's label: its text without the kind and the detail.
+    const shown = () =>
+      [...document.querySelectorAll(".launcher-item")].map((e) => {
+        const c = e.cloneNode(true) as Element;
+        c.querySelectorAll(".kind, .text").forEach((x) => x.remove());
+        return c.textContent;
+      });
+    // One term by name, the other by status.
+    fireEvent.change(input, { target: { value: "set gate" } });
+    expect(shown()).toEqual(["Setter@ada"]);
+    fireEvent.change(input, { target: { value: "set nothing" } });
+    expect(shown()).toEqual([]);
+    // An exact agent match comes before a fuzzy one, and pages no longer match
+    // by letters scattered inside a word.
+    fireEvent.change(input, { target: { value: "ti" } });
+    expect(shown()).toEqual(["Timers", "Settings", "Tim@ada"]);
+    fireEvent.change(input, { target: { value: "kf" } });
+    expect(shown()).toEqual(["kernel_factory@ada"]);
+    fireEvent.change(input, { target: { value: "es" } });
+    expect(shown()).toEqual([]);
   });
 
   function Launch() {
