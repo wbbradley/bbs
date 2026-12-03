@@ -360,6 +360,11 @@ preserving the text you type.
 Selecting a blocker focuses its editable answer box. Refreshes keep focus where
 it is, and open dialogs or the launcher keep their focus.
 
+A short pop plays when a new blocker for you opens while a BBS tab is open, in
+each open tab. Blockers already open when the page loads, and new versions of
+an open blocker, are silent. Browsers allow sound only after you have clicked
+or typed in the tab. Settings → Sound turns it off for this browser.
+
 Switch from **Open** to **Closed** to browse answered and cancelled blockers in
 the same groups as your open queue. Closed records show their outcome, who
 closed them, when, and the recorded answer. They are read only. The list shows
