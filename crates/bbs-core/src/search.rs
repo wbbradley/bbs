@@ -13,16 +13,8 @@ pub const TEXT_BUDGET: usize = 32 * 1024;
 pub const MAX_QUERY_BYTES: usize = 4096;
 const SCAN_BATCH: u32 = 64;
 
-/// Every whitespace-separated term must occur in the text. A term starting
-/// with a letter or digit must start a word: at the text's start, after a
-/// character that is neither, or at a capital that follows lowercase or
-/// begins a word after an acronym (the R and B of "PRReviewBot"); one starting
-/// otherwise ("#12", ".rs") may occur anywhere.
-pub struct Matcher(Vec<Term>);
-struct Term {
-    regex: Regex,
-    word_start: bool,
-}
+/// Every whitespace-separated term must occur somewhere in the text.
+pub struct Matcher(Vec<Regex>);
 impl Matcher {
     pub fn new(query: &str, case_sensitive: bool) -> Result<Self> {
         if query.is_empty() || query.len() > MAX_QUERY_BYTES {
@@ -32,12 +24,9 @@ impl Matcher {
             .split_whitespace()
             .map(|term| {
                 // Escaping is unconditional: regex syntax is never part of the API.
-                Ok(Term {
-                    regex: RegexBuilder::new(&regex::escape(term))
-                        .case_insensitive(!case_sensitive)
-                        .build()?,
-                    word_start: term.starts_with(char::is_alphanumeric),
-                })
+                Ok(RegexBuilder::new(&regex::escape(term))
+                    .case_insensitive(!case_sensitive)
+                    .build()?)
             })
             .collect::<Result<Vec<_>>>()?;
         if terms.is_empty() {
@@ -49,39 +38,13 @@ impl Matcher {
     fn find(&self, body: &str) -> Option<Range<usize>> {
         let mut first: Option<Range<usize>> = None;
         for term in &self.0 {
-            let found = term.find(body)?;
+            let found = term.find(body)?.range();
             if first.as_ref().is_none_or(|f| found.start < f.start) {
                 first = Some(found);
             }
         }
         first
     }
-}
-impl Term {
-    fn find(&self, body: &str) -> Option<Range<usize>> {
-        let mut at = 0;
-        while let Some(m) = self.regex.find_at(body, at) {
-            if !self.word_start || starts_word(body, m.start()) {
-                return Some(m.range());
-            }
-            // Try again one character on: a later match may start a word.
-            at = m.start() + body[m.start()..].chars().next().map_or(1, char::len_utf8);
-        }
-        None
-    }
-}
-
-/// Whether a word starts at byte `at` of `text`.
-fn starts_word(text: &str, at: usize) -> bool {
-    let Some(before) = text[..at].chars().next_back() else {
-        return true;
-    };
-    let mut rest = text[at..].chars();
-    let here = rest.next().is_some_and(char::is_uppercase);
-    !before.is_alphanumeric()
-        || (before.is_lowercase() && here)
-        // An acronym's end: the R of "PRReview".
-        || (before.is_uppercase() && here && rest.next().is_some_and(char::is_lowercase))
 }
 
 pub struct Hit {
@@ -152,7 +115,7 @@ mod tests {
     #[test]
     fn literal_terms_preserve_unicode_offsets() {
         let m = Matcher::new("Σ", false).unwrap();
-        for body in ["-σ", "-ς", "-Σ"] {
+        for body in ["xσ", "xς", "xΣ"] {
             assert_eq!(m.find(body), Some(1..3));
         }
         // A newline separates terms; each is literal.
@@ -167,43 +130,13 @@ mod tests {
     }
 
     #[test]
-    fn every_term_must_match_at_a_word_start() {
+    fn every_term_must_match_somewhere() {
         let m = Matcher::new("dog  cat", false).unwrap();
         // The earliest term's match is reported.
         assert_eq!(m.find("a cat and a dog"), Some(2..5));
         assert!(m.find("a dog alone").is_none(), "every term");
-        assert!(m.find("dog communicates").is_none(), "inside a word");
-        assert_eq!(m.find("dogma, catalog"), Some(0..3), "word prefixes");
-        // Words start after punctuation, digits' neighbours aside, and at
-        // lowercase-to-uppercase changes.
-        let m = Matcher::new("factory bot", false).unwrap();
-        assert_eq!(m.find("kernel_factory ReviewBot"), Some(7..14));
-        assert!(
-            Matcher::new("eview", false)
-                .unwrap()
-                .find("PRReviewBot")
-                .is_none()
-        );
-        assert_eq!(
-            Matcher::new("review", false).unwrap().find("PRReviewBot"),
-            Some(2..8)
-        );
-        assert!(Matcher::new("x2", false).unwrap().find("ax2").is_none());
-        // A later match can start a word when an earlier one does not.
-        assert_eq!(
-            Matcher::new("cat", false).unwrap().find("locate cat"),
-            Some(7..10)
-        );
-        // A term starting with punctuation may occur anywhere.
-        assert_eq!(
-            Matcher::new(".rs #12", false).unwrap().find("lib.rs PR#12"),
-            Some(3..6)
-        );
-        // Case and Unicode as before; accents remain significant.
-        assert_eq!(
-            Matcher::new("équipe", false).unwrap().find("**ÉQUIPE**"),
-            Some(2..9)
-        );
+        // Terms are substrings, inside words too.
+        assert_eq!(m.find("hotdog communicates"), Some(3..6));
         assert!(Matcher::new("Cat", true).unwrap().find("a cat").is_none());
     }
 }

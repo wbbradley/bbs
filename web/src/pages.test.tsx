@@ -482,7 +482,7 @@ describe("the launcher", () => {
     }
   });
 
-  it("requires every term, by name or status, and puts exact matches before fuzzy ones", async () => {
+  it("requires every term, by name or status", async () => {
     const agent = (name: string, status: string | null = null) => ({ ...mateo, name, id: name.length, status });
     api.auto.set("list_agents", () => ({
       agents: [agent("kernel_factory"), agent("Setter", "deploying the gateway"), agent("Tim")],
@@ -503,13 +503,12 @@ describe("the launcher", () => {
     expect(shown()).toEqual(["Setter@ada"]);
     fireEvent.change(input, { target: { value: "set nothing" } });
     expect(shown()).toEqual([]);
-    // An exact agent match comes before a fuzzy one, and pages no longer match
-    // by letters scattered inside a word.
+    // Substrings anywhere, pages first; scattered letters don't match.
     fireEvent.change(input, { target: { value: "ti" } });
     expect(shown()).toEqual(["Timers", "Settings", "Tim@ada"]);
-    fireEvent.change(input, { target: { value: "kf" } });
+    fireEvent.change(input, { target: { value: "fact kern" } });
     expect(shown()).toEqual(["kernel_factory@ada"]);
-    fireEvent.change(input, { target: { value: "es" } });
+    fireEvent.change(input, { target: { value: "kf" } });
     expect(shown()).toEqual([]);
   });
 

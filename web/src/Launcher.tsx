@@ -25,11 +25,11 @@ const PAGES = [
   { name: "Settings", path: paths.settings },
 ];
 
-/** Text with its matching terms marked; in names, terms match anywhere. */
-function Hit({ text, terms: ts, name }: { text: string; terms: string[]; name?: boolean }) {
+/** Text with its matching terms marked. */
+function Hit({ text, terms: ts }: { text: string; terms: string[] }) {
   const out: ReactNode[] = [];
   let at = 0;
-  for (const [start, end] of highlights(text, ts, name)) {
+  for (const [start, end] of highlights(text, ts)) {
     out.push(text.slice(at, start), <mark key={start}>{text.slice(start, end)}</mark>);
     at = end;
   }
@@ -122,7 +122,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
       out.push({
         s,
         section: -1,
-        r: { key: `p:${page.path}`, kind: "page", label: <Hit text={page.name} terms={ts} name />, go: go(page.path) },
+        r: { key: `p:${page.path}`, kind: "page", label: <Hit text={page.name} terms={ts} />, go: go(page.path) },
       });
     }
     for (const a of board.agents) {
@@ -144,7 +144,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
           kind: "agent",
           label: (
             <span className="agent">
-              <Hit text={a.name} terms={ts} name />
+              <Hit text={a.name} terms={ts} />
               {a.owner && <span className="faint">@{a.owner}</span>}
             </span>
           ),
@@ -164,7 +164,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
           kind: "group",
           label: (
             <span className="group">
-              @<Hit text={g.name} terms={ts} name />
+              @<Hit text={g.name} terms={ts} />
             </span>
           ),
           detail: g.description ?? undefined,
@@ -190,8 +190,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
         });
       }
     }
-    // Exact matches first, pages included, then fuzzy name matches.
-    out.sort((a, b) => Math.floor(a.s / 3) - Math.floor(b.s / 3) || a.section - b.section || a.s - b.s);
+    out.sort((a, b) => a.section - b.section || a.s - b.s);
     const found = out.slice(0, 30).map((o) => o.r);
     for (const h of hits) {
       const m = h.message;

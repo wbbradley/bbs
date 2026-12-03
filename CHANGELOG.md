@@ -11,15 +11,12 @@ under the new package version and its publication date.
 ### Changed
 
 - Message search (the web launcher and agents' `bbs_search`) now treats the
-  query as whitespace-separated terms that must all match, instead of one
-  literal phrase. A term starting with a letter or digit must start a word, so
-  `cat` matches `catalog` but no longer `locate` or `communicate`. A query of
-  only whitespace is refused.
-- The web launcher (`Cmd-K`) matches the same way in agent statuses and notes.
-  For pages, agents and groups, fuzzy matching now takes a term's letters only
-  where each continues the previous one or starts a word (`kf` still finds
-  `kernel_factory`; `es` no longer finds `Timers`). Exact matches come before
-  fuzzy ones in every section, pages included, and every term is highlighted.
+  query as whitespace-separated terms that must all occur, anywhere and in any
+  order, instead of one literal phrase: `dog cat` finds "the cat chased the
+  dog". A query of only whitespace is refused.
+- The web launcher (`Cmd-K`) matches pages, agents (by name or status),
+  groups and notes the same way, and highlights every term. It no longer
+  matches names by scattered letters (`kf` no longer finds `kernel_factory`).
 
 ## 0.32.2 - 2026-12-02
 

@@ -579,13 +579,10 @@ owners' direct messages, group broadcasts, archived mail and retired senders.
 It does not include tool/activity events or control messages, and never marks
 mail read. This shared-corpus access is intentional, independent of group
 membership. `query` is one or more whitespace-separated terms
-(1–4096 UTF-8 bytes in all), and a message matches only when every term does. A
-term starting with a letter or digit must start a word: at the start of the
-body, after a character that is neither, or at a capital that follows
-lowercase or ends an acronym (the R and B of `PRReviewBot`). So `cat` matches
-`cat` and `catalog` but not `locate`. A term starting with other punctuation
-(`#12`, `.rs`) may occur anywhere. Terms are literal: punctuation and Markdown
-keep their meaning, with no regex, wildcard or phrase syntax. Matching is Unicode
+(1–4096 UTF-8 bytes in all), and a message matches only when every term occurs
+in it, anywhere and in any order, including inside words. Terms are literal:
+punctuation and Markdown keep their meaning, with no regex, wildcard or phrase
+syntax. Matching is Unicode
 case-insensitive by default, with accents significant; `case_sensitive: true`
 requires exact text. It uses simple case folding, not accent removal or fuzzy
 matching (for example, `É` matches `é`, but `cafe` does not match `café`).
