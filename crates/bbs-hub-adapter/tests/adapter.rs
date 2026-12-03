@@ -1265,6 +1265,19 @@ fn status_of(err: &anyhow::Error) -> &Status {
         .unwrap_or_else(|| panic!("not a status: {err:#}"))
 }
 
+/// The store is closed once the adapter has stopped, even with a query from
+/// BBS still waiting on the relay: another adapter may open it at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_store_is_closed_when_the_adapter_stops() {
+    let mut w = World::new().await;
+    let adapter = w.adapter();
+    let mut peer = w.relay.accept(&adapter).await;
+    let _listing = remote_directory(&w.bbs, &adapter, hub_listing());
+    asked(&mut peer).await;
+    adapter.stop().await.unwrap();
+    Store::open(&w.store, now_micros()).unwrap();
+}
+
 /// BBS's query reaches the relay signed by this installation as the
 /// caller, and Hub's verified answer comes back to BBS.
 #[tokio::test(flavor = "multi_thread")]
@@ -1990,7 +2003,9 @@ async fn a_bbs_in_another_namespace_stops_the_adapter() {
     s.namespace = "work".into();
     s.credential = credential(BBS_AUTHORITY, "work", "bbs-1", BBS_INSTALLATION);
     let adapter = Adapter::open(s, &w.store, options()).unwrap();
-    let err = timeout(WAIT, adapter.run(std::future::pending()))
+    // A bound far past any slow machine's connect and hello, so a
+    // regression fails rather than hangs.
+    let err = timeout(Duration::from_secs(60), adapter.run(std::future::pending()))
         .await
         .expect("the adapter stops by itself")
         .unwrap_err();

@@ -59,8 +59,9 @@ fn frame(payload: Out) -> pb::AdapterFrame {
     }
 }
 
-/// Keep a stream to BBS, reconnecting with backoff. Returns only for a BBS
-/// this adapter cannot serve.
+/// Keep a stream to BBS, reconnecting with backoff. Returns once the
+/// adapter stops, after the stream's tasks have ended, or for a BBS this
+/// adapter cannot serve.
 ///
 /// When BBS refuses the credential, its file is read again (an operator may
 /// have rotated it). When BBS ends the stream as superseded, another adapter
@@ -70,7 +71,8 @@ fn frame(payload: Out) -> pb::AdapterFrame {
 pub(crate) async fn run(shared: Arc<Shared>) -> Result<()> {
     let mut backoff = shared.opts.backoff_min;
     let mut token = shared.s.token.clone();
-    loop {
+    let mut stopping = shared.stopping.clone();
+    while !shared.is_stopping() {
         let start = Instant::now();
         let ended = session(&shared, &token).await;
         if start.elapsed() > Duration::from_secs(60) {
@@ -110,20 +112,28 @@ pub(crate) async fn run(shared: Arc<Shared>) -> Result<()> {
         }
         let half = backoff / 2;
         let jitter = Duration::from_micros(rand::random_range(0..=half.as_micros() as u64));
-        tokio::time::sleep(half + jitter).await;
+        tokio::select! {
+            _ = tokio::time::sleep(half + jitter) => {}
+            _ = stopping.wait_for(|s| *s) => {}
+        }
         backoff = (backoff * 2).min(shared.opts.backoff_max);
     }
+    Ok(())
 }
 
+/// One stream to BBS. It ends by itself when the adapter stops, so the
+/// tasks it started have ended when it returns.
 async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
+    let mut stopping = shared.stopping.clone();
     let channel = Endpoint::from_shared(shared.s.bbs_endpoint.clone())?
         .connect_timeout(Duration::from_secs(10))
         .http2_keep_alive_interval(Duration::from_secs(20))
         .keep_alive_timeout(Duration::from_secs(10))
-        .keep_alive_while_idle(true)
-        .connect()
-        .await
-        .context("connecting")?;
+        .keep_alive_while_idle(true);
+    let channel = tokio::select! {
+        c = channel.connect() => c.context("connecting")?,
+        _ = stopping.wait_for(|s| *s) => return Ok(()),
+    };
     let (tx, frames) = link::channel::<pb::AdapterFrame>(QUEUE, shared.settle());
     let _ = tx.try_send_control(frame(Out::Hello(pb::AdapterHello {
         integration_id: shared.s.integration_id.clone(),
@@ -140,13 +150,15 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
     value.set_sensitive(true);
     req.metadata_mut().insert(TOKEN_METADATA, value);
     let result = async {
-        let mut inbound = client
-            .connect(req)
-            .await
-            .context("opening the integration stream")?
-            .into_inner();
-        let hello = tokio::time::timeout(shared.opts.reply_timeout, inbound.message())
-            .await
+        let mut inbound = tokio::select! {
+            r = client.connect(req) => r.context("opening the integration stream")?.into_inner(),
+            _ = stopping.wait_for(|s| *s) => return Ok(()),
+        };
+        let hello = tokio::select! {
+            r = tokio::time::timeout(shared.opts.reply_timeout, inbound.message()) => r,
+            _ = stopping.wait_for(|s| *s) => return Ok(()),
+        };
+        let hello = hello
             .context("no hello from BBS")??
             .context("BBS ended the stream before its hello")?;
         let Some(In::Hello(hello)) = hello.payload else {
@@ -161,11 +173,17 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
         shared.bbs.send_replace(Some(tx.clone()));
         reoffer(shared);
         shared.bbs_kick.notify_one();
-        tokio::select! {
-            r = read(shared, &tx, inbound) => r,
+        let mut queries = JoinSet::new();
+        let result = tokio::select! {
+            _ = stopping.wait_for(|s| *s) => Ok(()),
+            r = read(shared, &tx, inbound, &mut queries) => r,
             r = dispatch(shared, &tx) => r,
             r = report(shared, &tx) => r,
-        }
+        };
+        // Each holds the adapter's state, and so the store: wait for them
+        // to go, so the store is closed when the adapter stops.
+        queries.shutdown().await;
+        result
     }
     .await;
     shared.bbs.send_if_modified(|bbs| {
@@ -224,11 +242,11 @@ async fn read(
     shared: &Arc<Shared>,
     tx: &link::Sender<pb::AdapterFrame>,
     mut inbound: tonic::Streaming<pb::BbsFrame>,
+    // BBS's remote directory queries, asked beside the reader and ended
+    // with the stream.
+    queries: &mut JoinSet<()>,
 ) -> Result<()> {
     let mut snapshot = true;
-    // BBS's remote directory queries, asked beside the reader; dropped,
-    // and so aborted, with it when the stream ends.
-    let mut queries = JoinSet::new();
     while let Some(f) = inbound.message().await? {
         while queries.try_join_next().is_some() {}
         let reply = match f.payload {
