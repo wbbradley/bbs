@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.33.0 - 2026-12-03
+
 ### Changed
 
 - Message search (the web launcher and agents' `bbs_search`) now treats the
