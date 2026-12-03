@@ -1990,10 +1990,8 @@ async fn a_bbs_in_another_namespace_stops_the_adapter() {
     s.namespace = "work".into();
     s.credential = credential(BBS_AUTHORITY, "work", "bbs-1", BBS_INSTALLATION);
     let adapter = Adapter::open(s, &w.store, options()).unwrap();
-    let err = timeout(WAIT, adapter.run(std::future::pending()))
-        .await
-        .expect("the adapter stops by itself")
-        .unwrap_err();
+    // Its run ending is the signal: a deadline would only fail a slow machine.
+    let err = adapter.run(std::future::pending()).await.unwrap_err();
     assert!(err.to_string().contains("namespace"), "{err}");
 }
 

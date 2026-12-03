@@ -207,10 +207,7 @@ async fn session(shared: &Arc<Shared>) -> Result<()> {
         tasks: Mutex::new(JoinSet::new()),
         refreshing: Mutex::new(HashMap::new()),
     });
-    let result = tokio::select! {
-        r = s.clone().serve(&mut inbound) => r,
-        _ = stopping.wait_for(|s| *s) => Ok(()),
-    };
+    let result = s.clone().serve(&mut inbound).await;
     shared.relay.send_if_modified(|relay| {
         let ours = relay.as_ref().is_some_and(|r| r.connection == connection);
         if ours {
@@ -290,8 +287,12 @@ fn fail_queries(shared: &Shared, connection: &str) {
 impl Session {
     async fn serve(self: Arc<Self>, inbound: &mut Streaming<Vec<u8>>) -> Result<()> {
         let timeout = self.shared.opts.reply_timeout;
-        let first = tokio::time::timeout(timeout, inbound.message())
-            .await
+        let mut stopping = self.shared.stopping.clone();
+        let first = tokio::select! {
+            r = tokio::time::timeout(timeout, inbound.message()) => r,
+            _ = stopping.wait_for(|s| *s) => return Ok(()),
+        };
+        let first = first
             .context("no hello from the relay")??
             .context("the relay ended the stream before its hello")?;
         let hello = match wire::parse_frame(&first)?.frame.payload {
@@ -321,12 +322,19 @@ impl Session {
         // and signing work between awaits, and on a busy machine sharing
         // this task with it would leave the ticker unpolled for long spans.
         let mut beats = AbortOnDrop(tokio::spawn(self.clone().heartbeat()));
-        tokio::select! {
+        let result = tokio::select! {
+            _ = stopping.wait_for(|s| *s) => Ok(()),
             r = self.clone().read(inbound) => r,
             r = self.clone().setup_and_dispatch() => r,
-            r = &mut beats.0 => r.context("the heartbeat task")?,
+            r = &mut beats.0 => return r.context("the heartbeat task")?,
             r = self.clone().report_results() => r,
-        }
+        };
+        // The heartbeat holds the session, and so the store, until its task
+        // is gone: wait for it, so the store is closed when the adapter
+        // stops.
+        beats.0.abort();
+        let _ = (&mut beats.0).await;
+        result
     }
 
     /// Run per-frame work beside the reader, reaping what has finished.

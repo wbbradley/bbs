@@ -161,11 +161,16 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
         shared.bbs.send_replace(Some(tx.clone()));
         reoffer(shared);
         shared.bbs_kick.notify_one();
-        tokio::select! {
-            r = read(shared, &tx, inbound) => r,
+        let mut queries = JoinSet::new();
+        let result = tokio::select! {
+            r = read(shared, &tx, inbound, &mut queries) => r,
             r = dispatch(shared, &tx) => r,
             r = report(shared, &tx) => r,
-        }
+        };
+        // Each holds the adapter's state, and so the store: wait for them
+        // to go, so the store is closed when the adapter stops.
+        queries.shutdown().await;
+        result
     }
     .await;
     shared.bbs.send_if_modified(|bbs| {
@@ -224,11 +229,11 @@ async fn read(
     shared: &Arc<Shared>,
     tx: &link::Sender<pb::AdapterFrame>,
     mut inbound: tonic::Streaming<pb::BbsFrame>,
+    // BBS's remote directory queries, asked beside the reader and ended
+    // with the stream.
+    queries: &mut JoinSet<()>,
 ) -> Result<()> {
     let mut snapshot = true;
-    // BBS's remote directory queries, asked beside the reader; dropped,
-    // and so aborted, with it when the stream ends.
-    let mut queries = JoinSet::new();
     while let Some(f) = inbound.message().await? {
         while queries.try_join_next().is_some() {}
         let reply = match f.payload {
