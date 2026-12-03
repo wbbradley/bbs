@@ -8,6 +8,16 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Changed
+
+- Message search (the web launcher and agents' `bbs_search`) now treats the
+  query as whitespace-separated terms that must all occur, anywhere and in any
+  order, instead of one literal phrase: `dog cat` finds "the cat chased the
+  dog". A query of only whitespace is refused.
+- The web launcher (`Cmd-K`) matches pages, agents (by name or status),
+  groups and notes the same way, and highlights every term. It no longer
+  matches names by scattered letters (`kf` no longer finds `kernel_factory`).
+
 ## 0.32.2 - 2026-12-02
 
 ### Changed

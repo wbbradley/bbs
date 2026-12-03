@@ -13,21 +13,37 @@ pub const TEXT_BUDGET: usize = 32 * 1024;
 pub const MAX_QUERY_BYTES: usize = 4096;
 const SCAN_BATCH: u32 = 64;
 
-pub struct Matcher(Regex);
+/// Every whitespace-separated term must occur somewhere in the text.
+pub struct Matcher(Vec<Regex>);
 impl Matcher {
     pub fn new(query: &str, case_sensitive: bool) -> Result<Self> {
         if query.is_empty() || query.len() > MAX_QUERY_BYTES {
             bail!("search query must be 1 to {MAX_QUERY_BYTES} UTF-8 bytes");
         }
-        // Escaping is unconditional: regex syntax is never part of the API.
-        Ok(Self(
-            RegexBuilder::new(&regex::escape(query))
-                .case_insensitive(!case_sensitive)
-                .build()?,
-        ))
+        let terms = query
+            .split_whitespace()
+            .map(|term| {
+                // Escaping is unconditional: regex syntax is never part of the API.
+                Ok(RegexBuilder::new(&regex::escape(term))
+                    .case_insensitive(!case_sensitive)
+                    .build()?)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if terms.is_empty() {
+            bail!("search query must contain a term, not only whitespace");
+        }
+        Ok(Self(terms))
     }
+    /// The earliest term's first match, when every term matches.
     fn find(&self, body: &str) -> Option<Range<usize>> {
-        self.0.find(body).map(|m| m.range())
+        let mut first: Option<Range<usize>> = None;
+        for term in &self.0 {
+            let found = term.find(body)?.range();
+            if first.as_ref().is_none_or(|f| found.start < f.start) {
+                first = Some(found);
+            }
+        }
+        first
     }
 }
 
@@ -97,17 +113,30 @@ pub fn messages(
 mod tests {
     use super::*;
     #[test]
-    fn literal_matching_preserves_unicode_offsets_and_whitespace() {
+    fn literal_terms_preserve_unicode_offsets() {
         let m = Matcher::new("Σ", false).unwrap();
         for body in ["xσ", "xς", "xΣ"] {
             assert_eq!(m.find(body), Some(1..3));
         }
+        // A newline separates terms; each is literal.
         let m = Matcher::new("[a.*]_%\n\\", false).unwrap();
-        assert_eq!(m.find("x[a.*]_%\n\\y"), Some(1..10));
+        assert_eq!(m.find("x\\ x[a.*]_%y"), Some(1..2));
+        assert!(m.find("x[a.*]_%y").is_none(), "every term");
         assert!(m.find("anything").is_none());
-        assert_eq!(Matcher::new(" ", false).unwrap().find("x y"), Some(1..2));
+        assert!(Matcher::new(" \n", false).is_err(), "no term");
         assert!(Matcher::new("cafe", false).unwrap().find("café").is_none());
         assert!(Matcher::new("É", true).unwrap().find("é").is_none());
         assert!(Matcher::new("x", false).unwrap().find("").is_none());
+    }
+
+    #[test]
+    fn every_term_must_match_somewhere() {
+        let m = Matcher::new("dog  cat", false).unwrap();
+        // The earliest term's match is reported.
+        assert_eq!(m.find("a cat and a dog"), Some(2..5));
+        assert!(m.find("a dog alone").is_none(), "every term");
+        // Terms are substrings, inside words too.
+        assert_eq!(m.find("hotdog communicates"), Some(3..6));
+        assert!(Matcher::new("Cat", true).unwrap().find("a cat").is_none());
     }
 }

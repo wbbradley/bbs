@@ -844,7 +844,9 @@ message FeedAgent {
 // Literal substring search of stored message bodies, newest id first. Filters
 // have the same meaning as FeedRequest. No inbox or caller-owner restriction.
 message SearchRequest {
-  string query = 1;                 // nonempty, at most 4096 UTF-8 bytes; not trimmed
+  // Whitespace-separated literal terms, each required somewhere in the body:
+  // at most 4096 UTF-8 bytes, at least one term.
+  string query = 1;
   bool case_sensitive = 2;          // default false: Unicode simple case folding, accents significant
   optional uint32 limit = 3;        // default 20, 1..100
   optional int64 before_id = 4;     // positive, exclusive; repeat the same query/filters
@@ -859,7 +861,7 @@ message SearchHit {
   bool truncated = 2;
   uint32 body_offset_bytes = 3;     // excerpt start in original UTF-8 body
   uint32 original_body_bytes = 4;
-  uint32 match_offset_bytes = 5;    // first match start in original body
+  uint32 match_offset_bytes = 5;    // earliest term's match start in original body
   uint32 match_length_bytes = 6;
 }
 message SearchResponse {

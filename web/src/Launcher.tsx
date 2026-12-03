@@ -5,6 +5,7 @@ import { navigate, paths } from "./router";
 import { useBoard } from "./store";
 import { useCover } from "./cover";
 import { seedFound } from "./useMessages";
+import { findTerm, highlights, matchesText, scoreName, terms } from "./search";
 import { ago, isRemoteName, senderName } from "./util";
 
 interface Result {
@@ -24,27 +25,16 @@ const PAGES = [
   { name: "Settings", path: paths.settings },
 ];
 
-/** Literal match first, then letters in order (fuzzy); null when neither. */
-function score(text: string, query: string): number | null {
-  const t = text.toLowerCase();
-  const q = query.toLowerCase();
-  const at = t.indexOf(q);
-  if (at >= 0) return at === 0 ? (t === q ? 0 : 1) : 2;
-  let i = 0;
-  for (const c of t) if (c === q[i]) i++;
-  return i === q.length ? 3 : null;
-}
-
-function Hit({ text, query }: { text: string; query: string }) {
-  const at = text.toLowerCase().indexOf(query.toLowerCase());
-  if (!query || at < 0) return <>{text}</>;
-  return (
-    <>
-      {text.slice(0, at)}
-      <mark>{text.slice(at, at + query.length)}</mark>
-      {text.slice(at + query.length)}
-    </>
-  );
+/** Text with its matching terms marked. */
+function Hit({ text, terms: ts }: { text: string; terms: string[] }) {
+  const out: ReactNode[] = [];
+  let at = 0;
+  for (const [start, end] of highlights(text, ts)) {
+    out.push(text.slice(at, start), <mark key={start}>{text.slice(start, end)}</mark>);
+    at = end;
+  }
+  out.push(text.slice(at));
+  return <>{out}</>;
 }
 
 /**
@@ -124,22 +114,28 @@ export function Launcher({ onClose }: { onClose: () => void }) {
       // Refused by a leave guard, or already here: back where you were.
       navigate(to).then(() => location.pathname + location.search === from && giveBack(before));
     };
-    const pages: Result[] = PAGES
-      .map((page) => ({ ...page, score: q ? score(page.name, q) : 0 }))
-      .filter((page) => page.score !== null)
-      .sort((a, b) => a.score! - b.score!)
-      .map((page) => ({
-        key: `p:${page.path}`,
-        kind: "page",
-        label: <Hit text={page.name} query={q} />,
-        go: go(page.path),
-      }));
+    const ts = terms(q);
     const out: { r: Result; s: number; section: number }[] = [];
-    for (const a of board.agents) {
-      const byName = q ? score(a.name, q) : 1;
-      const byStatus = q && a.status ? score(a.status, q) : null;
-      const s = byName ?? (byStatus !== null && byStatus < 3 ? byStatus + 0.5 : null);
+    for (const page of PAGES) {
+      const s = q ? scoreName(page.name, ts) : 0;
       if (s === null) continue;
+      out.push({
+        s,
+        section: -1,
+        r: { key: `p:${page.path}`, kind: "page", label: <Hit text={page.name} terms={ts} />, go: go(page.path) },
+      });
+    }
+    for (const a of board.agents) {
+      // Each term matches the name, or failing that the status.
+      let s: number | null = q ? 0 : 1;
+      for (const t of ts) {
+        const byName = scoreName(a.name, [t]);
+        const byStatus = byName === null && a.status && findTerm(a.status, t) >= 0 ? 2.5 : null;
+        const one = byName ?? byStatus;
+        s = one === null || s === null ? null : Math.max(s, one);
+      }
+      if (s === null) continue;
+      const byName = !q || scoreName(a.name, ts) !== null;
       out.push({
         s,
         section: 0,
@@ -148,17 +144,17 @@ export function Launcher({ onClose }: { onClose: () => void }) {
           kind: "agent",
           label: (
             <span className="agent">
-              <Hit text={a.name} query={q} />
+              <Hit text={a.name} terms={ts} />
               {a.owner && <span className="faint">@{a.owner}</span>}
             </span>
           ),
-          detail: a.status ? <Hit text={a.status} query={byName === null ? q : ""} /> : undefined,
+          detail: a.status ? <Hit text={a.status} terms={byName ? [] : ts} /> : undefined,
           go: go(paths.agent(a.name)),
         },
       });
     }
     for (const g of board.groups) {
-      const s = q ? score(g.name, q) : 1;
+      const s = q ? scoreName(g.name, ts) : 1;
       if (s === null) continue;
       out.push({
         s,
@@ -168,7 +164,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
           kind: "group",
           label: (
             <span className="group">
-              @<Hit text={g.name} query={q} />
+              @<Hit text={g.name} terms={ts} />
             </span>
           ),
           detail: g.description ?? undefined,
@@ -179,8 +175,8 @@ export function Launcher({ onClose }: { onClose: () => void }) {
     if (q) {
       for (const n of board.notes.values()) {
         if (n.retired || !n.body) continue;
-        const line = n.body.split("\n").find((l) => l.toLowerCase().includes(q.toLowerCase()));
-        if (!line) continue;
+        if (!matchesText(n.body, ts)) continue;
+        const line = n.body.split("\n").find((l) => ts.some((t) => findTerm(l, t) >= 0)) ?? n.body;
         out.push({
           s: 2,
           section: 2,
@@ -188,17 +184,17 @@ export function Launcher({ onClose }: { onClose: () => void }) {
             key: `n:${n.agent_id}`,
             kind: "note",
             label: <span className="agent">{n.agent}</span>,
-            detail: <Hit text={line.trim()} query={q} />,
+            detail: <Hit text={line.trim()} terms={ts} />,
             go: go(paths.agent(n.agent)),
           },
         });
       }
     }
-    out.sort((a, b) => Math.floor(a.s / 3) - Math.floor(b.s / 3) || a.section - b.section || a.s - b.s);
-    const found = [...pages, ...out.slice(0, 30 - pages.length).map((o) => o.r)];
+    out.sort((a, b) => a.section - b.section || a.s - b.s);
+    const found = out.slice(0, 30).map((o) => o.r);
     for (const h of hits) {
       const m = h.message;
-      const line = m.body.split("\n").find((l) => l.toLowerCase().includes(q.toLowerCase())) ?? m.body;
+      const line = m.body.split("\n").find((l) => ts.some((t) => findTerm(l, t) >= 0)) ?? m.body;
       found.push({
         key: `m:${m.id}`,
         kind: ago(m.created_at).replace(" ago", ""),
@@ -213,7 +209,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
             </span>
           </span>
         ),
-        detail: <Hit text={line.trim().slice(0, 200)} query={q} />,
+        detail: <Hit text={line.trim().slice(0, 200)} terms={ts} />,
         go: () => {
           seedFound(m);
           go(messagePath(m))();
