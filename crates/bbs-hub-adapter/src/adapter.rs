@@ -630,12 +630,20 @@ impl Adapter {
         };
         // The relay session ends itself: it stops new work, lets its
         // transport take what is queued for a bounded while, and records
-        // its end. BBS's stream has no such drain: it is stopped at once.
+        // its end. BBS's stream has no such drain: it ends at once, after
+        // the tasks it started, which hold the store.
         shared.stop();
-        bbs.abort();
         sweeper.abort();
         if !bbs_done {
-            let _ = (&mut bbs).await;
+            match tokio::time::timeout(Duration::from_secs(5), &mut bbs).await {
+                Ok(Err(e)) if e.is_panic() => tracing::error!("the BBS stream task panicked: {e}"),
+                Ok(_) => {}
+                Err(_) => {
+                    tracing::warn!("the BBS stream did not end in time; stopping it");
+                    bbs.abort();
+                    let _ = bbs.await;
+                }
+            }
         }
         if !relay_done {
             match tokio::time::timeout(shared.opts.drain + Duration::from_secs(5), &mut relay).await
