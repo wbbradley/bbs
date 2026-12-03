@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.34.0 - 2026-12-03
+
 ### Changed
 
 - The web UI's closed blockers list is ordered by when each blocker closed,
