@@ -1065,7 +1065,8 @@ compatible version. The README contains the operational procedure.
 
 ## Human reply mailboxes (proposed)
 
-Status: proposed, not implemented. Capability `reply-mailbox.v1`.
+Status: proposed, not implemented. No backward compatibility: upgrade the
+server, then runners and clients, before using mailboxes.
 
 A human sometimes works through a delegate that is not a BBS agent, such as an
 interactive coding session running under the human's own credentials. The
@@ -1101,16 +1102,6 @@ out of the main inbox without change.
   `[A-Za-z0-9_-]`) and return it. `Send` with `mailbox` sends from an existing
   one. A mailbox exists once something is sent from it; nothing closes,
   expires or deletes it, and its messages are ordinary history.
-- The send is refused with `FAILED_PRECONDITION` unless the recipient agent's
-  latest mail wait set `WaitRequest.reply_mailbox`. Updated runners and `bbs
-  read --wait` (which interactive agents' hooks use) set it; an older server
-  ignores the field, so it never breaks a wait. The server keeps the flag in
-  memory per agent, the latest wait winning: an older client waiting after a
-  newer one clears it, which refuses rather than misdelivers, and after a
-  server restart sends are refused until the agent waits again, which it does
-  on reconnecting. Send-only agents never wait, so mailbox sends to them are
-  always refused. An older runner or client would answer in the main chat, so
-  the server refuses rather than rely on rollout order.
 - Native sends and replies carry runs: the reply target for a native sender
   keeps its run, and the native send path writes the sender run and the
   recipient run (today `address_target` keeps a run only for remote targets
@@ -1121,7 +1112,8 @@ out of the main inbox without change.
 - `AutoReplyRequest` gains `reply_to` (a message ID). It must name a message
   delivered to the calling agent from one of its owner's mailboxes, or the call
   is `INVALID_ARGUMENT`; the reply then goes to that mailbox answering the
-  message. Without it the reply goes to the owner as today. The replay check
+  message. Send-only agents never read mail, so a mailbox send to one is
+  refused. Without it the reply goes to the owner as today. The replay check
   compares the stored recipient and run.
 - `not_to_owner` does not refuse a reply aimed at one of the owner's
   mailboxes.
@@ -1135,12 +1127,6 @@ conversation between the human and the other party, with the human written
 work: the feed's delivery join and the `DeliveredTo` filter select run `''`
 today, and a run renders through the remote display path. The web UI does not
 list mailboxes as conversations of their own.
-
-**Compatibility.** Every call that uses a mailbox, including `AutoReply` with
-`reply_to`, requires `reply-mailbox.v1` (as `bbs-required-capabilities`), so
-an older server refuses it rather than ignore the new field and send from, read
-or reply to the main inbox. The runner sets it only on those calls, never on
-its wait.
 
 **CLI.** `bbs send --to Theo --mailbox new BODY` prints the mailbox ID; `bbs send
 --mailbox ID`, and the existing `bbs reply` with a new `--mailbox ID` option,
@@ -1160,10 +1146,7 @@ owner's mailboxes:
   replies are automatic "unless a message says otherwise";
 - has that turn's automatic replies sent with `reply_to` set to it. Each
   outbox part records its destination message, so parts left by a restart
-  still go to the mailbox. Those parts are files named `mailbox-part-*.json`,
-  which today's runner does not load (it reads only `part-*.json`), so a
-  downgraded runner leaves them undelivered instead of sending them to the
-  main chat; an updated runner delivers them when it starts again. A failed
+  still go to the mailbox. A failed
   turn sends the mailbox a short notice through the same outbox.
 
 Mail from another human's mailbox keeps the usual heading, with the sender
@@ -1178,14 +1161,10 @@ shown as `NAME#MAILBOX` (in `bbs read` output for interactive agents too), and
 - The human replies and archives within the mailbox for a second round.
 - An agent using a mailbox, and a mailbox with a group, control, timer,
   blocker or `id:` recipient, are refused.
-- A send to an agent whose latest wait did not set `reply_mailbox` is refused,
-  as is one to a send-only agent; a new runner still waits on an older server.
-- Against an older server, every mailbox call, `AutoReply` with `reply_to`
-  included, is refused.
+- A mailbox send to a send-only agent is refused.
 - A headless agent runs its owner's mailbox message as its own turn with the
   delegate header; owner mail arriving during that turn is not merged into
-  it; a restart mid-reply still delivers the remaining parts to the mailbox,
-  and a downgraded runner leaves them undelivered;
+  it; a restart mid-reply still delivers the remaining parts to the mailbox;
   a failed turn sends the notice there.
 - The feed and web UI show mailbox messages in the owner's conversation,
   marked `NAME#MAILBOX`.
