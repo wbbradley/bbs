@@ -58,6 +58,12 @@ const MAX_REMOTE_QUERIES_PER_CALLER: usize = 8;
 /// How long a remote directory query waits for the adapter's result: the
 /// deadline the query carries, and a margin for the way back.
 const REMOTE_WAIT: Duration = Duration::from_secs(6);
+/// D130: finds one stream answers at once; more are answered queue_full.
+const MAX_FINDS: usize = 4;
+/// The longest one find page searches, within the query's own deadline.
+const FIND_WAIT: Duration = Duration::from_secs(5);
+/// Time left before the query's deadline for the answer to travel back.
+const FIND_MARGIN: Duration = Duration::from_millis(500);
 
 /// Open streams by integration ID.
 pub(super) type Sessions = Arc<Mutex<HashMap<String, Arc<Link>>>>;
@@ -634,6 +640,7 @@ impl IntegrationRpc for Integration {
                 tx,
                 queue: session_queue.clone(),
                 link: link.clone(),
+                finds: Arc::new(Semaphore::new(MAX_FINDS)),
             };
             // Every way the stream ends is here, so each can cut short the
             // others, including a handoff waiting for room on the stream.
@@ -694,6 +701,53 @@ pub(super) async fn sweep(state: Arc<State>) {
     }
 }
 
+fn failure(code: &'static str, detail: &str) -> bbs_core::find::Failure {
+    bbs_core::find::Failure {
+        code,
+        detail: detail.to_string(),
+    }
+}
+
+fn storage(s: &Status) -> bbs_core::find::Failure {
+    failure(bbs_core::find::STORAGE_UNAVAILABLE, s.message())
+}
+
+/// Answer one find page: check and start it, then step it, each step on the
+/// shared connection, until it finishes or its deadline (the query's, less
+/// [`FIND_MARGIN`], at most [`FIND_WAIT`]) passes.
+async fn local_find(state: Arc<State>, id: String, q: mp::FindQuery) -> mp::FindResult {
+    let left = q.deadline_unix_micros - chrono::Utc::now().timestamp_micros();
+    let left = Duration::from_micros(left.max(0) as u64).saturating_sub(FIND_MARGIN);
+    let deadline = tokio::time::Instant::now() + left.min(FIND_WAIT);
+    let (qid, cap) = (q.query_id.clone(), q.max_text_bytes);
+    let mut search = match call(&state, move |conn| {
+        integration::local_find_start(conn, &id, &q)
+    })
+    .await
+    {
+        Ok(Ok(search)) => search,
+        Ok(Err(answer)) => return answer,
+        Err(s) => return bbs_core::find::failed(&qid, storage(&s), cap),
+    };
+    while tokio::time::Instant::now() < deadline {
+        match call(&state, move |conn| {
+            let done = search.step(conn)?;
+            Ok((search, done))
+        })
+        .await
+        {
+            Ok((s, done)) => {
+                search = s;
+                if done {
+                    break;
+                }
+            }
+            Err(s) => return bbs_core::find::failed(&qid, storage(&s), cap),
+        }
+    }
+    search.finish()
+}
+
 /// One open stream.
 struct Session {
     state: Arc<State>,
@@ -701,6 +755,8 @@ struct Session {
     tx: mpsc::Sender<Item>,
     queue: Queue,
     link: Arc<Link>,
+    /// Finds in progress (D130), each beside the reader.
+    finds: Arc<Semaphore>,
 }
 
 impl Session {
@@ -777,6 +833,76 @@ impl Session {
                             );
                         }
                     }
+                    None
+                }
+                // Find (D130) runs beside the reader, in short steps that
+                // each take the database lock, so a search never holds up
+                // mail. Its answer goes back on the stream when done.
+                Some(In::LocalFindQuery(q)) => {
+                    let Ok(permit) = self.finds.clone().try_acquire_owned() else {
+                        let busy = failure("queue_full", "too many finds at once");
+                        let r = bbs_core::find::failed(&q.query_id, busy, q.max_text_bytes);
+                        if !self.send(Out::LocalFindResult(r)).await {
+                            return Ok(());
+                        }
+                        continue;
+                    };
+                    let (state, tx) = (self.state.clone(), self.tx.clone());
+                    tokio::spawn(async move {
+                        let result = local_find(state, id, q).await;
+                        let _ = tx
+                            .send(Item {
+                                frame: frame(Out::LocalFindResult(result)),
+                                claim: None,
+                            })
+                            .await;
+                        drop(permit);
+                    });
+                    None
+                }
+                Some(In::LocalFindContextQuery(q)) => {
+                    let Ok(permit) = self.finds.clone().try_acquire_owned() else {
+                        let busy = failure("queue_full", "too many finds at once");
+                        let r = bbs_core::find::failed_context(&q.query_id, busy, q.max_text_bytes);
+                        if !self.send(Out::LocalFindContextResult(r)).await {
+                            return Ok(());
+                        }
+                        continue;
+                    };
+                    let (state, tx) = (self.state.clone(), self.tx.clone());
+                    tokio::spawn(async move {
+                        let (qid, cap) = (q.query_id.clone(), q.max_text_bytes);
+                        let result = call(&state, move |conn| {
+                            integration::local_find_context(conn, &id, &q)
+                        })
+                        .await
+                        .unwrap_or_else(|s| bbs_core::find::failed_context(&qid, storage(&s), cap));
+                        let _ = tx
+                            .send(Item {
+                                frame: frame(Out::LocalFindContextResult(result)),
+                                claim: None,
+                            })
+                            .await;
+                        drop(permit);
+                    });
+                    None
+                }
+                // Answers to BBS's own finds of other namespaces: bbs_find
+                // (D130 step 6) asks them; until then nothing waits on one.
+                Some(In::RemoteFindResult(r)) => {
+                    tracing::debug!(
+                        integration = id,
+                        query = r.query_id,
+                        "ignoring a remote find result"
+                    );
+                    None
+                }
+                Some(In::RemoteFindContextResult(r)) => {
+                    tracing::debug!(
+                        integration = id,
+                        query = r.query_id,
+                        "ignoring a remote find context result"
+                    );
                     None
                 }
                 Some(In::Ping(ping)) => Some(Out::Pong(pb::Pong { nonce: ping.nonce })),

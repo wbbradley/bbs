@@ -16,6 +16,10 @@ message AdapterHello {
   string integration_id = 1;
   uint32 protocol_major = 2; // 1 in this draft; incompatible peers fail early.
   string build = 3;
+  // Optional frame families, NAME.vN (D130: "find.v1"). Find frames are
+  // never sent to a peer without find.v1: BBS ends the stream on a frame it
+  // does not know.
+  repeated string capabilities = 4;
 }
 
 message BbsHello {
@@ -23,6 +27,7 @@ message BbsHello {
   uint32 protocol_major = 2;
   string namespace = 3;
   string build = 4;
+  repeated string capabilities = 5; // As in AdapterHello.
 }
 
 message Ping {
@@ -87,6 +92,12 @@ message AdapterFrame {
     msgproto.v1.DirectoryResult remote_directory_result = 6;
     Ping ping = 7;
     Pong pong = 8;
+    // D130, find.v1. No frame carries BBS's find switch: BBS answers
+    // find_not_exposed itself.
+    msgproto.v1.FindQuery local_find_query = 9;
+    msgproto.v1.FindContextQuery local_find_context_query = 10;
+    msgproto.v1.FindResult remote_find_result = 11;
+    msgproto.v1.FindContextResult remote_find_context_result = 12;
   }
 }
 
@@ -100,5 +111,9 @@ message BbsFrame {
     msgproto.v1.DirectoryQuery remote_directory_query = 6;
     Ping ping = 7;
     Pong pong = 8;
+    msgproto.v1.FindResult local_find_result = 9;
+    msgproto.v1.FindContextResult local_find_context_result = 10;
+    msgproto.v1.FindQuery remote_find_query = 11;
+    msgproto.v1.FindContextQuery remote_find_context_query = 12;
   }
 }

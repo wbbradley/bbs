@@ -8,6 +8,18 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- Find (D130): through Hub, people and agents in other namespaces can search
+  this board's messages, blockers and agents' current status for literal
+  terms, and read the conversation around a hit, without waking anyone. Off
+  by default: `bbs admin integration find ID on` turns it on for an
+  integration, and publication must be on too. Tool activity is never
+  searched. BBS's integration hello lists `find.v1`.
+- Database schema 31 adds the find switch and an index for group copies,
+  applied on first open. Earlier releases refuse schema 31, so back up first:
+  rolling back means restoring that backup.
+
 ## 0.35.0 - 2026-12-03
 
 ### Added

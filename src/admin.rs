@@ -64,6 +64,17 @@ fn integration(conn: &mut rusqlite::Connection, command: &AdminIntegrationComman
             let already = if changed { "" } else { " already" };
             println!("Integration {id}{already} {now}.");
         }
+        AdminIntegrationCommand::Find { id, state } => {
+            let on = state == "on";
+            let changed = admin::admin_find(conn, id, on)?;
+            let now = if on {
+                "answers find from other namespaces (while publication is on)"
+            } else {
+                "answers find from other namespaces that it is not exposed"
+            };
+            let already = if changed { "" } else { " already" };
+            println!("Integration {id}{already} {now}.");
+        }
         AdminIntegrationCommand::Unbind { namespace } => {
             match admin::admin_unbind(conn, namespace)? {
                 Some(id) => println!(
@@ -86,12 +97,13 @@ fn integration(conn: &mut rusqlite::Connection, command: &AdminIntegrationComman
                     .collect::<Vec<_>>()
                     .join(", ");
                 println!(
-                    "{}: {}, publication {} (revision {}), credential {}; handoffs: {}; \
-                     namespaces: {}",
+                    "{}: {}, publication {} (revision {}), find {}, credential {}; \
+                     handoffs: {}; namespaces: {}",
                     row.id,
                     if row.enabled { "enabled" } else { "disabled" },
                     if row.publish_entities { "on" } else { "off" },
                     row.publication_revision,
+                    if row.find_enabled { "on" } else { "off" },
                     if row.has_credential { "issued" } else { "none" },
                     if handoffs.is_empty() {
                         "none".to_string()

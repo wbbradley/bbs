@@ -59,6 +59,7 @@ const POST_HUB_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0028_blocker_cancel_message.sql"),
     include_str!("../migrations/0029_blockers_without_groups.sql"),
     include_str!("../migrations/0030_agent_send_only.sql"),
+    include_str!("../migrations/0031_integration_find.sql"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

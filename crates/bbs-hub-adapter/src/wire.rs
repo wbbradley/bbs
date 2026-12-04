@@ -65,6 +65,10 @@ schema! {
     mp::RouteClaim => "msgproto.v1.RouteClaim",
     mp::DirectoryQuery => "msgproto.v1.DirectoryQuery",
     mp::DirectoryAnswer => "msgproto.v1.DirectoryAnswer",
+    mp::FindQuery => "msgproto.v1.FindQuery",
+    mp::FindAnswer => "msgproto.v1.FindAnswer",
+    mp::FindContextQuery => "msgproto.v1.FindContextQuery",
+    mp::FindContextAnswer => "msgproto.v1.FindContextAnswer",
 }
 
 /// The descriptor of message `name`.

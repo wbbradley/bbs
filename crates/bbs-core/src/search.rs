@@ -34,6 +34,39 @@ impl Matcher {
         }
         Ok(Self(terms))
     }
+    /// D130 find's matcher: any of `terms` matches, each escaped and
+    /// ignoring case as [`Matcher::new`]'s are. Use [`Matcher::find_any`].
+    pub fn any_of(terms: &[String]) -> Result<Self> {
+        let res = terms
+            .iter()
+            .map(|term| {
+                Ok(RegexBuilder::new(&regex::escape(term))
+                    .case_insensitive(true)
+                    .build()?)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if res.is_empty() {
+            bail!("give at least one term");
+        }
+        Ok(Self(res))
+    }
+
+    /// For [`Matcher::any_of`]: the indexes of every term found in `text`,
+    /// and the earliest match; None when no term is found.
+    pub fn find_any(&self, text: &str) -> Option<(Vec<u32>, Range<usize>)> {
+        let mut terms = Vec::new();
+        let mut first: Option<Range<usize>> = None;
+        for (i, term) in self.0.iter().enumerate() {
+            if let Some(m) = term.find(text) {
+                terms.push(i as u32);
+                if first.as_ref().is_none_or(|f| m.start() < f.start) {
+                    first = Some(m.range());
+                }
+            }
+        }
+        first.map(|f| (terms, f))
+    }
+
     /// The earliest term's first match, when every term matches.
     fn find(&self, body: &str) -> Option<Range<usize>> {
         let mut first: Option<Range<usize>> = None;

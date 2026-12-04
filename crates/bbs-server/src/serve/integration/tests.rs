@@ -253,6 +253,7 @@ impl Rig {
         assert_eq!(hello.integration_id, id);
         assert_eq!(hello.protocol_major, 1);
         assert_eq!(hello.namespace, "bbs");
+        assert_eq!(hello.capabilities, ["find.v1"]);
         let Out::Published(catalog) = adapter.next().await.unwrap() else {
             panic!("expected the catalog");
         };
@@ -265,6 +266,7 @@ fn hello(id: &str) -> pb::AdapterHello {
         integration_id: id.into(),
         protocol_major: 1,
         build: "fake-adapter".into(),
+        capabilities: Vec::new(),
     }
 }
 
@@ -2712,4 +2714,490 @@ async fn a_server_that_predates_replies_is_named_incompatible() {
         ),
         "{err:#}"
     );
+}
+
+// ---- find (D130) -----------------------------------------------------------
+
+/// Micros of an RFC 3339 time.
+fn us(t: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(t)
+        .unwrap()
+        .timestamp_micros()
+}
+
+fn find_query(terms: &[&str]) -> mp::FindQuery {
+    mp::FindQuery {
+        query_id: "fq".into(),
+        requester: Some(mp::Requester {
+            entity: Some(mp::EntityRef {
+                namespace: "thmtz".into(),
+                entity_id: "scottbot".into(),
+            }),
+            run_id: None,
+        }),
+        namespace: "bbs".into(),
+        terms: terms.iter().map(|t| t.to_string()).collect(),
+        deadline_unix_micros: Utc::now().timestamp_micros() + 10_000_000,
+        ..Default::default()
+    }
+}
+
+async fn find(adapter: &mut Adapter, q: mp::FindQuery) -> mp::FindResult {
+    adapter.send(In::LocalFindQuery(q)).await;
+    loop {
+        match adapter.next().await.unwrap() {
+            Out::LocalFindResult(result) => return result,
+            Out::Published(_) => {} // a switch changed the catalog
+            other => panic!("expected a find result, got {other:?}"),
+        }
+    }
+}
+
+async fn context(
+    adapter: &mut Adapter,
+    cursor: &[u8],
+    direction: mp::FindDirection,
+    page_size: u32,
+) -> mp::FindContextResult {
+    adapter
+        .send(In::LocalFindContextQuery(mp::FindContextQuery {
+            query_id: "cq".into(),
+            requester: find_query(&[]).requester,
+            namespace: "bbs".into(),
+            cursor: cursor.to_vec(),
+            direction: direction as i32,
+            page_size,
+            deadline_unix_micros: Utc::now().timestamp_micros() + 10_000_000,
+            ..Default::default()
+        }))
+        .await;
+    loop {
+        match adapter.next().await.unwrap() {
+            Out::LocalFindContextResult(result) => return result,
+            Out::Published(_) => {}
+            other => panic!("expected a context result, got {other:?}"),
+        }
+    }
+}
+
+fn texts(records: &[mp::FindRecord]) -> Vec<String> {
+    records
+        .iter()
+        .map(|r| {
+            r.excerpt
+                .as_ref()
+                .map(|e| e.text.clone())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+fn hit_texts(result: &mp::FindResult) -> Vec<String> {
+    let records: Vec<_> = result
+        .hits
+        .iter()
+        .map(|h| h.record.clone().unwrap())
+        .collect();
+    texts(&records)
+}
+
+impl Rig {
+    /// Register agent `name`, owned by will; its token.
+    fn agent_named(&self, name: &str) -> String {
+        service::register(
+            &mut self.conn(),
+            &human(),
+            proto::RegisterRequest {
+                name: Some(name.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .token
+    }
+
+    /// Send as the agent with `token`, stored as created at `at` when given.
+    fn send_at(&self, token: &str, to: &str, body: &str, at: Option<&str>) -> i64 {
+        let id = service::send(
+            &mut self.conn(),
+            &Caller {
+                token: Some(token.into()),
+                ..Default::default()
+            },
+            proto::SendRequest {
+                to: to.into(),
+                body: body.into(),
+                control: None,
+                reply_to: None,
+                not_to_owner: false,
+            },
+        )
+        .unwrap()
+        .id
+        .unwrap();
+        if let Some(at) = at {
+            self.conn()
+                .execute(
+                    "UPDATE messages SET created_at = ?1 WHERE id = ?2",
+                    rusqlite::params![at, id],
+                )
+                .unwrap();
+        }
+        id
+    }
+
+    fn find_on(&self, on: bool) {
+        integration::admin_find(&mut self.conn(), "hub", on).unwrap();
+    }
+}
+
+/// D130: find is answered only with both switches on; otherwise not exposed.
+#[tokio::test]
+async fn find_needs_publication_and_its_own_switch() {
+    let rig = Rig::new().await;
+    rig.send_at(&rig.agent, "will", "about #7749", None);
+    let (mut adapter, _) = rig.connect().await;
+    for (publish, find_on) in [(false, false), (true, false), (false, true)] {
+        rig.publish(publish);
+        rig.find_on(find_on);
+        let r = find(&mut adapter, find_query(&["#7749"])).await;
+        assert_eq!(
+            r.error_code, "find_not_exposed",
+            "publish {publish}, find {find_on}"
+        );
+        assert!(r.hits.is_empty() && r.next_page_token.is_empty());
+        let c = context(&mut adapter, b"x", mp::FindDirection::Around, 0).await;
+        assert_eq!(c.error_code, "find_not_exposed");
+    }
+    rig.publish(true);
+    let r = find(&mut adapter, find_query(&["#7749"])).await;
+    assert_eq!(r.error_code, "", "{r:?}");
+    assert_eq!(hit_texts(&r), ["about #7749"]);
+    assert!(r.next_page_token.is_empty());
+}
+
+/// D130's acceptance case, on BBS's side: the four terms and the window find
+/// Conchita's two reports, newest first, with every matched term; paging
+/// returns each hit once; participants, bad queries and tokens behave.
+#[tokio::test]
+async fn find_returns_the_reports_and_pages_through_them() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    rig.find_on(true);
+    let conchita = rig.agent_named("conchita");
+    let early = rig.send_at(
+        &conchita,
+        "will",
+        "Earlier: #7749 opened",
+        Some("2026-11-30T09:00:00.000000Z"),
+    );
+    let r1 = rig.send_at(
+        &conchita,
+        "will",
+        "17:00 report: #7749 billing failures on one customer row",
+        Some("2026-12-01T17:00:00.000000Z"),
+    );
+    let lunch = rig.send_at(
+        &rig.agent,
+        "will",
+        "lunch?",
+        Some("2026-12-01T17:01:00.000000Z"),
+    );
+    let r2 = rig.send_at(
+        &conchita,
+        "will",
+        "17:02 report: IdleInTxn session holds the lock",
+        Some("2026-12-01T17:02:00.000000Z"),
+    );
+    let late = rig.send_at(
+        &conchita,
+        "will",
+        "18:00 #7749 fixed",
+        Some("2026-12-01T18:00:00.000000Z"),
+    );
+    rig.conn()
+        .execute(
+            "UPDATE agents SET status = 'idle, nothing about it', status_at = '2026-12-01T17:05:00.000000Z'
+             WHERE name = 'scout'",
+            [],
+        )
+        .unwrap();
+    let (mut adapter, _) = rig.connect().await;
+    let terms = ["#7749", "IdleInTxn", "customer row", "billing failures"];
+    let mut q = find_query(&terms);
+    q.since_unix_micros = Some(us("2026-12-01T00:00:00Z"));
+    q.until_unix_micros = Some(us("2026-12-01T17:21:06Z"));
+    let r = find(&mut adapter, q.clone()).await;
+    assert_eq!(r.error_code, "", "{r:?}");
+    let ids: Vec<_> = r
+        .hits
+        .iter()
+        .map(|h| h.record.as_ref().unwrap().native_id.clone())
+        .collect();
+    assert_eq!(ids, [r2.to_string(), r1.to_string()]);
+    assert!(r.next_page_token.is_empty());
+    assert_eq!(r.searched_since_unix_micros, us("2026-12-01T00:00:00Z"));
+    let first = &r.hits[1];
+    assert_eq!(first.matched_terms, [0, 2, 3]);
+    assert_eq!(r.hits[0].matched_terms, [1]);
+    let record = first.record.as_ref().unwrap();
+    assert_eq!(record.r#type, "bbs.message");
+    let author = record.author.as_ref().unwrap();
+    assert_eq!(author.entity.as_ref().unwrap().entity_id, "will/conchita");
+    assert_eq!(author.label, "conchita");
+    assert_eq!(
+        record
+            .recipient
+            .as_ref()
+            .unwrap()
+            .entity
+            .as_ref()
+            .unwrap()
+            .entity_id,
+        "will"
+    );
+    assert_eq!(record.message.as_ref().unwrap().namespace, "bbs");
+    assert_eq!(record.recorded_at_unix_micros, us("2026-12-01T17:00:00Z"));
+    // A status-only search finds neither report; an unrelated one nothing.
+    let mut status = find_query(&["nothing about it"]);
+    status.since_unix_micros = q.since_unix_micros;
+    status.until_unix_micros = q.until_unix_micros;
+    let s = find(&mut adapter, status).await;
+    assert_eq!(s.hits.len(), 1);
+    assert_eq!(s.hits[0].record.as_ref().unwrap().r#type, "bbs.status");
+    assert_eq!(
+        s.hits[0]
+            .record
+            .as_ref()
+            .unwrap()
+            .author
+            .as_ref()
+            .unwrap()
+            .entity
+            .as_ref()
+            .unwrap()
+            .entity_id,
+        "will/scout"
+    );
+
+    // Paging: one hit a page, newest first, each once, across the default
+    // window's sources (here the 14 days before a later until).
+    let mut q = find_query(&terms);
+    q.until_unix_micros = Some(us("2026-12-02T00:00:00Z"));
+    q.page_size = 1;
+    let mut seen = Vec::new();
+    for page in 0.. {
+        assert!(page < 10, "paging did not end");
+        let r = find(&mut adapter, q.clone()).await;
+        assert_eq!(r.error_code, "", "{r:?}");
+        seen.extend(
+            r.hits
+                .iter()
+                .map(|h| h.record.as_ref().unwrap().native_id.clone()),
+        );
+        if r.next_page_token.is_empty() {
+            break;
+        }
+        q.page_token = r.next_page_token;
+    }
+    assert_eq!(seen, [late, r2, r1, early].map(|i| i.to_string()));
+    let _ = lunch;
+
+    // A token with another search is refused, not restarted.
+    let mut q = find_query(&terms);
+    q.page_size = 1;
+    q.until_unix_micros = Some(us("2026-12-02T00:00:00Z"));
+    let token = find(&mut adapter, q.clone()).await.next_page_token;
+    let mut other = find_query(&["lunch"]);
+    other.page_token = token;
+    assert_eq!(find(&mut adapter, other).await.error_code, "invalid_cursor");
+
+    // Participants: an entity covers those under it.
+    for (who, n) in [
+        ("will", 4),
+        ("will/conchita", 4),
+        ("will/scout", 0),
+        ("ada", 0),
+    ] {
+        let mut q = find_query(&terms);
+        q.until_unix_micros = Some(us("2026-12-02T00:00:00Z"));
+        q.participants = vec![mp::EntityRef {
+            namespace: "bbs".into(),
+            entity_id: who.into(),
+        }];
+        assert_eq!(
+            find(&mut adapter, q).await.hits.len(),
+            n,
+            "participant {who}"
+        );
+    }
+
+    // Bad queries are answered with an error, and the stream stays open.
+    let mut bad = find_query(&terms);
+    bad.terms = vec!["x".into(); 17];
+    assert_eq!(find(&mut adapter, bad).await.error_code, "invalid_argument");
+    let mut elsewhere = find_query(&terms);
+    elsewhere.namespace = "acme".into();
+    assert_eq!(
+        find(&mut adapter, elsewhere).await.error_code,
+        "namespace_unknown"
+    );
+}
+
+/// D130: a page keeps within max_text_bytes; the first hit always goes in.
+#[tokio::test]
+async fn find_pages_stay_within_their_text_cap() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    rig.find_on(true);
+    let long = format!("{} needle {}", "filler ".repeat(200), "tail ".repeat(200));
+    for _ in 0..12 {
+        rig.send_at(&rig.agent, "will", &long, None);
+    }
+    let (mut adapter, _) = rig.connect().await;
+    let mut q = find_query(&["needle"]);
+    q.page_size = 50;
+    q.max_text_bytes = 1024;
+    let mut total = 0;
+    loop {
+        let r = find(&mut adapter, q.clone()).await;
+        assert!(!r.hits.is_empty(), "every page advances");
+        assert!(r.encoded_len() <= 1024, "{} bytes", r.encoded_len());
+        for h in &r.hits {
+            let e = h.record.as_ref().unwrap().excerpt.as_ref().unwrap();
+            assert!(e.text.contains("needle") && e.text.len() <= 400);
+            assert_eq!(e.original_bytes as usize, long.len());
+        }
+        total += r.hits.len();
+        if r.next_page_token.is_empty() {
+            break;
+        }
+        q.page_token = r.next_page_token;
+    }
+    assert_eq!(total, 12);
+    // A cap too small for a full excerpt: the one hit is shortened.
+    q.page_token.clear();
+    q.max_text_bytes = 300;
+    let r = find(&mut adapter, q).await;
+    assert_eq!(r.hits.len(), 1);
+    assert!(r.encoded_len() <= 300, "{} bytes", r.encoded_len());
+}
+
+/// D130: context reads the conversation around a hit, oldest first, with a
+/// cursor each way whenever more exists; blockers are found and keep their
+/// chain as context; an unknown cursor is refused; answers to finds BBS
+/// never asked do not end the stream.
+#[tokio::test]
+async fn find_context_reads_the_conversation_around_a_hit() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    rig.find_on(true);
+    let conchita = rig.agent_named("conchita");
+    for body in ["one", "two #7749", "three", "four"] {
+        rig.send_at(&conchita, "will", body, None);
+    }
+    rig.send_at(&rig.agent, "will", "unrelated", None);
+    let (mut adapter, _) = rig.connect().await;
+    let r = find(&mut adapter, find_query(&["#7749"])).await;
+    let cursor = r.hits[0].record.as_ref().unwrap().cursor.clone();
+    let around = context(&mut adapter, &cursor, mp::FindDirection::Around, 3).await;
+    assert_eq!(texts(&around.records), ["one", "two #7749", "three"]);
+    assert!(around.older_cursor.is_empty(), "nothing is older than one");
+    assert!(!around.newer_cursor.is_empty());
+    let newer = context(
+        &mut adapter,
+        &around.newer_cursor,
+        mp::FindDirection::Newer,
+        10,
+    )
+    .await;
+    assert_eq!(texts(&newer.records), ["four"]);
+    assert!(newer.newer_cursor.is_empty() && !newer.older_cursor.is_empty());
+    let older = context(&mut adapter, &cursor, mp::FindDirection::Older, 10).await;
+    assert_eq!(texts(&older.records), ["one"]);
+    assert!(older.older_cursor.is_empty());
+    let two = context(&mut adapter, &cursor, mp::FindDirection::Around, 2).await;
+    assert_eq!(texts(&two.records), ["one", "two #7749"]);
+    assert!(!two.newer_cursor.is_empty(), "the newer side is probed");
+    let bad = context(&mut adapter, b"junk", mp::FindDirection::Around, 0).await;
+    assert_eq!(bad.error_code, "invalid_cursor");
+
+    // Blockers are searched board-wide.
+    service::put_blocker(
+        &mut rig.conn(),
+        &Caller {
+            token: Some(conchita.clone()),
+            ..Default::default()
+        },
+        proto::PutBlockerRequest {
+            body: "blocked on #7749 credentials".into(),
+            request_key: "k1".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let r = find(&mut adapter, find_query(&["credentials"])).await;
+    assert_eq!(r.hits.len(), 1, "{r:?}");
+    let blocker = r.hits[0].record.as_ref().unwrap();
+    assert_eq!(blocker.r#type, "bbs.blocker");
+    assert_eq!(blocker.note, "open");
+    let chain = context(&mut adapter, &blocker.cursor, mp::FindDirection::Around, 0).await;
+    assert_eq!(texts(&chain.records), ["blocked on #7749 credentials"]);
+
+    // Results BBS never asked for are dropped; the stream carries on.
+    adapter
+        .send(In::RemoteFindResult(mp::FindResult {
+            query_id: "stray".into(),
+            ..Default::default()
+        }))
+        .await;
+    adapter
+        .send(In::RemoteFindContextResult(mp::FindContextResult {
+            query_id: "stray".into(),
+            ..Default::default()
+        }))
+        .await;
+    assert_eq!(
+        find(&mut adapter, find_query(&["four"])).await.hits.len(),
+        1
+    );
+}
+
+/// D130: a find runs beside the stream reader, so frames behind it, such as
+/// a directory query, are answered while it searches.
+#[tokio::test]
+async fn a_find_does_not_hold_up_the_stream() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    rig.find_on(true);
+    for i in 0..300 {
+        rig.send_at(&rig.agent, "will", &format!("message {i}"), None);
+    }
+    let (mut adapter, _) = rig.connect().await;
+    adapter
+        .send(In::LocalFindQuery(find_query(&["no such text"])))
+        .await;
+    adapter
+        .send(In::LocalDirectoryQuery(mp::DirectoryQuery {
+            query_id: "dq".into(),
+            namespace: "bbs".into(),
+            ..Default::default()
+        }))
+        .await;
+    let (mut found, mut listed) = (false, false);
+    while !(found && listed) {
+        match adapter.next().await.unwrap() {
+            Out::LocalFindResult(r) => {
+                assert_eq!(r.error_code, "", "{r:?}");
+                assert!(r.hits.is_empty() && r.next_page_token.is_empty());
+                found = true;
+            }
+            Out::LocalDirectoryResult(r) => {
+                assert_eq!(r.entities.len(), 2);
+                listed = true;
+            }
+            Out::Published(_) => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
 }

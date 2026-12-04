@@ -284,6 +284,7 @@ impl Relay {
             connection_id: "relay-conn".into(),
             build: "fake relay".into(),
             serves_relay: true,
+            capabilities: Vec::new(),
         }))))
         .await
         .unwrap();

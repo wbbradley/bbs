@@ -93,6 +93,11 @@ message EntityDescriptor {
   string description = 5;
   Lifecycle lifecycle = 6;
   repeated AddressDescriptor addresses = 7;
+  // A retired entity's successor, in any namespace (D130). Shown, never
+  // followed: clients do not look a successor up in turn. An exact-ID
+  // lookup, local or remote, returns a retired entity that has one, with no
+  // addresses; a retired entity without one stays not found remotely.
+  EntityRef successor = 8;
 }
 
 enum MessageKind {
@@ -176,4 +181,140 @@ message DirectoryResult {
   string error_code = 4;
   string detail = 5;
   repeated RunDescriptor runs = 6;
+}
+
+// ---- Find (D130; capability find.v1) ----
+
+// Literal, case-insensitive search of one home's records. Never read, mark,
+// deliver or store anything, and never notify an entity.
+message FindQuery {
+  string query_id = 1;
+  Requester requester = 2;
+  string namespace = 3;
+  // 1 to 16, each 1 to 256 bytes; a record matches if any term occurs in its
+  // text (the text its excerpt comes from). IDs, labels, notes and types are
+  // not searched.
+  // An encoded FindQuery is at most 12 KiB.
+  repeated string terms = 4;
+  // Match a record's author or recipient. A top-level entity includes those
+  // below it. Empty: all. At most 16.
+  repeated EntityRef participants = 5;
+  // Inclusive. Absent: the home's default window before until (or now).
+  optional int64 since_unix_micros = 6;
+  optional int64 until_unix_micros = 7; // Exclusive. Absent: now.
+  uint32 page_size = 8; // 0: 10. At most 50.
+  // At most 256 bytes. Valid only with the same terms, participants and
+  // window as the page it came from; otherwise invalid_cursor. The token
+  // keeps the first page's resolved window, so an absent until is not
+  // resolved again.
+  bytes page_token = 9;
+  int64 deadline_unix_micros = 10;
+  // Cap on the encoded size of the answer's FindResult, every field
+  // counted. 0: 8192. At most 8192. page_size is a maximum. A page never
+  // stops before its first hit: the home shortens that excerpt to fit, and
+  // sends a hit that cannot fit even without one alone, past the cap.
+  // Related records come after hits and are left out when they do not fit.
+  uint32 max_text_bytes = 11;
+}
+
+// Who wrote a record or received it. A group, or an author that is not an entity (a
+// system notice), may have only a label. A label is display text, not an address.
+message FindParticipant {
+  EntityRef entity = 1;
+  optional string run_id = 2;
+  string label = 3; // At most 64 bytes.
+}
+
+// Part of a record's text. Offsets are bytes into the original text.
+message FindExcerpt {
+  string text = 1; // At most 400 bytes, on UTF-8 boundaries.
+  uint32 offset_bytes = 2;
+  uint32 original_bytes = 3;
+}
+
+// One record of any kind a home keeps: a message, blocker, goal, status or
+// something added later. Everything needed to show it is in common fields, so
+// a reader that has never seen its type loses nothing.
+message FindRecord {
+  // Named by the home, for example "bbs.message" or "bbs.blocker". Required:
+  // 1 to 64 bytes of [a-z0-9._-]. Hub and relays carry and show it, and never
+  // interpret it, branch on it or reject one they do not know.
+  string type = 1;
+  string native_id = 2; // The ID this home shows its own users, if any. <=128 bytes.
+  // Set only for a message that has a federated ID.
+  MessageRef message = 3;
+  FindParticipant author = 4;
+  FindParticipant recipient = 5; // Absent where the type has none.
+  // Required: when the record was written or last changed. A home that
+  // lacks one uses when it learned of the record. Orders and windows use it;
+  // ties go in a stable order the home chooses and its page token records.
+  int64 recorded_at_unix_micros = 6;
+  FindExcerpt excerpt = 7;
+  // Short text the home adds, for example "open" or "answered". Display only.
+  // At most 128 bytes.
+  string note = 8;
+  // Opaque to everyone but this home. Empty: no surrounding context.
+  // Pass to FindContextQuery to read around this record. At most 128 bytes.
+  bytes cursor = 9;
+  // The group a copy came through (D127). author is then the original
+  // sender, and a participants filter matches either.
+  FindParticipant via = 10;
+}
+
+message FindHit {
+  repeated uint32 matched_terms = 1; // Distinct indexes into terms.
+  FindRecord record = 2;
+}
+
+message FindResult {
+  string query_id = 1;
+  repeated FindHit hits = 2; // Newest first.
+  // Other current records about this home's entities named in hits, such as
+  // each one's status. Each at most once; they need not match the terms.
+  // Only record kinds Find can return, with the same exclusions.
+  repeated FindRecord related = 3;
+  // Set whenever more may match: the page stopped at page_size, the text
+  // cap or the deadline. Nonempty: more to search, possibly after a page
+  // with no hits. Empty: the end. At most 256 bytes.
+  bytes next_page_token = 4;
+  int64 searched_since_unix_micros = 5; // The bounds actually applied.
+  int64 searched_until_unix_micros = 8;  // An absent until resolves once,
+  // on the first page; the page token keeps that window. A record changed
+  // later has a later time, so later pages leave it out, never repeat it.
+  // Empty on success. A failed search is not an empty successful one.
+  string error_code = 6;
+  string detail = 7;
+}
+
+enum FindDirection {
+  FIND_DIRECTION_UNSPECIFIED = 0; // Treated as AROUND.
+  FIND_DIRECTION_OLDER = 1;
+  FIND_DIRECTION_NEWER = 2;
+  FIND_DIRECTION_AROUND = 3; // Both sides, including the cursor's record.
+}
+
+// Returns only the record kinds Find can return, with the same exclusions
+// and switches. Not limited to the search's time window.
+message FindContextQuery {
+  string query_id = 1;
+  Requester requester = 2;
+  string namespace = 3;
+  bytes cursor = 4; // At most 256 bytes. An encoded query is at most 12 KiB.
+  FindDirection direction = 5;
+  // 0: 10. At most 50. For AROUND, the total: the cursor's record, then
+  // half the rest on each side, the older side getting any odd one.
+  uint32 page_size = 6;
+  int64 deadline_unix_micros = 7;
+  uint32 max_text_bytes = 8; // As in FindQuery.
+}
+
+message FindContextResult {
+  string query_id = 1;
+  repeated FindRecord records = 2; // Oldest first.
+  // Set whenever more may exist that way, even after an early stop. Each
+  // at most 256 bytes, counted in max_text_bytes.
+  bytes older_cursor = 3; // Empty: nothing older.
+  bytes newer_cursor = 4; // Empty: nothing newer at the time of the answer.
+  string error_code = 5;
+  string detail = 6;
 }

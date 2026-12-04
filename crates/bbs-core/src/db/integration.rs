@@ -13,6 +13,8 @@ pub struct IntegrationRow {
     pub id: String,
     pub enabled: bool,
     pub publish_entities: bool,
+    /// D130: whether remote requesters may find through it.
+    pub find_enabled: bool,
     pub has_credential: bool,
     pub publication_revision: i64,
     /// Outbox rows by state, in state order.
@@ -86,11 +88,34 @@ pub fn set_publish(conn: &Connection, id: &str, on: bool) -> Result<bool> {
     )? > 0)
 }
 
+/// Turn the find switch (D130) on or off; returns whether it changed.
+pub fn set_find(conn: &Connection, id: &str, on: bool) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE bbs_integrations SET find_enabled = ?2
+         WHERE id = ?1 AND find_enabled != ?2",
+        params![id, on],
+    )? > 0)
+}
+
+/// Whether remote requesters may find through `id`: it is enabled, publishes
+/// its entities (hits would name them) and has find on.
+pub fn exposes_find(conn: &Connection, id: &str) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT publish_entities AND find_enabled FROM bbs_integrations
+             WHERE id = ?1 AND enabled = 1",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
 pub fn list(conn: &Connection) -> Result<Vec<IntegrationRow>> {
     let mut rows: Vec<IntegrationRow> = conn
         .prepare(
             "SELECT i.id, i.enabled, i.publish_entities, t.integration_id IS NOT NULL,
-                    i.publication_revision
+                    i.publication_revision, i.find_enabled
              FROM bbs_integrations i
              LEFT JOIN integration_tokens t ON t.integration_id = i.id
              ORDER BY i.id",
@@ -102,6 +127,7 @@ pub fn list(conn: &Connection) -> Result<Vec<IntegrationRow>> {
                 publish_entities: r.get(2)?,
                 has_credential: r.get(3)?,
                 publication_revision: r.get(4)?,
+                find_enabled: r.get(5)?,
                 outbox: Vec::new(),
                 namespaces: Vec::new(),
             })

@@ -321,7 +321,7 @@ pub enum AdminCommand {
         command: AdminHumanCommand,
     },
     /// Manage Hub integrations: the adapter's credential and the publication
-    /// switch. Add and rotate print a new credential once to stdout.
+    /// and find switches. Add and rotate print a new credential once to stdout.
     Integration {
         #[command(subcommand)]
         command: AdminIntegrationCommand,
@@ -341,6 +341,14 @@ pub enum AdminIntegrationCommand {
     /// Publish every active human and agent to the integration (on), or
     /// none, refusing remote sends (off).
     Publish {
+        id: String,
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
+    /// Let requesters in other namespaces find this board's messages,
+    /// blockers and statuses through the integration (on), or answer them
+    /// that find is not exposed (off, the default). Needs publication on.
+    Find {
         id: String,
         #[arg(value_parser = ["on", "off"])]
         state: String,
