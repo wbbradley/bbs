@@ -76,9 +76,9 @@ fn time(args: &Value, key: &str, now: DateTime<Utc>) -> Result<Option<i64>> {
 }
 
 /// `id:ENTITY@NAMESPACE` as bbs_send takes it is that entity. Anything else
-/// goes as written, for the server to resolve (D131): a name of an agent
-/// (`NAME` or `NAME@OWNER`), human or group (`@crew` or `crew`), an entity
-/// ID here, or `ENTITY@NAMESPACE`.
+/// goes as written, for the server to resolve (D131): `@group`, an agent
+/// (`NAME@OWNER`), a bare name (an entity ID, human, group or agent here),
+/// or `ENTITY@NAMESPACE`.
 fn entity(s: &str) -> Result<proto::FindEntity> {
     if let Some(id) = s.strip_prefix("id:") {
         return match id.rsplit_once('@') {
@@ -95,9 +95,10 @@ fn entity(s: &str) -> Result<proto::FindEntity> {
     if name.is_empty() || name.starts_with('@') || name.ends_with('@') {
         bail!("participant {s:?} is not a name, ENTITY or ENTITY@NAMESPACE");
     }
+    // A leading @ is kept: it tells the server the name is a group's.
     Ok(proto::FindEntity {
         namespace: String::new(),
-        entity_id: name.to_string(),
+        entity_id: s.to_string(),
     })
 }
 
@@ -588,9 +589,9 @@ mod tests {
         assert!(request(&json!({ "terms": ["x"], "participants": ["nobody@"] })).is_err());
         assert!(request(&json!({ "terms": ["x"], "participants": ["@"] })).is_err());
         assert!(request(&json!({ "terms": ["x"], "participants": ["id:x@"] })).is_err());
-        // A leading @ names a group.
+        // A leading @ names a group, and the server is told so.
         let r = request(&json!({ "terms": ["x"], "participants": ["@crew"] })).unwrap();
-        assert_eq!(r.participants[0].entity_id, "crew");
+        assert_eq!(r.participants[0].entity_id, "@crew");
         assert!(request(&json!({ "terms": ["x"], "since": "yesterday-ish" })).is_err());
         assert!(request(&json!({ "terms": ["x"], "page_token": "!!" })).is_err());
         assert!(context_request(&json!({ "namespace": "bbs" })).is_err());

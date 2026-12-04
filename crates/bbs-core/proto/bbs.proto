@@ -204,10 +204,10 @@ message FindRequest {
   repeated string namespaces = 1;
   repeated string terms = 2;           // 1 to 16, each 1 to 256 bytes
   // At most 16. With a namespace: that entity. Without one, entity_id is as
-  // the caller wrote it and the server resolves it here (D131): an entity
-  // ID, a human's, agent's (NAME or NAME@OWNER) or group's name (a leading
-  // @ is dropped), or ENTITY@NAMESPACE; an unknown local name is
-  // INVALID_ARGUMENT.
+  // the caller wrote it and the server resolves it here (D131): @GROUP,
+  // NAME@OWNER (an agent), ENTITY@NAMESPACE, or a bare entity ID, human,
+  // group or agent name; an unknown or ambiguous local name, or names
+  // expanding past 16 entities, is INVALID_ARGUMENT.
   repeated FindEntity participants = 3;
   optional int64 since_unix_micros = 4; // inclusive; absent: 14 days before until
   optional int64 until_unix_micros = 5; // exclusive; absent: now

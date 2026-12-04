@@ -245,8 +245,11 @@ pub enum Command {
         /// namespace enrolled with the relay).
         #[arg(long = "namespace", value_name = "NS")]
         namespaces: Vec<String>,
-        /// Only records written or received by ENTITY[@NS] or an entity under
-        /// it (repeatable; a bare ENTITY is on this board).
+        /// Only records written or received by this participant or an entity
+        /// under it (repeatable): @GROUP, NAME@OWNER (an agent), a bare name
+        /// (an entity ID, human or group here, else an agent, your owner's
+        /// first), ENTITY@NAMESPACE elsewhere, or the exact
+        /// id:ENTITY@NAMESPACE. Ambiguous or unknown names are refused.
         #[arg(long = "participant", value_name = "ENTITY")]
         participants: Vec<String>,
         /// From this time: RFC 3339, a date, or a duration before now such as
