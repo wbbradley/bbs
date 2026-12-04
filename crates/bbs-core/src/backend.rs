@@ -418,16 +418,6 @@ impl Backend {
         }
     }
 
-    /// Search all ordinary message bodies; requires message-search.v1.
-    pub async fn search(&mut self, req: proto::SearchRequest) -> Result<proto::SearchResponse> {
-        match self {
-            Backend::Local(l) => service::search(&mut l.conn, &l.caller, req),
-            Backend::Remote(r) => {
-                rpc!(r, search, req, &[MESSAGE_SEARCH]).map_err(|e| missing_rpc(e, MESSAGE_SEARCH))
-            }
-        }
-    }
-
     /// The caller's private agent notes changed after a revision; requires
     /// agent-notes.v1 and a human caller.
     pub async fn list_agent_notes(
@@ -1439,15 +1429,6 @@ mod tests {
         server.abort();
         assert!(
             backend
-                .search(proto::SearchRequest {
-                    query: "x".into(),
-                    ..Default::default()
-                })
-                .await
-                .is_err()
-        );
-        assert!(
-            backend
                 .list_agent_notes(proto::ListAgentNotesRequest::default())
                 .await
                 .is_err()
@@ -1491,7 +1472,6 @@ mod tests {
             ("PutBlocker", Some("blockers.v1")),
             ("AnswerBlocker", Some("blockers.v1")),
             ("CancelBlocker", Some("blockers.v1")),
-            ("Search", Some("message-search.v1")),
             ("ListAgentNotes", Some("agent-notes.v1")),
             ("PutAgentNote", Some("agent-notes.v1")),
         ];
@@ -1568,14 +1548,6 @@ mod tests {
             })
             .await
             .unwrap_err();
-        let search_error = backend
-            .search(proto::SearchRequest {
-                query: "x".into(),
-                ..Default::default()
-            })
-            .await
-            .unwrap_err();
-        assert!(search_error.to_string().contains("message-search.v1"));
         server.abort();
         assert_eq!(
             error.to_string(),

@@ -15,7 +15,7 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use prost::Message as _;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension as _};
 
 use super::integration::InvalidRequest;
 use super::{Caller, with_ctx};
@@ -164,6 +164,136 @@ fn requester(ctx: &super::Ctx) -> Result<Option<mp::Requester>> {
     )
 }
 
+/// The participants as entities. One with a namespace is that entity; one
+/// without is as the caller wrote it, resolved here: an entity ID of this
+/// namespace; else a human, agent or group name (a leading `@` dropped,
+/// retired agents and archived groups included, an agent of the caller's
+/// owner first when names repeat), or an agent as `NAME@OWNER`; else
+/// `ENTITY@NAMESPACE`. An unknown local name is refused rather than
+/// matching nothing. A group's broadcasts have it as their recipient.
+fn participants(
+    ctx: &super::Ctx,
+    local: &str,
+    given: &[proto::FindEntity],
+) -> Result<Vec<mp::EntityRef>> {
+    let here = |entity_id: String| mp::EntityRef {
+        namespace: local.to_string(),
+        entity_id,
+    };
+    let mut out = Vec::new();
+    for p in given {
+        if !p.namespace.is_empty() {
+            out.push(mp::EntityRef {
+                namespace: p.namespace.clone(),
+                entity_id: p.entity_id.clone(),
+            });
+            continue;
+        }
+        let raw = p.entity_id.trim();
+        let raw = raw.strip_prefix('@').unwrap_or(raw);
+        if raw.is_empty() {
+            return Err(bad("a participant is empty"));
+        }
+        let named = local_named(ctx, raw)?;
+        if !named.is_empty() {
+            out.extend(named.into_iter().map(here));
+            continue;
+        }
+        match raw.rsplit_once('@') {
+            Some((entity_id, namespace)) if !entity_id.is_empty() && namespace != local => out
+                .push(mp::EntityRef {
+                    namespace: namespace.to_string(),
+                    entity_id: entity_id.to_string(),
+                }),
+            Some((entity_id, _)) if !local_named(ctx, entity_id)?.is_empty() => {
+                out.extend(local_named(ctx, entity_id)?.into_iter().map(here));
+            }
+            _ => {
+                return Err(bad(format!(
+                    "no agent, human or group named {raw:?} here; name another \
+                     namespace's entity as ENTITY@NAMESPACE"
+                )));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The entity IDs `name` names in this namespace: an entity ID, a human, an
+/// agent (`NAME` or `NAME@OWNER`) or a group. Empty when none.
+fn local_named(ctx: &super::Ctx, name: &str) -> Result<Vec<String>> {
+    use crate::entity::EntityKind;
+    let conn = ctx.conn;
+    let ids = |sql: &str, a: &str, b: Option<&str>| -> Result<Vec<(i64, Option<i64>)>> {
+        Ok(conn
+            .prepare(sql)?
+            .query_map(rusqlite::params![a, b], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?)
+    };
+    let entity = |kind: EntityKind, id: i64| db::native_entity_id(conn, kind, id);
+    // An entity ID: exact, ignoring case.
+    let exact: Option<String> = conn
+        .query_row(
+            "SELECT entity_id FROM entities WHERE namespace = ?1 AND lower(entity_id) = lower(?2)
+             LIMIT 1",
+            rusqlite::params![db::namespace(conn)?, name],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(id) = exact {
+        return Ok(vec![id]);
+    }
+    if let Some(h) = db::find_human(conn, name)? {
+        return Ok(entity(EntityKind::Human, h.id)?.into_iter().collect());
+    }
+    let (agent, owner) = match name.split_once('@') {
+        Some((a, o)) => (a, Some(o)),
+        None => (name, None),
+    };
+    let agents = ids(
+        "SELECT a.id, o.human_id FROM agents a
+         LEFT JOIN agent_owners o ON o.agent_id = a.id
+         LEFT JOIN humans h ON h.id = o.human_id
+         WHERE lower(a.name) = lower(?1) AND (?2 IS NULL OR lower(h.name) = lower(?2))",
+        agent,
+        owner,
+    )?;
+    if !agents.is_empty() {
+        // The caller's owner's agent, when the name repeats across owners.
+        let mine = match ctx.actor() {
+            Ok(me) if me.kind == db::Kind::Human => Some(me.id),
+            Ok(me) => db::agent_owner_id(conn, me.id)?,
+            Err(_) => None,
+        };
+        let preferred: Vec<_> = agents
+            .iter()
+            .filter(|(_, o)| mine.is_some() && *o == mine)
+            .collect();
+        let chosen = if preferred.is_empty() {
+            agents.iter().collect()
+        } else {
+            preferred
+        };
+        let mut out = Vec::new();
+        for (id, _) in chosen {
+            out.extend(entity(EntityKind::Agent, *id)?);
+        }
+        return Ok(out);
+    }
+    if owner.is_some() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for (id, _) in ids(
+        "SELECT id, NULL FROM bbs_groups WHERE lower(name) = lower(?1) AND ?2 IS NULL",
+        name,
+        None,
+    )? {
+        out.extend(entity(EntityKind::Group, id)?);
+    }
+    Ok(out)
+}
+
 /// Code and detail for another namespace asked by a caller with no address.
 pub const SCOPE_DENIED: &str = "scope_denied";
 const NO_ADDRESS: &str =
@@ -286,19 +416,7 @@ pub fn plan(
             query_id: db::new_message_id(),
             requester: requester.clone(),
             terms: req.terms.clone(),
-            // A participant with no namespace is in this one.
-            participants: req
-                .participants
-                .iter()
-                .map(|p| mp::EntityRef {
-                    namespace: if p.namespace.is_empty() {
-                        local.clone()
-                    } else {
-                        p.namespace.clone()
-                    },
-                    entity_id: p.entity_id.clone(),
-                })
-                .collect(),
+            participants: participants(ctx, &local, &req.participants)?,
             since_unix_micros: req.since_unix_micros,
             until_unix_micros: req.until_unix_micros,
             page_size: req.page_size,

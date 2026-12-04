@@ -650,7 +650,7 @@ fn find_tools() -> Value {
             "inputSchema": object(json!({
                 "terms": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 16, "description": "1 to 16 literal terms, each 1 to 256 bytes; a record matches only if it contains every one of them" },
                 "namespaces": { "type": "array", "items": { "type": "string" }, "description": "Namespaces to search, in order; default this one, then every namespace enrolled with Hub, by name. At most 8 are asked." },
-                "participants": { "type": "array", "items": { "type": "string" }, "maxItems": 16, "description": "Only records written by or to one of these, as ENTITY@NAMESPACE or a bare ENTITY in this namespace (an entity includes those under it, e.g. will includes will/scout)" },
+                "participants": { "type": "array", "items": { "type": "string" }, "maxItems": 16, "description": "Only records written by or to one of these: an agent, human or group name here (NAME, NAME@OWNER, @group; retired agents and archived groups included), an entity ID here, or ENTITY@NAMESPACE in another namespace. A group matches its broadcasts. An entity includes those under it, e.g. will includes will/scout. An unknown name is an error." },
                 "since": string("Inclusive start: RFC3339, a date (2026-12-01, midnight UTC), or a duration before now like 7d"),
                 "until": string("Exclusive end: RFC3339, a date, or a duration before now like 1h; default now"),
                 "page_size": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Hits per namespace; default 10" },

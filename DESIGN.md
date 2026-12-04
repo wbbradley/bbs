@@ -591,7 +591,15 @@ the relay or home answers for it; with no way to choose, it is `error` with
 (`permission_denied`), and with its integration disabled `offline`
 (`relay_unavailable`), as remote sends and directories are refused; neither
 is asked, but each takes a place. Later known namespaces past 8 are
-`skipped`. A participant with no namespace is in this one. A caller with no
+`skipped`. A participant with no namespace is resolved here as the caller
+wrote it (D131): an entity ID of this namespace, else a human, agent
+(`NAME`, or `NAME@OWNER`, preferring the caller's owner's agent when names
+repeat; retired ones included) or group name (a leading `@` dropped;
+archived ones included; several groups of one name all count), else
+`ENTITY@NAMESPACE`. An unknown local name is `INVALID_ARGUMENT`, as
+`bbs_search`'s names were, rather than a filter that matches nothing.
+Resolution happens before the query is built, so other namespaces only see
+entity IDs. A caller with no
 native address (none in practice) still searches this namespace; others are
 `error` (`scope_denied`). Each query asked has
 its own ID, the caller's entity as requester, a 10-second deadline (Hub's

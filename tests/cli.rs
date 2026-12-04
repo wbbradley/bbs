@@ -2964,7 +2964,11 @@ fn find_searches_the_board_from_the_cli_and_tools_without_archiving(mode: Mode) 
         "{first}"
     );
     let token = first.split("next_page_token ").nth(1).expect(&first);
-    let token = token[..token.find('\n').unwrap()].to_string();
+    let token = token.split_whitespace().next().unwrap().to_string();
+    assert!(
+        first.contains(" page_since 2000-01-01T00:00:00Z page_until 2100-01-01T00:00:00Z\n"),
+        "{first}"
+    );
     let second = page(Some(&token));
     assert!(
         second.contains("older Équipe") && !second.contains("newer Équipe"),
@@ -2979,6 +2983,109 @@ fn find_searches_the_board_from_the_cli_and_tools_without_archiving(mode: Mode) 
         around.contains("lunch?") && around.contains("older Équipe"),
         "{around}"
     );
+    // One way only: older from the newest report, newer from the oldest.
+    let newest = first.split("cursor ").nth(1).unwrap();
+    let newest = newest[..newest.find(':').unwrap()].to_string();
+    let ctx = |dir: &str, c: &str| {
+        bbs.ok(&[
+            "--token",
+            &ta,
+            "find-context",
+            "--namespace",
+            &ns,
+            "--direction",
+            dir,
+            c,
+        ])
+    };
+    let older = ctx("older", &newest);
+    assert!(
+        older.contains("older Équipe") && !older.contains("lunch?"),
+        "{older}"
+    );
+    let newer = ctx("newer", &cursor);
+    assert!(
+        newer.contains("lunch?") && newer.contains("newer Équipe"),
+        "{newer}"
+    );
+    assert!(!newer.contains("  older Équipe"), "{newer}");
+
+    // A relative window: the exact times printed beside the token are what
+    // the next page needs.
+    let first = find(&[
+        "report",
+        "--namespace",
+        &ns,
+        "--page-size",
+        "1",
+        "--since",
+        "7d",
+    ]);
+    let line = first.lines().next().unwrap();
+    let mut words = line
+        .split_whitespace()
+        .skip_while(|w| *w != "next_page_token");
+    let token = words.nth(1).expect(line).to_string();
+    assert_eq!(words.next(), Some("page_since"), "{line}");
+    let since = words.next().unwrap().to_string();
+    assert!(!line.contains("page_until"), "until was not given: {line}");
+    let second = find(&[
+        "report",
+        "--namespace",
+        &ns,
+        "--page-size",
+        "1",
+        "--since",
+        &since,
+        "--page-token",
+        &token,
+    ]);
+    assert!(second.contains("older Équipe"), "{second}");
+
+    // Participants by name (D131): an owned agent's name, its owner (who
+    // covers the agents under it), a group with or without @; an unknown
+    // name is refused rather than matching nothing.
+    assert!(find(&["report", "--participant", &b]).contains("older Équipe"));
+    assert!(find(&["report", "--participant", "will"]).contains("older Équipe"));
+    // NAME@OWNER, as other owners' agents are shown, and the entity ID.
+    let b_at_will = format!("{b}@will");
+    assert!(find(&["report", "--participant", &b_at_will]).contains("older Équipe"));
+    let b_id = format!("will/{b}");
+    assert!(find(&["report", "--participant", &b_id]).contains("older Équipe"));
+    assert!(!find(&["report", "--participant", &a]).contains("matched"));
+    let e = bbs.err(&[
+        "--token",
+        &ta,
+        "find",
+        "report",
+        "--participant",
+        "nobody-here",
+    ]);
+    assert!(e.contains("no agent, human or group named"), "{e}");
+    bbs.ok(&["group", "register", "crew"]);
+    bbs.ok(&["--token", &ta, "group", "join", "crew"]);
+    bbs.ok(&["send", "--to", "@crew", "crew standup report"]);
+    for who in ["@crew", "crew"] {
+        let out = find(&["standup", "--participant", who]);
+        assert!(out.contains("crew standup report"), "{who}: {out}");
+    }
+    assert!(!find(&["standup", "--participant", &b]).contains("matched"));
+
+    // Errors exit non-zero.
+    let e = bbs.err(&["--token", &ta, "find", "report", "--page-token", &token]);
+    assert!(e.contains("exactly one namespace"), "{e}");
+    bbs.err(&["--token", &ta, "find-context", "--namespace", &ns, "!!"]);
+    bbs.err(&[
+        "--token",
+        &ta,
+        "find-context",
+        "--namespace",
+        &ns,
+        "--direction",
+        "up",
+        &cursor,
+    ]);
+
     assert!(
         bbs.read(&["--token", &tb, "read"]).contains("older Équipe"),
         "still unread after another agent searched"
