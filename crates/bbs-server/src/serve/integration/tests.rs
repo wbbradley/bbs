@@ -4312,8 +4312,8 @@ async fn a_dropped_bbs_find_gives_up_its_waiting_queries() {
 /// The adapter's enrolled list (namespaces.v1) is bbs_find's default, after
 /// this namespace; a listed namespace goes through the integration that
 /// listed it, even when several integrations leave it otherwise unknown.
-/// Each list replaces the last; a malformed one is dropped and the last
-/// kept; the list goes with the stream.
+/// Each list replaces the last; a rejected one (malformed, or over 4,096)
+/// clears it, so the list is unknown; the list goes with the stream.
 #[tokio::test]
 async fn the_enrolled_list_is_the_default_and_routes_through_its_lister() {
     let rig = Rig::new().await;
@@ -4357,10 +4357,20 @@ async fn the_enrolled_list_is_the_default_and_routes_through_its_lister() {
         .await
         .unwrap();
     assert_eq!(outcomes(&r), ["zed=Error(namespace_unknown)"]);
-    // A malformed list is dropped; the last one stays.
-    adapter.enroll(&["Not A Namespace"]).await;
-    adapter.enroll(&["thmtz"]).await;
+    // A rejected list clears the last: the enrolled namespaces are unknown.
     adapter.enroll(&["thmtz", "Bad!"]).await;
+    let r = b.find(terms(&["x"])).await.unwrap();
+    assert_eq!(outcomes(&r), ["bbs=Complete"]);
+    assert_eq!(r.enrolled_unknown, ["hub"]);
+    adapter.enroll(&["thmtz"]).await;
+    let over: Vec<String> = (0..4097).map(|i| format!("n{i}")).collect();
+    adapter
+        .enroll(&over.iter().map(String::as_str).collect::<Vec<_>>())
+        .await;
+    let r = b.find(terms(&["x"])).await.unwrap();
+    assert_eq!(outcomes(&r), ["bbs=Complete"]);
+    assert_eq!(r.enrolled_unknown, ["hub"]);
+    adapter.enroll(&["thmtz"]).await;
     let asked = ask_find(client(&rig, agent(&rig)).await, terms(&["x"]));
     let q = remote_find_query(&mut adapter).await;
     assert_eq!(q.namespace, "thmtz");

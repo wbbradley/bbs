@@ -41,6 +41,11 @@ message BbsHello {
 // default, and when a connected integration has sent no list (its adapter
 // lacks namespaces.v1, or the first list has not arrived) BBS's find says so
 // in its result instead of reporting only its own namespace.
+// A list holds at most 4,096 valid namespace names; an adapter with more
+// enrolled sends no list. BBS treats a list it rejects (over the limit or
+// malformed) as no list: it drops the integration's previous list, so its
+// find reports the enrolled namespaces as unknown rather than using a stale
+// one.
 message EnrolledNamespaces {
   repeated string namespaces = 1;
 }

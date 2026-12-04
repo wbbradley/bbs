@@ -1,6 +1,6 @@
 # Vendored Hub protocol
 
-Copied unchanged from github.com/neuralwatt/hub at commit e08205a (hub PR
+Copied unchanged from github.com/neuralwatt/hub at commit c6d114d (hub PR
 #36, D130 enrolled namespaces): `proto/bbs/integration/v1/integration.proto` and the
 `proto/msgproto/v1/messaging.proto` it imports, and the federation stream
 `proto/msgproto/v1/federation.proto` with the `security.proto` it imports.

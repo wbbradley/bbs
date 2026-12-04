@@ -3430,3 +3430,51 @@ async fn only_a_complete_trust_read_sends_the_enrolled_list() {
     drop(peer);
     adapter.stop().await.unwrap();
 }
+
+/// D130: a list holds at most 4,096 names; an adapter with more enrolled
+/// sends no list, even after a complete trust read. (BBS would reject one,
+/// so this is checked at the stream, not through BBS's find.)
+#[tokio::test(flavor = "multi_thread")]
+async fn over_4096_enrolled_namespaces_send_no_list() {
+    use pb::adapter_frame::Payload as Out;
+    use pb::bbs_frame::Payload as In;
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("adapter.db");
+    {
+        let store = Store::open(&store, 0).unwrap();
+        for i in 0..4096 {
+            store
+                .put_binding(
+                    &Binding {
+                        namespace: format!("n{i}"),
+                        authority_key: key(9).verifying_key().to_bytes().to_vec(),
+                        revision: 1,
+                        disabled: false,
+                    },
+                    0,
+                )
+                .unwrap();
+        }
+    }
+    let (bbs_addr, mut conns) = FakeBbs::start().await;
+    let mut relay = Relay::start().await;
+    let adapter = Running::start(settings(bbs_addr, relay.addr, "t", "bbs"), &store);
+    let (mut rx, tx) = FakeBbs::accept(&mut conns, &["find.v1", "namespaces.v1"]).await;
+    // With hub, 4,097 are enrolled after the relay's complete read.
+    let peer = relay.accept(&adapter).await;
+    tx.send(Ok(pb::BbsFrame {
+        payload: Some(In::Ping(pb::Ping { nonce: 7 })),
+    }))
+    .await
+    .unwrap();
+    loop {
+        let f = timeout(WAIT, rx.message()).await.unwrap().unwrap().unwrap();
+        match f.payload.expect("a payload") {
+            Out::Pong(p) if p.nonce == 7 => break,
+            Out::Enrolled(e) => panic!("a list of {} was sent", e.namespaces.len()),
+            _ => {}
+        }
+    }
+    drop(peer);
+    adapter.stop().await.unwrap();
+}

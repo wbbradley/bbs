@@ -273,7 +273,8 @@ impl Shared {
     }
 
     /// Set the enrolled namespaces from a read of the trust store's
-    /// bindings; a failed read changes nothing.
+    /// bindings; a failed read changes nothing, and nor does a set over
+    /// the 4,096 names a list may hold: no list is sent for it.
     fn set_enrolled(&self, read: Result<Vec<crate::store::Binding>>) {
         let bindings = match read {
             Ok(b) => b,
@@ -282,12 +283,20 @@ impl Shared {
                 return;
             }
         };
-        let list: Option<Vec<String>> = bindings
+        let list: Vec<String> = bindings
             .into_iter()
             .filter(|b| !b.disabled && b.namespace != self.s.namespace)
             .map(|b| b.namespace)
-            .collect::<Vec<_>>()
-            .into();
+            .collect();
+        let max = bbs_core::service::integration::MAX_ENROLLED;
+        if list.len() > max {
+            tracing::warn!(
+                enrolled = list.len(),
+                "over {max} namespaces are enrolled: BBS is sent no list of them"
+            );
+            return;
+        }
+        let list = Some(list);
         self.enrolled.send_if_modified(|old| {
             let changed = *old != list;
             if changed {

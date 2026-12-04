@@ -1183,8 +1183,9 @@ impl Session {
                     None
                 }
                 // The adapter's enrolled namespaces (namespaces.v1): each list
-                // replaces the last. A malformed one is dropped, keeping the
-                // last; the stream carries on.
+                // replaces the last. A rejected one (malformed, or over 4,096)
+                // clears it, so find reports the list unknown rather than use
+                // a stale one; the stream carries on.
                 Some(In::Enrolled(e)) => {
                     match integration::check_enrolled(&e, &self.namespace) {
                         Ok(list) => {
@@ -1199,7 +1200,14 @@ impl Session {
                                 .lock()
                                 .unwrap_or_else(PoisonError::into_inner) = Some(list);
                         }
-                        Err(why) => tracing::warn!(integration = id, "{why}"),
+                        Err(why) => {
+                            tracing::warn!(integration = id, "{why}");
+                            *self
+                                .link
+                                .enrolled
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner) = None;
+                        }
                     }
                     None
                 }
