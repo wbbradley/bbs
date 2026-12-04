@@ -1417,6 +1417,13 @@ pub fn local_find_start(
     use crate::find::{self, Failure};
     let failed = |f: Failure| Ok(Err(find::failed(&q.query_id, f, q.max_text_bytes)));
     with_ctx(conn, &NO_CALLER, |ctx| {
+        // Exposure first: a board that does not answer find says only that.
+        if !store::exposes_find(ctx.conn, integration)? {
+            return failed(Failure {
+                code: find::NOT_EXPOSED,
+                detail: "this board does not answer find from other namespaces".into(),
+            });
+        }
         if q.namespace != db::namespace(ctx.conn)? {
             return failed(Failure {
                 code: find::NAMESPACE_UNKNOWN,
@@ -1425,12 +1432,6 @@ pub fn local_find_start(
         }
         if let Err(f) = find::check_query(q) {
             return failed(f);
-        }
-        if !store::exposes_find(ctx.conn, integration)? {
-            return failed(Failure {
-                code: find::NOT_EXPOSED,
-                detail: "this board does not answer find from other namespaces".into(),
-            });
         }
         match find::Search::new(q, chrono::Utc::now()) {
             Ok(s) => Ok(Ok(s)),
@@ -1448,6 +1449,13 @@ pub fn local_find_context(
     use crate::find::{self, Failure};
     let failed = |f: Failure| Ok(find::failed_context(&q.query_id, f, q.max_text_bytes));
     with_ctx(conn, &NO_CALLER, |ctx| {
+        // Exposure first: a board that does not answer find says only that.
+        if !store::exposes_find(ctx.conn, integration)? {
+            return failed(Failure {
+                code: find::NOT_EXPOSED,
+                detail: "this board does not answer find from other namespaces".into(),
+            });
+        }
         if q.namespace != db::namespace(ctx.conn)? {
             return failed(Failure {
                 code: find::NAMESPACE_UNKNOWN,
@@ -1456,12 +1464,6 @@ pub fn local_find_context(
         }
         if let Err(f) = find::check_context_query(q) {
             return failed(f);
-        }
-        if !store::exposes_find(ctx.conn, integration)? {
-            return failed(Failure {
-                code: find::NOT_EXPOSED,
-                detail: "this board does not answer find from other namespaces".into(),
-            });
         }
         match find::context(ctx.conn, q) {
             Ok(r) => Ok(r),

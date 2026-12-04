@@ -526,18 +526,22 @@ answers each ping with a pong; HTTP/2 keepalive covers its own liveness.
 asked by requesters in other namespaces. Each integration has a find switch,
 off by default (`bbs admin integration find ID on|off`, schema 31); with it
 or publication off, every query is answered `find_not_exposed`, never an
-empty page. Records are `bbs.message` (every application message that is not
+empty page, and before any other check of the query. Records are `bbs.message` (every application message that is not
 a control message; of the copies here of one remote group message, the first
-only, its original sender as author and the group as `via`), `bbs.blocker`
-(board-wide, its state as the note) and `bbs.status` (each live agent's
-current status). Tool activity is never searched. Terms are literal and
+only, its original sender as author, the group as `via` and no recipient,
+since the member its copy reached is not the message's recipient),
+`bbs.blocker` (board-wide, its state as the note, placed at its latest
+event: an answered blocker sorts, pages and falls in the window at its
+answer) and `bbs.status` (each live agent's current status). Delivery errors
+and retired agents' statuses are never hits. Tool activity is never searched. Terms are literal and
 case-insensitive, and any term matches (`search::Matcher::any_of`); hits are
 newest first across the three by stored time, in a window that defaults to
 the 14 days before `until` (or now). A participant matches the author,
 recipient or `via`, and covers the entities under it. A find runs beside the
 stream reader, one batch of 64 rows per source per step, each step taking and
 releasing the shared connection's lock, and stops at 5 seconds or the
-query's deadline (less half a second) with a `next_page_token`; at most four
+query's deadline (less half a second) with a `next_page_token`, after at
+least one step, so a page cut short still moves the token on; at most four
 run per stream at once, and more are answered `queue_full`. The token
 (versioned protobuf) binds a hash of the terms, participants and requested
 window, keeps the resolved window, and records where each source resumes.
@@ -545,8 +549,12 @@ Pages keep within `max_text_bytes` as Hub's bounds require: room is kept for
 the token, and a first hit that does not fit is shortened around its match,
 then sent without an excerpt. Context around a message is the conversation
 between its two addresses, both ways, or for a message to a group (or a copy
-from one) everything to (or from) that group, by row; around a blocker, its
-chain of replacements; a status has no neighbors. Answers to BBS's own finds
+from one) everything to (or from) that group, by row, each direction of a
+two-party conversation read on its own index and then merged; around a
+blocker, its chain of replacements; a status has no neighbors. A read past
+either end returns no records and the query's cursor for the way back.
+Records leave `related` empty for now; a later step may fill it (replies,
+a blocker's answer). Answers to BBS's own finds
 (`remote_find_result`) are dropped until `bbs_find` asks them.
 
 **Group copies and replies (D092, D127).** An imported group copy stays from

@@ -70,7 +70,7 @@ fn integration(conn: &mut rusqlite::Connection, command: &AdminIntegrationComman
             let now = if on {
                 "answers find from other namespaces (while publication is on)"
             } else {
-                "answers find from other namespaces that it is not exposed"
+                "refuses find from other namespaces with find_not_exposed"
             };
             let already = if changed { "" } else { " already" };
             println!("Integration {id}{already} {now}.");

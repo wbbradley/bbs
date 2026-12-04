@@ -729,7 +729,8 @@ async fn local_find(state: Arc<State>, id: String, q: mp::FindQuery) -> mp::Find
         Ok(Err(answer)) => return answer,
         Err(s) => return bbs_core::find::failed(&qid, storage(&s), cap),
     };
-    while tokio::time::Instant::now() < deadline {
+    // Always take one step, so even a page cut short at once advances.
+    loop {
         match call(&state, move |conn| {
             let done = search.step(conn)?;
             Ok((search, done))
@@ -738,7 +739,7 @@ async fn local_find(state: Arc<State>, id: String, q: mp::FindQuery) -> mp::Find
         {
             Ok((s, done)) => {
                 search = s;
-                if done {
+                if done || tokio::time::Instant::now() >= deadline {
                     break;
                 }
             }

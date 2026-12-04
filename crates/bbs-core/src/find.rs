@@ -342,6 +342,8 @@ const KINDS: [Kind; 3] = [Kind::Message, Kind::Blocker, Kind::Status];
 
 /// One record read from a source, with its text and sort key.
 struct Found {
+    /// Where the record sits in its source's scan: a time and row id (for a
+    /// blocker, its latest event's).
     at: String,
     id: i64,
     record: mp::FindRecord,
@@ -349,7 +351,9 @@ struct Found {
 }
 
 /// Messages find returns: ordinary application messages, and of the copies
-/// of one remote group message here, only the first.
+/// of one remote group message here, only the first. That copy stands for
+/// the group message, so it names no recipient: the member it reached here is
+/// not the message's recipient, and participants match its author and group.
 const MESSAGE_FILTER: &str = "m.kind = 'application' AND m.control IS NULL
     AND (m.group_copy_message_id IS NULL OR NOT EXISTS (
       SELECT 1 FROM messages c WHERE c.group_copy_namespace = m.group_copy_namespace
@@ -359,7 +363,7 @@ const MESSAGE_COLUMNS: &str = "m.id, m.created_at, m.body, m.origin_namespace, m
     se.namespace, se.entity_id, se.display_name, m.sender_run_id,
     re.namespace, re.entity_id, re.display_name, m.recipient_run_id,
     oe.namespace, oe.entity_id, oe.display_name, m.group_copy_sender_run_id,
-    oe.id = se.id, m.in_reply_to_message_id IS NOT NULL";
+    oe.id = se.id, m.in_reply_to_message_id IS NOT NULL, m.group_copy_message_id IS NOT NULL";
 
 const MESSAGE_JOINS: &str = "FROM messages m
     JOIN entity_addresses sa ON sa.id = m.sender_address_id
@@ -379,6 +383,7 @@ fn message_row(r: &Row) -> rusqlite::Result<Found> {
     let recipient = participant(r.get(9)?, r.get(10)?, &r.get::<_, String>(11)?, r.get(12)?);
     let original: Option<String> = r.get(13)?;
     let notice: Option<bool> = r.get(17)?;
+    let copy: bool = r.get(19)?;
     let (author, via) = match original {
         // A copy of a remote group's message (D127): from its original
         // sender, through the group. A group's own notice stays from it.
@@ -399,7 +404,7 @@ fn message_row(r: &Row) -> rusqlite::Result<Found> {
             message,
             native_id: id.to_string(),
             author: Some(author),
-            recipient: Some(recipient),
+            recipient: (!copy).then_some(recipient),
             via,
             recorded_at_unix_micros: micros(&at),
             note: if reply {
@@ -416,24 +421,32 @@ fn message_row(r: &Row) -> rusqlite::Result<Found> {
     })
 }
 
+/// A blocker is read through its latest event (its terminal event, or else
+/// its creation), whose time places it: an answered blocker sorts and pages
+/// at its answer, the state its note shows.
 const BLOCKER_COLUMNS: &str =
-    "b.id, b.created_at, b.body, e.namespace, e.entity_id, e.display_name,
-    coalesce((SELECT ev.kind FROM blocker_events ev WHERE ev.blocker_id = b.id
-      AND ev.kind != 'created'), 'open')";
+    "ev.id, ev.created_at, b.body, e.namespace, e.entity_id, e.display_name,
+    CASE ev.kind WHEN 'created' THEN 'open' ELSE ev.kind END, b.id";
 
-const BLOCKER_JOINS: &str = "FROM blockers b
+const BLOCKER_JOINS: &str = "FROM blocker_events ev
+    JOIN blockers b ON b.id = ev.blocker_id
     JOIN entity_local_bindings nb ON nb.agent_id = b.creator_id
     JOIN entities e ON e.id = nb.entity_id";
+
+/// Keeps only each blocker's latest event.
+const BLOCKER_FILTER: &str = "(ev.kind != 'created' OR NOT EXISTS (
+      SELECT 1 FROM blocker_events t WHERE t.blocker_id = ev.blocker_id AND t.kind != 'created'))";
 
 fn blocker_row(r: &Row) -> rusqlite::Result<Found> {
     let id: i64 = r.get(0)?;
     let at: String = r.get(1)?;
     let body: String = r.get(2)?;
     let state: String = r.get(6)?;
+    let blocker: i64 = r.get(7)?;
     Ok(Found {
         record: mp::FindRecord {
             r#type: BLOCKER_TYPE.to_string(),
-            native_id: id.to_string(),
+            native_id: blocker.to_string(),
             author: Some(participant(
                 r.get(3)?,
                 r.get(4)?,
@@ -442,7 +455,7 @@ fn blocker_row(r: &Row) -> rusqlite::Result<Found> {
             )),
             recorded_at_unix_micros: micros(&at),
             note: state,
-            cursor: cursor(Kind::Blocker, id),
+            cursor: cursor(Kind::Blocker, blocker),
             excerpt: excerpt(&body, 0, MAX_EXCERPT_BYTES),
             ..Default::default()
         },
@@ -501,8 +514,9 @@ fn batch(conn: &Connection, kind: Kind, since: &str, before: &Pos) -> Result<Vec
         Kind::Blocker => (
             format!(
                 "SELECT {BLOCKER_COLUMNS} {BLOCKER_JOINS}
-                 WHERE b.created_at >= ?1 AND (b.created_at, b.id) < (?2, ?3)
-                 ORDER BY b.created_at DESC, b.id DESC LIMIT ?4"
+                 WHERE ev.created_at >= ?1 AND (ev.created_at, ev.id) < (?2, ?3)
+                   AND {BLOCKER_FILTER}
+                 ORDER BY ev.created_at DESC, ev.id DESC LIMIT ?4"
             ),
             blocker_row,
         ),
@@ -801,34 +815,35 @@ pub fn context(
     let storage = |e: anyhow::Error| fail(STORAGE_UNAVAILABLE, format!("context read failed: {e}"));
     let gone = || fail(INVALID_CURSOR, "the record this cursor names is gone");
     // Each kind reads its neighbors as "rows of this conversation before or
-    // after a row id", nearest first.
-    let (center, scope): (Found, Option<String>) = match c.kind {
+    // after a row id", nearest first. A conversation is one or more scopes,
+    // each read on its own so it walks an index, then merged.
+    let (center, scopes): (Found, Vec<String>) = match c.kind {
         k if k == Kind::Message as u32 => {
             let row = conn
                 .query_row(
                     &format!(
                         "SELECT {MESSAGE_COLUMNS}, m.sender_address_id, m.recipient_address_id,
-                           m.group_copy_message_id IS NOT NULL, re.kind = 'group'
+                           re.kind = 'group'
                          {MESSAGE_JOINS} WHERE m.id = ?1 AND {MESSAGE_FILTER}"
                     ),
                     [c.id],
                     |r| {
                         let f = message_row(r)?;
-                        let (s, rc): (i64, i64) = (r.get(19)?, r.get(20)?);
-                        let (copy, to_group): (bool, bool) = (r.get(21)?, r.get(22)?);
+                        let (s, rc): (i64, i64) = (r.get(20)?, r.get(21)?);
+                        let (copy, to_group): (bool, bool) = (r.get(19)?, r.get(22)?);
+                        let one = |a: i64, b: i64| {
+                            format!("m.sender_address_id = {a} AND m.recipient_address_id = {b}")
+                        };
                         let scope = if copy {
-                            format!(
+                            vec![format!(
                                 "m.sender_address_id = {s} AND m.group_copy_message_id IS NOT NULL"
-                            )
+                            )]
                         } else if to_group {
-                            format!("m.recipient_address_id = {rc}")
+                            vec![format!("m.recipient_address_id = {rc}")]
                         } else if s == rc {
-                            format!("m.sender_address_id = {s} AND m.recipient_address_id = {s}")
+                            vec![one(s, s)]
                         } else {
-                            format!(
-                                "((m.sender_address_id = {s} AND m.recipient_address_id = {rc})
-                                  OR (m.sender_address_id = {rc} AND m.recipient_address_id = {s}))"
-                            )
+                            vec![one(s, rc), one(rc, s)]
                         };
                         Ok((f, scope))
                     },
@@ -836,12 +851,15 @@ pub fn context(
                 .optional()
                 .map_err(|e| storage(e.into()))?
                 .ok_or_else(gone)?;
-            (row.0, Some(row.1))
+            (row.0, row.1)
         }
         k if k == Kind::Blocker as u32 => {
             let f = conn
                 .query_row(
-                    &format!("SELECT {BLOCKER_COLUMNS} {BLOCKER_JOINS} WHERE b.id = ?1"),
+                    &format!(
+                        "SELECT {BLOCKER_COLUMNS} {BLOCKER_JOINS}
+                         WHERE b.id = ?1 AND {BLOCKER_FILTER}"
+                    ),
                     [c.id],
                     blocker_row,
                 )
@@ -855,7 +873,7 @@ pub fn context(
                     |r| r.get(0),
                 )
                 .map_err(|e| storage(e.into()))?;
-            (f, Some(format!("coalesce(b.root_id, b.id) = {root}")))
+            (f, vec![format!("coalesce(b.root_id, b.id) = {root}")])
         }
         k if k == Kind::Status as u32 => {
             let f = conn
@@ -869,7 +887,7 @@ pub fn context(
                 .optional()
                 .map_err(|e| storage(e.into()))?
                 .ok_or_else(gone)?;
-            (f, None)
+            (f, Vec::new())
         }
         _ => return Err(fail(INVALID_CURSOR, "malformed context cursor")),
     };
@@ -889,32 +907,41 @@ pub fn context(
     // Read one past what a side needs, to know whether more exists; a side
     // asked for nothing is still probed around a record.
     let side = |older: bool, want: usize| -> Result<Vec<Found>, Failure> {
-        let Some(scope) = &scope else {
-            return Ok(Vec::new());
-        };
         if want == 0 && !around {
             return Ok(Vec::new());
         }
         let (op, order) = if older { ("<", "DESC") } else { (">", "ASC") };
-        let sql = match kind {
-            Kind::Message => format!(
-                "SELECT {MESSAGE_COLUMNS} {MESSAGE_JOINS}
-                 WHERE m.id {op} ?1 AND {scope} AND {MESSAGE_FILTER} ORDER BY m.id {order} LIMIT ?2"
-            ),
-            _ => format!(
-                "SELECT {BLOCKER_COLUMNS} {BLOCKER_JOINS}
-                 WHERE b.id {op} ?1 AND {scope} ORDER BY b.id {order} LIMIT ?2"
-            ),
-        };
-        let map = if kind == Kind::Message {
-            message_row
-        } else {
-            blocker_row
-        };
-        let mut stmt = conn.prepare(&sql).map_err(|e| storage(e.into()))?;
-        stmt.query_map(params![c.id, want as i64 + 1], map)
-            .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
-            .map_err(|e| storage(e.into()))
+        let mut found = Vec::new();
+        for scope in &scopes {
+            let sql = match kind {
+                Kind::Message => format!(
+                    "SELECT {MESSAGE_COLUMNS} {MESSAGE_JOINS}
+                     WHERE m.id {op} ?1 AND {scope} AND {MESSAGE_FILTER}
+                     ORDER BY m.id {order} LIMIT ?2"
+                ),
+                _ => format!(
+                    "SELECT {BLOCKER_COLUMNS} {BLOCKER_JOINS}
+                     WHERE b.id {op} ?1 AND {scope} AND {BLOCKER_FILTER}
+                     ORDER BY b.id {order} LIMIT ?2"
+                ),
+            };
+            let map = if kind == Kind::Message {
+                message_row
+            } else {
+                blocker_row
+            };
+            let mut stmt = conn.prepare(&sql).map_err(|e| storage(e.into()))?;
+            let rows = stmt
+                .query_map(params![c.id, want as i64 + 1], map)
+                .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+                .map_err(|e| storage(e.into()))?;
+            found.extend(rows);
+        }
+        // Nearest first across scopes, by the native row id.
+        let key = |f: &Found| f.record.native_id.parse::<i64>().unwrap_or(0);
+        found.sort_by_key(|f| if older { -key(f) } else { key(f) });
+        found.truncate(want + 1);
+        Ok(found)
     };
     let mut olds = side(true, older_n)?;
     let mut news = side(false, newer_n)?;
@@ -978,6 +1005,14 @@ pub fn context(
     }
     if more_newer && let Some(last) = records.last() {
         result.newer_cursor = last.cursor.clone();
+    }
+    // Nothing read past the end one way: the way back starts at the cursor.
+    if records.is_empty() {
+        match dir {
+            mp::FindDirection::Newer => result.older_cursor = q.cursor.clone(),
+            mp::FindDirection::Older => result.newer_cursor = q.cursor.clone(),
+            _ => {}
+        }
     }
     result.records = records;
     // A lone record past the cap: shorten its excerpt, then drop it.

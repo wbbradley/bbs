@@ -4457,7 +4457,7 @@ mod tests {
         migrate(&mut fresh).unwrap();
         assert_eq!(schema_version(&fresh).unwrap(), SCHEMA_VERSION);
         assert_eq!(schema(&conn), schema(&fresh));
-        assert_eq!(schema(&conn).len(), 12);
+        assert_eq!(schema(&conn).len(), 13); // with 0031's blocker_events_time
         // A binary refuses a database newer than it serves.
         conn.pragma_update(None, "user_version", SCHEMA_VERSION as i64 + 1)
             .unwrap();
