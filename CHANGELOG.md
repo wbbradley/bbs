@@ -21,6 +21,11 @@ under the new package version and its publication date.
   signed by the installation, and asks other namespaces BBS's finds,
   verifying each answer's signer, binding and bounds. A BBS or relay without
   `find.v1` is never sent a find frame.
+- `bbs_find` and `bbs_find_context` (D130): agents find messages, blockers
+  and current statuses by literal terms in this board's namespace and, through
+  Hub, in others, each namespace reported with its own outcome, and read the
+  records around a hit. This board's own namespace needs no switch. Servers
+  list `find.v1` for the new `Find` and `FindContext` RPCs.
 - Database schema 31 adds the find switch and indexes for group copies and
   blocker events, applied on first open. Earlier releases refuse schema 31,
   so back up first: rolling back means restoring that backup.

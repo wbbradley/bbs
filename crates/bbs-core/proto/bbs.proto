@@ -166,6 +166,76 @@ service Bbs {
   // too many queries waiting, UNAVAILABLE otherwise; the message starts with
   // Hub's reason code.
   rpc RemoteDirectory(RemoteDirectoryRequest) returns (RemoteDirectoryResponse);
+  // D130 (capability find.v1): a literal, case-insensitive search of stored
+  // records (messages, blockers, statuses) in this installation's namespace
+  // and in others through the Hub integration, waking nobody. Each namespace
+  // is reported separately; one's failure never fails the rest. An invalid
+  // request is INVALID_ARGUMENT.
+  rpc Find(FindRequest) returns (FindResponse);
+  // Read around a hit's cursor in the namespace whose answer held it.
+  rpc FindContext(FindContextRequest) returns (FindContextResponse);
+}
+
+// As Hub's hub.v1.FindOutcome.
+enum FindOutcome {
+  FIND_OUTCOME_UNSPECIFIED = 0;
+  FIND_OUTCOME_COMPLETE = 1;
+  FIND_OUTCOME_MORE = 2;         // next_page_token (or a context cursor) is set
+  FIND_OUTCOME_OFFLINE = 3;      // the integration, relay or home is unreachable
+  FIND_OUTCOME_UNSUPPORTED = 4;  // something on the way lacks find.v1
+  FIND_OUTCOME_NOT_EXPOSED = 5;  // the home supports find but has it off
+  FIND_OUTCOME_TIMED_OUT = 6;
+  FIND_OUTCOME_ERROR = 7;
+  FIND_OUTCOME_SKIPPED = 8;      // past the 8-namespace limit; not asked
+}
+
+message FindEntity {
+  string namespace = 1;
+  string entity_id = 2;
+}
+
+message FindRequest {
+  // Empty: this installation's namespace, then every namespace bound to an
+  // integration (one it has sent to or received from), by name. Otherwise
+  // the namespaces in the order given. At most 8 are asked; later known
+  // ones are SKIPPED. An invalid or repeated name is INVALID_ARGUMENT; a
+  // valid one no integration reaches is ERROR, namespace_unknown, and takes
+  // no place among the 8.
+  repeated string namespaces = 1;
+  repeated string terms = 2;           // 1 to 16, each 1 to 256 bytes
+  repeated FindEntity participants = 3; // at most 16
+  optional int64 since_unix_micros = 4; // inclusive; absent: 14 days before until
+  optional int64 until_unix_micros = 5; // exclusive; absent: now
+  uint32 page_size = 6;  // per namespace; 0: 10, at most 50. Text: 8 KiB in total, shared evenly
+  bytes page_token = 7;  // a namespace's next_page_token; needs exactly that one namespace
+}
+
+message NamespaceFind {
+  string namespace = 1;
+  FindOutcome outcome = 2;
+  // A msgproto.v1.FindResult, encoded: hits, related records, the window
+  // searched, next_page_token, and error_code and detail on failure. Empty
+  // when SKIPPED.
+  bytes result = 3;
+}
+
+message FindResponse {
+  repeated NamespaceFind namespaces = 1;
+}
+
+message FindContextRequest {
+  string namespace = 1; // the namespace whose answer held the cursor
+  bytes cursor = 2;     // a record's cursor, 1 to 256 bytes
+  // msgproto.v1.FindDirection: 0 or 3 around, 1 older, 2 newer.
+  int32 direction = 3;
+  uint32 page_size = 4; // 0: 10, at most 50
+}
+
+message FindContextResponse {
+  // A msgproto.v1.FindContextResult, encoded: records oldest first, cursors
+  // for both directions, and error_code and detail on failure.
+  bytes result = 1;
+  FindOutcome outcome = 2; // as in Find; MORE means a cursor is set
 }
 
 message RemoteDirectoryRequest {

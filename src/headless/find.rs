@@ -1,0 +1,407 @@
+//! The `bbs_find` and `bbs_find_context` tools (D130): their arguments, and
+//! their answers as JSON. Cursors and page tokens are opaque bytes, shown as
+//! unpadded base64url so they can be passed back unchanged.
+
+use anyhow::{Context, Result, bail};
+use bbs_core::hub_proto::msgproto_v1 as mp;
+use chrono::{DateTime, SecondsFormat, Utc};
+use data_encoding::BASE64URL_NOPAD;
+use serde_json::{Map, Value, json};
+
+use crate::proto;
+
+fn strings(args: &Value, key: &str) -> Result<Vec<String>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(|s| s.trim().to_string())
+                    .with_context(|| format!("{key} must be an array of strings"))
+            })
+            .collect(),
+        Some(_) => bail!("{key} must be an array of strings"),
+    }
+}
+
+fn integer(args: &Value, key: &str) -> Result<u32> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(0),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .with_context(|| format!("{key} must be a positive integer")),
+    }
+}
+
+fn bytes(args: &Value, key: &str) -> Result<Vec<u8>> {
+    match args.get(key).and_then(Value::as_str).map(str::trim) {
+        None | Some("") => Ok(Vec::new()),
+        Some(s) => BASE64URL_NOPAD
+            .decode(s.as_bytes())
+            .with_context(|| format!("{key} is not a token this tool returned")),
+    }
+}
+
+/// An RFC3339 time, or a duration before `now` such as 2h or 7d.
+fn time(args: &Value, key: &str, now: DateTime<Utc>) -> Result<Option<i64>> {
+    let Some(s) = args.get(key).and_then(Value::as_str).map(str::trim) else {
+        return Ok(None);
+    };
+    if s.is_empty() {
+        return Ok(None);
+    }
+    if let Ok(t) = DateTime::parse_from_rfc3339(s) {
+        return Ok(Some(t.timestamp_micros()));
+    }
+    let d = humantime::parse_duration(s)
+        .with_context(|| format!("invalid {key} {s:?}: expected RFC3339 or a duration like 2h"))?;
+    Ok(Some(
+        (now - chrono::Duration::from_std(d)?).timestamp_micros(),
+    ))
+}
+
+/// `ENTITY@NAMESPACE`, with or without the `id:` prefix bbs_send uses.
+fn entity(s: &str) -> Result<proto::FindEntity> {
+    let s = s.strip_prefix("id:").unwrap_or(s);
+    match s.rsplit_once('@') {
+        Some((entity_id, namespace)) if !entity_id.is_empty() && !namespace.is_empty() => {
+            Ok(proto::FindEntity {
+                namespace: namespace.to_string(),
+                entity_id: entity_id.to_string(),
+            })
+        }
+        _ => bail!("participant {s:?} is not ENTITY@NAMESPACE"),
+    }
+}
+
+/// The request `bbs_find`'s arguments ask for.
+pub fn request(args: &Value) -> Result<proto::FindRequest> {
+    let now = Utc::now();
+    let terms = strings(args, "terms")?;
+    if terms.is_empty() {
+        bail!("give 1 to 16 terms");
+    }
+    Ok(proto::FindRequest {
+        namespaces: strings(args, "namespaces")?,
+        terms,
+        participants: strings(args, "participants")?
+            .iter()
+            .map(|p| entity(p))
+            .collect::<Result<_>>()?,
+        since_unix_micros: time(args, "since", now)?,
+        until_unix_micros: time(args, "until", now)?,
+        page_size: integer(args, "page_size")?,
+        page_token: bytes(args, "page_token")?,
+    })
+}
+
+/// The request `bbs_find_context`'s arguments ask for.
+pub fn context_request(args: &Value) -> Result<proto::FindContextRequest> {
+    let direction = match args.get("direction").and_then(Value::as_str).map(str::trim) {
+        None | Some("") | Some("around") => mp::FindDirection::Around,
+        Some("older") => mp::FindDirection::Older,
+        Some("newer") => mp::FindDirection::Newer,
+        Some(d) => bail!("direction {d:?} is not older, newer or around"),
+    };
+    let namespace = args
+        .get("namespace")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string())
+        .context(r#"missing string argument "namespace""#)?;
+    let cursor = bytes(args, "cursor")?;
+    if cursor.is_empty() {
+        bail!(r#"missing string argument "cursor""#);
+    }
+    Ok(proto::FindContextRequest {
+        namespace,
+        cursor,
+        direction: direction as i32,
+        page_size: integer(args, "page_size")?,
+    })
+}
+
+fn when(micros: i64) -> String {
+    DateTime::from_timestamp_micros(micros)
+        .map(|t| t.to_rfc3339_opts(SecondsFormat::Secs, true))
+        .unwrap_or_default()
+}
+
+fn token(b: &[u8]) -> Value {
+    if b.is_empty() {
+        Value::Null
+    } else {
+        Value::String(BASE64URL_NOPAD.encode(b))
+    }
+}
+
+fn participant(p: &Option<mp::FindParticipant>) -> Value {
+    let Some(p) = p else { return Value::Null };
+    let mut s = match &p.entity {
+        Some(e) => format!("{}@{}", e.entity_id, e.namespace),
+        None => String::new(),
+    };
+    if let Some(run) = &p.run_id {
+        s.push_str(&format!(" (run {run})"));
+    }
+    if !p.label.is_empty() {
+        s = if s.is_empty() {
+            p.label.clone()
+        } else {
+            format!("{} ({})", s, p.label)
+        };
+    }
+    Value::String(s)
+}
+
+fn record(r: &mp::FindRecord) -> Value {
+    let mut o = Map::new();
+    o.insert("type".into(), json!(r.r#type));
+    o.insert("recorded_at".into(), json!(when(r.recorded_at_unix_micros)));
+    o.insert("author".into(), participant(&r.author));
+    for (key, p) in [("recipient", &r.recipient), ("via", &r.via)] {
+        if p.is_some() {
+            o.insert(key.into(), participant(p));
+        }
+    }
+    if !r.native_id.is_empty() {
+        o.insert("native_id".into(), json!(r.native_id));
+    }
+    if let Some(m) = &r.message {
+        o.insert(
+            "message".into(),
+            json!(format!("{}@{}", m.message_id, m.namespace)),
+        );
+    }
+    if !r.note.is_empty() {
+        o.insert("note".into(), json!(r.note));
+    }
+    if let Some(e) = &r.excerpt {
+        o.insert("text".into(), json!(e.text));
+        if e.offset_bytes > 0 || (e.text.len() as u32) < e.original_bytes {
+            o.insert(
+                "excerpt_of".into(),
+                json!(format!(
+                    "bytes {}..{} of {}",
+                    e.offset_bytes,
+                    e.offset_bytes as usize + e.text.len(),
+                    e.original_bytes
+                )),
+            );
+        }
+    }
+    o.insert("cursor".into(), token(&r.cursor));
+    Value::Object(o)
+}
+
+fn outcome(o: i32) -> &'static str {
+    match proto::FindOutcome::try_from(o).unwrap_or_default() {
+        proto::FindOutcome::Complete => "complete",
+        proto::FindOutcome::More => "more",
+        proto::FindOutcome::Offline => "offline",
+        proto::FindOutcome::Unsupported => "unsupported",
+        proto::FindOutcome::NotExposed => "not_exposed",
+        proto::FindOutcome::TimedOut => "timed_out",
+        proto::FindOutcome::Error => "error",
+        proto::FindOutcome::Skipped => "skipped",
+        proto::FindOutcome::Unspecified => "unknown",
+    }
+}
+
+fn failure(o: &mut Map<String, Value>, code: &str, detail: &str) {
+    if !code.is_empty() {
+        o.insert("error_code".into(), json!(code));
+        o.insert("detail".into(), json!(detail));
+    }
+}
+
+/// `bbs_find`'s answer: each namespace's outcome, hits and page token, as
+/// pretty JSON.
+pub fn format(req: &proto::FindRequest, resp: &proto::FindResponse) -> Result<String> {
+    let mut out = Vec::new();
+    for n in &resp.namespaces {
+        let mut o = Map::new();
+        o.insert("namespace".into(), json!(n.namespace));
+        o.insert("outcome".into(), json!(outcome(n.outcome)));
+        let r = bbs_core::service::find::result_of(n);
+        failure(&mut o, &r.error_code, &r.detail);
+        if r.error_code.is_empty() && n.outcome != proto::FindOutcome::Skipped as i32 {
+            o.insert(
+                "searched".into(),
+                json!(format!(
+                    "{} to {}",
+                    when(r.searched_since_unix_micros),
+                    when(r.searched_until_unix_micros)
+                )),
+            );
+            let hits: Vec<Value> = r
+                .hits
+                .iter()
+                .map(|h| {
+                    let mut v = record(h.record.as_ref().unwrap_or(&mp::FindRecord::default()));
+                    let matched: Vec<&str> = h
+                        .matched_terms
+                        .iter()
+                        .filter_map(|&i| req.terms.get(i as usize).map(String::as_str))
+                        .collect();
+                    v["matched"] = json!(matched);
+                    v
+                })
+                .collect();
+            o.insert("hits".into(), Value::Array(hits));
+            if !r.related.is_empty() {
+                o.insert("related".into(), r.related.iter().map(record).collect());
+            }
+            if !r.next_page_token.is_empty() {
+                o.insert("next_page_token".into(), token(&r.next_page_token));
+            }
+        }
+        out.push(Value::Object(o));
+    }
+    let mut text = serde_json::to_string_pretty(&json!({ "namespaces": out }))?;
+    text.push_str(
+        "\nPass a hit's cursor and its namespace to bbs_find_context to read around it. For the \
+         next page of one namespace, call bbs_find again with only that namespace, the same \
+         terms, participants, since and until, and its next_page_token as page_token.\n",
+    );
+    Ok(text)
+}
+
+/// `bbs_find_context`'s answer, as pretty JSON.
+pub fn format_context(
+    req: &proto::FindContextRequest,
+    resp: &proto::FindContextResponse,
+) -> Result<String> {
+    let r = bbs_core::service::find::context_result_of(resp);
+    let mut o = Map::new();
+    o.insert("namespace".into(), json!(req.namespace));
+    o.insert("outcome".into(), json!(outcome(resp.outcome)));
+    failure(&mut o, &r.error_code, &r.detail);
+    if r.error_code.is_empty() {
+        o.insert("records".into(), r.records.iter().map(record).collect());
+        o.insert("older_cursor".into(), token(&r.older_cursor));
+        o.insert("newer_cursor".into(), token(&r.newer_cursor));
+    }
+    Ok(serde_json::to_string_pretty(&Value::Object(o))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_reads_every_argument() {
+        let page = BASE64URL_NOPAD.encode(b"tok");
+        let r = request(&json!({
+            "terms": ["#7749", " IdleInTxn "],
+            "namespaces": ["bbs"],
+            "participants": ["id:conchita@bbs", "will/scout@hub"],
+            "since": "2026-12-01T00:00:00Z",
+            "until": "2026-12-01T17:21:06Z",
+            "page_size": 20,
+            "page_token": page,
+        }))
+        .unwrap();
+        assert_eq!(r.terms, ["#7749", "IdleInTxn"]);
+        assert_eq!(r.namespaces, ["bbs"]);
+        assert_eq!(r.participants[0].entity_id, "conchita");
+        assert_eq!(r.participants[1].namespace, "hub");
+        assert_eq!(r.participants[1].entity_id, "will/scout");
+        assert_eq!(r.since_unix_micros, Some(1_796_083_200_000_000));
+        assert_eq!(r.page_size, 20);
+        assert_eq!(r.page_token, b"tok");
+    }
+
+    #[test]
+    fn request_refusals() {
+        assert!(request(&json!({})).is_err());
+        assert!(request(&json!({ "terms": "x" })).is_err());
+        assert!(request(&json!({ "terms": ["x"], "participants": ["nobody"] })).is_err());
+        assert!(request(&json!({ "terms": ["x"], "since": "yesterday-ish" })).is_err());
+        assert!(request(&json!({ "terms": ["x"], "page_token": "!!" })).is_err());
+        assert!(context_request(&json!({ "namespace": "bbs" })).is_err());
+        assert!(
+            context_request(&json!({ "namespace": "bbs", "cursor": "AQ", "direction": "up" }))
+                .is_err()
+        );
+        let c =
+            context_request(&json!({ "namespace": "bbs", "cursor": "AQ", "direction": "older" }))
+                .unwrap();
+        assert_eq!(c.direction, mp::FindDirection::Older as i32);
+        assert_eq!(c.cursor, [1]);
+    }
+
+    #[test]
+    fn format_shows_each_namespace_with_tokens_to_pass_back() {
+        use prost::Message as _;
+        let req = request(&json!({ "terms": ["#7749", "IdleInTxn"] })).unwrap();
+        let hit = mp::FindResult {
+            hits: vec![mp::FindHit {
+                matched_terms: vec![1],
+                record: Some(mp::FindRecord {
+                    r#type: "bbs.message".into(),
+                    author: Some(mp::FindParticipant {
+                        entity: Some(mp::EntityRef {
+                            namespace: "bbs".into(),
+                            entity_id: "conchita".into(),
+                        }),
+                        ..Default::default()
+                    }),
+                    recorded_at_unix_micros: 1_796_144_520_000_000,
+                    excerpt: Some(mp::FindExcerpt {
+                        text: "IdleInTxn holds".into(),
+                        offset_bytes: 6,
+                        original_bytes: 40,
+                    }),
+                    cursor: vec![1, 2],
+                    ..Default::default()
+                }),
+            }],
+            next_page_token: vec![3],
+            ..Default::default()
+        };
+        let resp = proto::FindResponse {
+            namespaces: vec![
+                proto::NamespaceFind {
+                    namespace: "bbs".into(),
+                    outcome: proto::FindOutcome::More as i32,
+                    result: hit.encode_to_vec(),
+                },
+                proto::NamespaceFind {
+                    namespace: "hub".into(),
+                    outcome: proto::FindOutcome::NotExposed as i32,
+                    result: mp::FindResult {
+                        error_code: "find_not_exposed".into(),
+                        detail: "off".into(),
+                        ..Default::default()
+                    }
+                    .encode_to_vec(),
+                },
+                proto::NamespaceFind {
+                    namespace: "acme".into(),
+                    outcome: proto::FindOutcome::Skipped as i32,
+                    result: Vec::new(),
+                },
+            ],
+        };
+        let text = format(&req, &resp).unwrap();
+        let json: Value = serde_json::from_str(text.split("\nPass ").next().unwrap()).unwrap();
+        let bbs = &json["namespaces"][0];
+        assert_eq!(bbs["outcome"], "more");
+        assert_eq!(bbs["next_page_token"], BASE64URL_NOPAD.encode(&[3]));
+        let h = &bbs["hits"][0];
+        assert_eq!(h["author"], "conchita@bbs");
+        assert_eq!(h["matched"], json!(["IdleInTxn"]));
+        assert_eq!(h["recorded_at"], "2026-12-01T17:02:00Z");
+        assert_eq!(h["excerpt_of"], "bytes 6..21 of 40");
+        assert_eq!(h["cursor"], BASE64URL_NOPAD.encode(&[1, 2]));
+        assert_eq!(json["namespaces"][1]["outcome"], "not_exposed");
+        assert_eq!(json["namespaces"][1]["error_code"], "find_not_exposed");
+        assert_eq!(json["namespaces"][2]["outcome"], "skipped");
+        assert!(json["namespaces"][2].get("hits").is_none());
+        // The cursor goes back in as given.
+        let c = context_request(&json!({ "namespace": "bbs", "cursor": h["cursor"] })).unwrap();
+        assert_eq!(c.cursor, [1, 2]);
+    }
+}

@@ -554,8 +554,39 @@ two-party conversation read on its own index and then merged; around a
 blocker, its chain of replacements; a status has no neighbors. A read past
 either end returns no records and the query's cursor for the way back.
 Records leave `related` empty for now; a later step may fill it (replies,
-a blocker's answer). Answers to BBS's own finds
-(`remote_find_result`) are dropped until `bbs_find` asks them.
+a blocker's answer).
+
+**`bbs_find` (D130 step 6).** The `Find` and `FindContext` RPCs (capability
+`find.v1`; the `bbs_find` and `bbs_find_context` tools) are a local caller's
+find, as Hub's `Find` is. The request is checked first (12 KiB encoded,
+Hub's query bounds, valid and distinct namespace names, a page token only
+with exactly one namespace): any failure is `INVALID_ARGUMENT` and nothing
+is asked. The namespaces are those named, in order, or else this one and
+then every namespace in `integration_namespaces`, by name. BBS cannot list
+Hub's enrolled namespaces, so a valid name that is not bound is asked
+through the only usable integration, and the relay or home answers for it;
+with none, or several, it is `error` with `namespace_unknown` and takes no
+place among the 8 asked. With publication off it is `error`
+(`permission_denied`), and with its integration disabled `offline`
+(`relay_unavailable`), as remote sends and directories are refused; neither
+is asked. Later known namespaces past 8 are `skipped`. Each query asked has
+its own ID, the caller's entity as requester, a 10-second deadline (Hub's
+`FindDeadline`) and an even share of the 8 KiB of text. All run at once.
+This namespace is searched beside the RPC in short steps that each take the
+database lock, for at most 5 seconds, with no switch: a board's own users
+already read its history. Others go to the integration's adapter as
+`remote_find_query` and `remote_find_context_query`, in the stream's table
+of waiting queries that remote directories use (128 per stream, 8 per
+caller), only if the adapter's hello listed `find.v1` (otherwise
+`find_unsupported`); a stream that ends fails its queries at once
+(`relay_unavailable`), and no answer a second past the deadline is
+`find_timeout`. Outcomes follow Hub's `remoteOutcome`: `find_unsupported`
+unsupported, `home_offline` and `relay_unavailable` offline, `find_timeout`
+timed out, `find_not_exposed` not exposed, any other code an error; else
+`more` when a page token (or for context, a cursor) is set, or `complete`.
+Each namespace's `FindResult` is returned encoded, as received: the adapter
+has verified it against Hub's bounds. A board with no server searches only
+its own namespace; no other namespace is asked.
 
 **Group copies and replies (D092, D127).** An imported group copy stays from
 the group, which sent it: `from_name` is the group's `id:ENTITY@NAMESPACE`, of

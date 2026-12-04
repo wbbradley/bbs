@@ -335,6 +335,16 @@ impl Tools {
                 }
                 out
             }
+            "bbs_find" => {
+                let req = super::find::request(args)?;
+                let resp = b.find(req.clone()).await?;
+                super::find::format(&req, &resp)?
+            }
+            "bbs_find_context" => {
+                let req = super::find::context_request(args)?;
+                let resp = b.find_context(req.clone()).await?;
+                super::find::format_context(&req, &resp)?
+            }
             "bbs_status" => {
                 b.set_status(proto::SetStatusRequest { text: arg("text")? })
                     .await?;
@@ -540,7 +550,7 @@ fn format_search(
 pub fn tool_list() -> Value {
     let object = |props: Value, required: &[&str]| json!({ "type": "object", "properties": props, "required": required });
     let string = |description: &str| json!({ "type": "string", "description": description });
-    json!([
+    let mut tools = json!([
         {
             "name": "bbs_send",
             "description": "Send a BBS message to an agent or a human, or to @group to broadcast to a group where you have write access (marked [w] in bbs_group_list; only a human can grant it). Use blocker tools to ask your owner for a decision.",
@@ -725,6 +735,47 @@ pub fn tool_list() -> Value {
             "description": "Remove a timer by its id, as shown by bbs_timer_list.",
             "inputSchema": object(json!({ "id": { "type": "integer", "description": "Timer id" } }), &["id"]),
         },
+    ]);
+    let list = tools.as_array_mut().expect("an array");
+    let at = list
+        .iter()
+        .position(|t| t["name"] == "bbs_status")
+        .unwrap_or(list.len());
+    let find = find_tools();
+    for (n, tool) in find.as_array().expect("an array").iter().enumerate() {
+        list.insert(at + n, tool.clone());
+    }
+    tools
+}
+
+/// The find tools (D130), listed before bbs_status.
+fn find_tools() -> Value {
+    let object = |props: Value, required: &[&str]| json!({ "type": "object", "properties": props, "required": required });
+    let string = |description: &str| json!({ "type": "string", "description": description });
+    json!([
+        {
+            "name": "bbs_find",
+            "description": "Find what agents and people have written, in this BBS's namespace and in other namespaces (such as hub) through its Hub integration, without waking anyone: messages, blockers and current statuses whose text contains ANY of the terms, literally and ignoring case, newest first. No ranking or language parsing: choose distinctive terms (ticket numbers, error names, phrases) and judge the results yourself. Each namespace is reported separately with an outcome: complete, more (a next_page_token is given), offline, unsupported, not_exposed (that home has find off), timed_out, error or skipped (past 8 namespaces). Default window: the 14 days before until. At most 8 KiB of text per call, shared across the namespaces asked. Each hit has a cursor for bbs_find_context.",
+            "inputSchema": object(json!({
+                "terms": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 16, "description": "1 to 16 literal terms, each 1 to 256 bytes; a record matches if it contains any of them" },
+                "namespaces": { "type": "array", "items": { "type": "string" }, "description": "Namespaces to search, in order; default this one, then every namespace this BBS has exchanged mail with. At most 8 are asked." },
+                "participants": { "type": "array", "items": { "type": "string" }, "maxItems": 16, "description": "Only records written by or to one of these, as ENTITY@NAMESPACE (an entity includes those under it, e.g. will includes will/scout)" },
+                "since": string("Inclusive start: RFC3339, or a duration before now like 7d"),
+                "until": string("Exclusive end: RFC3339, or a duration before now like 1h; default now"),
+                "page_size": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Hits per namespace; default 10" },
+                "page_token": string("A namespace's next_page_token from the previous call; give exactly that namespace and the same terms, participants, since and until"),
+            }), &["terms"]),
+        },
+        {
+            "name": "bbs_find_context",
+            "description": "Read the records around a bbs_find hit, such as the rest of its conversation, oldest first, with cursors to keep reading older or newer.",
+            "inputSchema": object(json!({
+                "namespace": string("The namespace whose answer held the cursor"),
+                "cursor": string("A hit's cursor, or an older_cursor or newer_cursor from a previous call"),
+                "direction": { "type": "string", "enum": ["around", "older", "newer"], "description": "Default around: the cursor's record and those on both sides" },
+                "page_size": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Records; default 10" },
+            }), &["namespace", "cursor"]),
+        }
     ])
 }
 

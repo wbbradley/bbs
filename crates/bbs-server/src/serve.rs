@@ -1769,6 +1769,113 @@ impl Bbs for Server {
         .await;
         self.0.protocol.finish(result)
     }
+
+    /// Find (D130): checked and planned under the lock, then every
+    /// namespace at once, this installation's searched in short steps and
+    /// the rest asked of their integrations' adapters. One namespace's
+    /// failure is its own outcome, never the call's.
+    async fn find(
+        &self,
+        req: Request<proto::FindRequest>,
+    ) -> Result<Response<proto::FindResponse>, Status> {
+        const RPC: &str = "find";
+        self.0.protocol.validate(req.metadata())?;
+        let result = async {
+            let peer = req.remote_addr().map(|addr| addr.ip());
+            let caller = Arc::new(caller(&req, self.0.require_human_token));
+            self.0.enforce_auth_rate(peer, &caller).await?;
+            let req = req.into_inner();
+            let c = caller.clone();
+            let plan = match self
+                .0
+                .call(move |conn| service::find::plan(conn, &c, &req))
+                .await
+            {
+                Ok(plan) => plan,
+                Err(status) => {
+                    self.0.record_auth_failure(peer, &status);
+                    self.0.warn_failed(RPC, &caller, &status).await;
+                    return Err(status);
+                }
+            };
+            let service::find::Plan { mut slots, asks } = plan;
+            let tasks: Vec<_> = asks
+                .into_iter()
+                .map(|a| {
+                    let state = self.0.clone();
+                    let task = tokio::spawn(async move {
+                        match a.target {
+                            service::find::Target::Local => {
+                                integration::search_local(state, a.query).await
+                            }
+                            service::find::Target::Remote(i) => {
+                                integration::remote_find(&state, &i, a.query).await
+                            }
+                        }
+                    });
+                    (a.slot, task)
+                })
+                .collect();
+            for (slot, task) in tasks {
+                let r = task.await.unwrap_or_else(|_| {
+                    service::find::not_asked(
+                        bbs_core::find::STORAGE_UNAVAILABLE,
+                        "the search failed".into(),
+                    )
+                });
+                service::find::fill(&mut slots[slot], &r);
+            }
+            Ok(Response::new(proto::FindResponse { namespaces: slots }))
+        }
+        .await;
+        self.0.protocol.finish(result)
+    }
+
+    /// A context read around a find hit, in the namespace that returned it.
+    async fn find_context(
+        &self,
+        req: Request<proto::FindContextRequest>,
+    ) -> Result<Response<proto::FindContextResponse>, Status> {
+        const RPC: &str = "find_context";
+        self.0.protocol.validate(req.metadata())?;
+        let result = async {
+            let peer = req.remote_addr().map(|addr| addr.ip());
+            let caller = Arc::new(caller(&req, self.0.require_human_token));
+            self.0.enforce_auth_rate(peer, &caller).await?;
+            let req = req.into_inner();
+            let c = caller.clone();
+            let plan = match self
+                .0
+                .call(move |conn| service::find::context_plan(conn, &c, &req))
+                .await
+            {
+                Ok(plan) => plan,
+                Err(status) => {
+                    self.0.record_auth_failure(peer, &status);
+                    self.0.warn_failed(RPC, &caller, &status).await;
+                    return Err(status);
+                }
+            };
+            let r = match plan {
+                service::find::ContextPlan::Done(r) => return Ok(Response::new(r)),
+                service::find::ContextPlan::Ask(service::find::Target::Local, q) => self
+                    .0
+                    .call(move |conn| Ok(service::find::context_local(conn, &q)))
+                    .await
+                    .unwrap_or_else(|s| bbs_core::hub_proto::msgproto_v1::FindContextResult {
+                        error_code: bbs_core::find::STORAGE_UNAVAILABLE.into(),
+                        detail: s.message().to_string(),
+                        ..Default::default()
+                    }),
+                service::find::ContextPlan::Ask(service::find::Target::Remote(i), q) => {
+                    integration::remote_find_context(&self.0, &i, q).await
+                }
+            };
+            Ok(Response::new(service::find::context_response(&r)))
+        }
+        .await;
+        self.0.protocol.finish(result)
+    }
 }
 
 #[cfg(test)]
