@@ -181,8 +181,9 @@ pub(crate) struct Shared {
     pub remote: Mutex<HashMap<String, RemoteQuery>>,
     /// The namespaces enrolled with the relay, as Hub's `Namespaces` lists
     /// them (trusted, enabled bindings), without BBS's own, sorted: sent to a
-    /// BBS whose hello lists namespaces.v1, again whenever it changes.
-    pub enrolled: watch::Sender<Vec<String>>,
+    /// BBS whose hello lists namespaces.v1, again whenever it changes. None
+    /// until the store has been read: an empty list always means none.
+    pub enrolled: watch::Sender<Option<Vec<String>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -259,20 +260,29 @@ pub(crate) fn relay_code(reason: &str) -> String {
 
 impl Shared {
     /// Recompute the enrolled namespaces from the trust store, telling BBS
-    /// if they changed. A store failure keeps the last list.
+    /// if they changed. A store failure keeps the last list (none before
+    /// the first good read).
     pub fn refresh_enrolled(&self) {
-        let bindings = match self.store().bindings() {
+        let read = self.store().bindings();
+        self.set_enrolled(read);
+    }
+
+    /// Set the enrolled namespaces from a read of the trust store's
+    /// bindings; a failed read changes nothing.
+    fn set_enrolled(&self, read: Result<Vec<crate::store::Binding>>) {
+        let bindings = match read {
             Ok(b) => b,
             Err(err) => {
                 tracing::warn!("listing enrolled namespaces: {err:#}");
                 return;
             }
         };
-        let list: Vec<String> = bindings
+        let list: Option<Vec<String>> = bindings
             .into_iter()
             .filter(|b| !b.disabled && b.namespace != self.s.namespace)
             .map(|b| b.namespace)
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
         self.enrolled.send_if_modified(|old| {
             let changed = *old != list;
             if changed {
@@ -684,7 +694,7 @@ impl Adapter {
                 bbs_find: AtomicBool::new(false),
                 finds: Mutex::new(HashMap::new()),
                 remote: Mutex::new(HashMap::new()),
-                enrolled: watch::Sender::new(Vec::new()),
+                enrolled: watch::Sender::new(None),
             }),
         })
         .inspect(|a: &Adapter| a.shared.refresh_enrolled())

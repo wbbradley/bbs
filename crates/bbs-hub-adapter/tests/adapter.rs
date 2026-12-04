@@ -3106,6 +3106,16 @@ async fn remote_finds_time_out_and_are_checked_first() {
 impl Bbs {
     /// The namespaces agent scout's default find asks, in order.
     async fn find_names(&self) -> Vec<String> {
+        self.find_default()
+            .await
+            .namespaces
+            .into_iter()
+            .map(|n| n.namespace)
+            .collect()
+    }
+
+    /// Agent scout's default find.
+    async fn find_default(&self) -> proto::FindResponse {
         let remote = backend::Remote::connect(
             &self.main.to_string(),
             service::Caller {
@@ -3122,10 +3132,6 @@ impl Bbs {
             })
             .await
             .unwrap()
-            .namespaces
-            .into_iter()
-            .map(|n| n.namespace)
-            .collect()
     }
 
     /// Wait until the default find asks `want`.
@@ -3351,5 +3357,48 @@ async fn a_bbs_without_namespaces_v1_hears_no_enrolled_list() {
     .await;
     until_pong(3).await;
     drop(peer);
+    adapter.stop().await.unwrap();
+}
+
+/// D130: the adapter sends a list only once it has read its enrolled set,
+/// so an empty list always means none are enrolled: a failed first read
+/// sends none, and BBS reports the enrolled namespaces unknown; a good,
+/// empty read sends an empty list, and BBS knows there are none.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_enrolled_list_is_sent_only_once_read() {
+    let w = World::new().await;
+    // A store whose bindings cannot be read.
+    drop(Store::open(&w.store, 0).unwrap());
+    rusqlite::Connection::open(&w.store)
+        .unwrap()
+        .execute_batch("ALTER TABLE bindings RENAME COLUMN disabled TO off")
+        .unwrap();
+    let adapter = w.adapter();
+    assert!(
+        timeout(WAIT, (adapter.bbs_ready)()).await.unwrap(),
+        "the adapter reaches BBS"
+    );
+    // Long enough for a list to have come, had one been sent.
+    tokio::time::sleep(QUIET).await;
+    let r = w.bbs.find_default().await;
+    assert_eq!(r.enrolled_unknown, ["hub"], "{r:?}");
+    adapter.stop().await.unwrap();
+
+    // A store with no bindings: an empty list, known.
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = Running::start(
+        settings(w.bbs.integration, w.relay.addr, &w.bbs.token, "bbs"),
+        &dir.path().join("adapter.db"),
+    );
+    let start = tokio::time::Instant::now();
+    loop {
+        let r = w.bbs.find_default().await;
+        if r.enrolled_unknown.is_empty() {
+            assert_eq!(r.namespaces.len(), 1, "{r:?}");
+            break;
+        }
+        assert!(start.elapsed() < WAIT, "BBS never heard the empty list");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     adapter.stop().await.unwrap();
 }

@@ -29,7 +29,7 @@ under the new package version and its publication date.
   asks every namespace enrolled with Hub's relay: `bbs-hub-adapter` now sends
   BBS that list (`namespaces.v1`) and its changes, and while a connected
   adapter has sent none, the result says the enrolled namespaces are unknown.
-  Vendored Hub protocol updated to hub 9fd6efd.
+  Vendored Hub protocol updated to hub 8022277.
 - Database schema 31 adds the find switch and indexes for group copies and
   blocker events, applied on first open. Earlier releases refuse schema 31,
   so back up first: rolling back means restoring that backup.

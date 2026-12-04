@@ -875,7 +875,9 @@ ID.
 `enrolled`: its trust store's enabled bindings, without BBS's own namespace,
 by name. It sends the list once BBS's stream is up, even when empty, from
 the store, so a restart need not wait for the relay, and again after any
-trust page changes it, on the control queue. The list is refreshed after
+trust page changes it, on the control queue. Nothing is sent until the
+store's bindings have been read, so an empty list always means none are
+enrolled; a later failed read keeps the last good list. The list is refreshed after
 every trust page, even one that fails part way, so bindings already applied
 still reach BBS. A BBS whose hello lacks `namespaces.v1` is never sent one.
 

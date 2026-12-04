@@ -220,20 +220,24 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
 pub const NAMESPACES: &str = "namespaces.v1";
 
 /// Send BBS the enrolled namespaces now and again whenever they change, on
-/// the control queue, waiting for room; ends only with the stream.
+/// the control queue, waiting for room; ends only with the stream. Nothing
+/// is sent until the trust store has been read, so an empty list always
+/// means none are enrolled.
 async fn enrolled(shared: &Arc<Shared>, tx: &link::Sender<pb::AdapterFrame>) -> Result<()> {
     let mut changes = shared.enrolled.subscribe();
     loop {
         let namespaces = changes.borrow_and_update().clone();
-        let Some(permit) = tx.reserve_control().await else {
-            return Ok(());
-        };
-        let item = Item {
-            frame: frame(Out::Enrolled(pb::EnrolledNamespaces { namespaces })),
-            claim: None,
-        };
-        if permit.send(item).is_err() {
-            return Ok(());
+        if let Some(namespaces) = namespaces {
+            let Some(permit) = tx.reserve_control().await else {
+                return Ok(());
+            };
+            let item = Item {
+                frame: frame(Out::Enrolled(pb::EnrolledNamespaces { namespaces })),
+                claim: None,
+            };
+            if permit.send(item).is_err() {
+                return Ok(());
+            }
         }
         if changes.changed().await.is_err() {
             return std::future::pending().await;

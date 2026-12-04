@@ -33,8 +33,10 @@ message BbsHello {
 // D130, namespaces.v1: the namespaces enrolled with the relay, as Hub's
 // Namespaces lists them (trusted, enabled bindings), without BBS's own.
 // An adapter that supports this lists namespaces.v1 in AdapterHello. It
-// sends the whole list, even when empty, once after BbsHello and again
-// whenever it changes; each list replaces the last. BBS's find asks these by
+// sends a list only once it has read its enrolled set, so an empty list
+// always means none are enrolled, never that the read failed. It sends the
+// whole list after BbsHello as soon as it has one, and again whenever it
+// changes; each list replaces the last. BBS's find asks these by
 // default, and when a connected integration has sent no list (its adapter
 // lacks namespaces.v1, or the first list has not arrived) BBS's find says so
 // in its result instead of reporting only its own namespace.
