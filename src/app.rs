@@ -397,6 +397,42 @@ async fn dispatch(backend: &mut Backend, command: Command) -> Result<String> {
                 format_agents(&r)
             }
         }
+        Command::Find {
+            terms,
+            namespaces,
+            participants,
+            since,
+            until,
+            page_size,
+            page_token,
+        } => {
+            let req = crate::headless::find::request(&serde_json::json!({
+                "terms": terms,
+                "namespaces": namespaces,
+                "participants": participants,
+                "since": since,
+                "until": until,
+                "page_size": page_size,
+                "page_token": page_token,
+            }))?;
+            let resp = backend.find(req.clone()).await?;
+            crate::headless::find::text(&req, &resp)
+        }
+        Command::FindContext {
+            namespace,
+            direction,
+            page_size,
+            cursor,
+        } => {
+            let req = crate::headless::find::context_request(&serde_json::json!({
+                "namespace": namespace,
+                "direction": direction,
+                "page_size": page_size,
+                "cursor": cursor,
+            }))?;
+            let resp = backend.find_context(req.clone()).await?;
+            crate::headless::find::text_context(&req, &resp)
+        }
         Command::Directory {
             namespace,
             alias,

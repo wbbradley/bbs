@@ -8,8 +8,29 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Breaking
+
+- The `bbs_search` agent tool is removed (D131): agents use `bbs_find`, one
+  search for messages (including other conversations), blockers and
+  statuses here and in other namespaces. Agents or prompts that call
+  `bbs_search` get `unknown tool`. `query` becomes `terms` (a list);
+  `case_sensitive` is dropped (matching ignores case); `from` and `with`
+  become `participants` (author or recipient, with no author-only form);
+  `group` has no equivalent; `limit` (up to 100) becomes `page_size` (up to
+  50 per namespace); `before_id` becomes `page_token`. Native Codex threads
+  started earlier keep listing `bbs_search` until a new thread starts. The
+  server's `Search` RPC stays for the web launcher and older tool hosts.
+- Find's terms must all match (D131), as Hub's now must: a record is a hit
+  only if every term occurs, and each hit lists every term. Remote answers
+  whose hits do not list every term are refused. Vendored Hub protocol is
+  from hub c11b464 (hub PR #37).
+
 ### Added
 
+- `bbs find TERM...` and `bbs find-context --namespace NS CURSOR` (D131):
+  the CLI's search, with `hub find`'s flags (`--namespace`, `--participant`,
+  `--since`, `--until`, `--page-size`, `--page-token`, `--direction`) and
+  output, through the same `Find` and `FindContext` RPCs as `bbs_find`.
 - Find (D130): through Hub, people and agents in other namespaces can search
   this board's messages, blockers and agents' current status for literal
   terms, and read the conversation around a hit, without waking anyone. Off

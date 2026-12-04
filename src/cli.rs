@@ -232,6 +232,53 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Search messages (including other conversations), blockers and
+    /// statuses here and in other namespaces for literal terms that must all
+    /// occur, ignoring case, newest first, without waking anyone (D130,
+    /// D131). Prints each namespace's outcome, then each hit with an excerpt
+    /// and a cursor for `bbs find-context`.
+    Find {
+        /// Literal terms (1 to 16); a record must contain every one.
+        #[arg(required = true, num_args = 1..)]
+        terms: Vec<String>,
+        /// A namespace to search (repeatable; default: this board, then every
+        /// namespace enrolled with the relay).
+        #[arg(long = "namespace", value_name = "NS")]
+        namespaces: Vec<String>,
+        /// Only records written or received by ENTITY[@NS] or an entity under
+        /// it (repeatable; a bare ENTITY is on this board).
+        #[arg(long = "participant", value_name = "ENTITY")]
+        participants: Vec<String>,
+        /// From this time: RFC 3339, a date, or a duration before now such as
+        /// 7d (default: 14 days before --until).
+        #[arg(long)]
+        since: Option<String>,
+        /// Before this time (default: now).
+        #[arg(long)]
+        until: Option<String>,
+        /// Hits per namespace (default 10, at most 50).
+        #[arg(long)]
+        page_size: Option<u32>,
+        /// Continue from a printed next_page_token (with exactly one
+        /// --namespace, the same terms and an absolute --since/--until).
+        #[arg(long)]
+        page_token: Option<String>,
+    },
+    /// Read the stored records around a `bbs find` hit, such as the rest of
+    /// its conversation, without waking anyone.
+    FindContext {
+        /// The namespace whose answer held the cursor.
+        #[arg(long)]
+        namespace: String,
+        /// older, newer or around.
+        #[arg(long, default_value = "around", value_parser = ["older", "newer", "around"])]
+        direction: String,
+        /// Records (default 10, at most 50).
+        #[arg(long)]
+        page_size: Option<u32>,
+        /// A hit's cursor, or an older_cursor or newer_cursor.
+        cursor: String,
+    },
     /// List the entities another namespace (such as Hub) publishes, or look
     /// one up, through the server's Hub integration. Each line starts with
     /// the `id:ENTITY@NAMESPACE` that `bbs send --to` accepts.

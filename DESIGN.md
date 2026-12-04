@@ -534,7 +534,8 @@ since the member its copy reached is not the message's recipient),
 event: an answered blocker sorts, pages and falls in the window at its
 answer) and `bbs.status` (each live agent's current status). Delivery errors
 and retired agents' statuses are never hits. Tool activity is never searched. Terms are literal and
-case-insensitive, and any term matches (`search::Matcher::any_of`); hits are
+case-insensitive, and every term must match (D131, `search::Matcher::all_of`;
+D130 had any term); hits are
 newest first across the three by stored time, in a window that defaults to
 the 14 days before `until` (or now). A participant matches the author,
 recipient or `via`, and covers the entities under it. A find runs beside the
@@ -556,8 +557,15 @@ either end returns no records and the query's cursor for the way back.
 Records leave `related` empty for now; a later step may fill it (replies,
 a blocker's answer).
 
+**One search (D131).** Find is agents' and the CLI's only search:
+`bbs_search` is gone, and its matcher's every-term rule is now find's. The
+`Search` RPC (`message-search.v1`) stays, unchanged, for the web launcher's
+message search and for older tool hosts; nothing in the CLI or the tools
+calls it.
+
 **`bbs_find` (D130 step 6).** The `Find` and `FindContext` RPCs (capability
-`find.v1`; the `bbs_find` and `bbs_find_context` tools) are a local caller's
+`find.v1`; the `bbs_find` and `bbs_find_context` tools, and `bbs find` and
+`bbs find-context`) are a local caller's
 find, as Hub's `Find` is. The request is checked first (12 KiB encoded,
 Hub's query bounds, valid and distinct namespace names, a page token only
 with exactly one namespace): any failure is `INVALID_ARGUMENT` and nothing
@@ -929,7 +937,8 @@ must be the one asked, the record signed by its subject, a payload of at most
 16 KiB bound to the query's hash, with a result. Then the result must pass
 `CheckResult`/`CheckContextResult` measured on its bytes as received (field 3
 of the answer payload), which must be its minimal encoding (fields the
-adapter does not know count, as Go's `proto.Size` counts them). Failures are
+adapter does not know count, as Go's `proto.Size` counts them); since D131
+each hit must list every term. Failures are
 the adapter's own `route_not_authorized` or `invalid_signature`, as for
 directory answers, and `invalid_message` for a result out of bounds. The
 relay's refusal passes its code on (`home_offline` when it has none), a

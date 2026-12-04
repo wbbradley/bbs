@@ -5,7 +5,7 @@ mod acp;
 mod codex;
 mod context;
 mod effort;
-mod find;
+pub(crate) mod find;
 mod goal;
 mod harness;
 mod input;

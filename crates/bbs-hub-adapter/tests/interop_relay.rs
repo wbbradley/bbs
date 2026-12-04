@@ -475,10 +475,11 @@ async fn messages_and_directory_round_trip_with_go_hub() {
         other => panic!("BBS's find of hub failed: {other}: {}", result.detail),
     }
     // bbs_find (D130 step 6): this namespace searched here, hub through the
-    // adapter and the relay, each its own outcome.
+    // adapter and the relay, each its own outcome. D131: every hit holds
+    // every term, here and in Hub's answer (which the adapter checks).
     let found = remote
         .find(proto::FindRequest {
-            terms: vec!["hello from go".into()],
+            terms: vec!["HELLO".into(), "from go".into()],
             ..Default::default()
         })
         .await
@@ -497,6 +498,9 @@ async fn messages_and_directory_round_trip_with_go_hub() {
     let here = service::find::result_of(&found.namespaces[0]);
     assert!(!here.hits.is_empty(), "{here:?}");
     let hub = service::find::result_of(&found.namespaces[1]);
+    for h in here.hits.iter().chain(&hub.hits) {
+        assert_eq!(h.matched_terms, [0, 1], "{h:?}");
+    }
     match found.namespaces[1].outcome() {
         proto::FindOutcome::Complete
         | proto::FindOutcome::More
