@@ -826,9 +826,11 @@ that fails a check gets a `FindUnavailable` with the reason (a store failure
 is `invalid_signature`), and one for another namespace `namespace_unknown`.
 BBS is then asked `local_find_query` or `local_find_context_query` beside the
 relay reader, under the query's own ID, so the result BBS fits to
-`max_text_bytes` is the one that is signed; a second query with an ID already
-waiting is refused `queue_full`, as are more than 128 waiting at once or a
-full BBS stream. With BBS not connected the refusal is `home_offline` (BBS,
+`max_text_bytes` is the one that is signed. Query IDs are therefore expected
+to be unique, as Hub's random ones are: a second query with an ID already
+waiting, from any requester, is refused `queue_full`, as are more than 128
+waiting at once or a full BBS stream. When BBS's stream ends, every directory
+and find query waiting on it is answered `home_offline` at once. With BBS not connected the refusal is `home_offline` (BBS,
 the home, is offline; as for a directory query), and with a BBS whose hello
 lacks `find.v1` it is `find_unsupported`. BBS's result is signed as a
 `FindAnswer` or `FindContextAnswer` bound to the query's record hash, for
@@ -859,7 +861,9 @@ the adapter's own `route_not_authorized` or `invalid_signature`, as for
 directory answers, and `invalid_message` for a result out of bounds. The
 relay's refusal passes its code on (`home_offline` when it has none), a
 closed or absent relay stream is `relay_unavailable`, and the deadline
-passing is `find_timeout`. BBS gets every result under its own query ID.
+passing is `find_timeout`. The destination's own `error_code` passes
+through as a reason code (`rejected` when it is not one), and BBS gets every
+result under its own query ID.
 
 **Streams.** The relay stream sends its hello, pages trust from the relay
 (the configured trust source, by Hub's design), claims the route with a

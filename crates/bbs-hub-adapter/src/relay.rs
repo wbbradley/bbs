@@ -1143,7 +1143,7 @@ impl Session {
         let Some(hash) = sign::hash(&rec) else {
             return;
         };
-        let mut result = match shared.local_find(q.clone(), deadline).await {
+        let result = match shared.local_find(q.clone(), deadline).await {
             Ok(Some(result)) => result,
             Ok(None) => {
                 tracing::info!(
@@ -1164,17 +1164,7 @@ impl Session {
                 return;
             }
         };
-        if let Err(e) = q.check_result(&result, &result.encode_to_vec()) {
-            tracing::warn!(
-                query = query_id,
-                "BBS's {} result is out of bounds: {e}",
-                Q::WHAT
-            );
-            result = q.failed(
-                verify::INVALID_MESSAGE,
-                format!("the home's result is out of bounds: {e}"),
-            );
-        }
+        let result = find::within_bounds(&q, result);
         let answer = Q::answer(hash.to_vec(), shared.s.namespace.clone(), result);
         let signed = sign::sign(&shared.s.key, Q::ANSWER_KIND, answer.encode_to_vec());
         self.send(Q::answer_frame(signed, shared.s.credential.clone()));
@@ -1542,10 +1532,13 @@ const DEFAULT_FIND_WAIT: i64 = 10_000_000;
 /// once it is verified: signed by a host of that namespace, bound to this
 /// query, and within the query's bounds as received. Every failure is a
 /// result with an error code (the relay's, or `find_unsupported`,
-/// `relay_unavailable`, `find_timeout`, `queue_full`, `invalid_argument`,
-/// and `invalid_signature`, `route_not_authorized` or `invalid_message`
-/// when the answer fails verification here), never an empty result. The
-/// result carries BBS's query ID.
+/// `relay_unavailable`, `find_timeout`, `queue_full`, `invalid_argument`;
+/// when the answer fails verification here, `route_not_authorized` for a
+/// signer that does not host the namespace and `invalid_signature` for every
+/// other failure, an undecodable answer included, as for directory answers;
+/// and `invalid_message` for a verified result out of bounds), never an
+/// empty result. The destination's own `error_code` passes through as a
+/// reason code (`code`). The result carries BBS's query ID.
 pub(crate) async fn remote_find<Q: Query>(shared: &Shared, mut q: Q) -> Q::Result {
     let bbs_query = q.query_id().to_string();
     let failed = |code_: &str, detail: &str| {
@@ -1683,6 +1676,7 @@ pub(crate) async fn remote_find<Q: Query>(shared: &Shared, mut q: Q) -> Q::Resul
         );
     }
     Q::set_result_id(&mut result, bbs_query);
+    Q::normalize_error(&mut result);
     result
 }
 

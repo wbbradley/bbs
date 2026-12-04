@@ -422,10 +422,14 @@ impl Shared {
     /// Ask BBS for its answer to a verified Hub find query of either kind,
     /// by `deadline` (Unix micros). BBS is asked under the query's own ID,
     /// so its result is measured against the text cap with the bytes that
-    /// will be signed; a second query with an ID already waiting is
-    /// refused. A refusal is what the query's FindUnavailable says: BBS is
+    /// will be signed (BBS echoes the ID, so the wait cannot be keyed by
+    /// anything else without changing those bytes). Query IDs are therefore
+    /// expected to be unique, as Hub's random 22-character IDs are: a second
+    /// query with an ID already waiting, from any requester, is refused
+    /// `queue_full` until the first is answered. A refusal is what the query's FindUnavailable says: BBS is
     /// not connected (`home_offline`), lacks find.v1 (`find_unsupported`)
-    /// or is full (`queue_full`). None when BBS does not answer in time:
+    /// or is full (`queue_full`), or BBS's stream closed while it waited
+    /// (`home_offline`). None when BBS does not answer in time:
     /// the asker then times out.
     pub async fn local_find<Q: Query>(
         &self,
@@ -477,8 +481,30 @@ impl Shared {
         }
         let wait = Duration::from_micros((deadline - now_micros()).max(0) as u64);
         match tokio::time::timeout(wait, rx).await {
+            Ok(Ok(Found::Offline)) => Err((
+                verify::HOME_OFFLINE,
+                "BBS's stream closed before it answered".into(),
+            )),
             Ok(Ok(found)) => Ok(Q::take(found)),
             _ => Ok(None),
+        }
+    }
+
+    /// BBS's stream has ended: answer every Hub directory and find query
+    /// waiting on it `home_offline` (BBS, the home, is offline), as Hub's
+    /// `failQueries` ends queries that depended on a closed stream.
+    pub fn bbs_gone(&self) {
+        let finds = std::mem::take(&mut *lock(&self.finds));
+        let directory = std::mem::take(&mut *lock(&self.directory));
+        for (_, (_, waiter)) in finds {
+            let _ = waiter.send(Found::Offline);
+        }
+        for (_, waiter) in directory {
+            let _ = waiter.send(mp::DirectoryResult {
+                error_code: verify::HOME_OFFLINE.to_string(),
+                detail: "BBS's stream closed".to_string(),
+                ..Default::default()
+            });
         }
     }
 
@@ -682,6 +708,13 @@ impl Adapter {
             let shared = shared.clone();
             Box::pin(async move { crate::relay::remote_find(&shared, q).await })
         }
+    }
+
+    /// How many directory and find queries wait on the relay: for tests.
+    #[doc(hidden)]
+    pub fn remote_waiting(&self) -> impl Fn() -> usize + Send + Sync + 'static {
+        let shared = self.shared.clone();
+        move || lock(&shared.remote).len()
     }
 
     /// Wait until the relay stream whose hello carried `connection` is ready

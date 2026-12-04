@@ -176,6 +176,11 @@ fn check_outcome(code: &str, detail: &str) -> Result<(), String> {
 /// length of its normalized encoding (unknown fields kept, as Go's
 /// `proto.Size` counts them), and that length with the first record's
 /// excerpt removed (`list`, then `record` inside it if given).
+///
+/// One difference from Go remains: Go keeps an unknown field's raw bytes,
+/// while this re-encodes it, so an unknown field written with a padded
+/// varint fails the minimal-encoding check here and passes in Go. Real
+/// encoders never pad, so this is accepted.
 fn sizes(
     name: &str,
     raw: &[u8],
@@ -311,6 +316,26 @@ pub fn result_bytes(payload: &[u8]) -> &[u8] {
     wire::field(payload, 3).unwrap_or_default()
 }
 
+/// BBS's result for `q`, or, if the asker would refuse it as out of bounds
+/// (Hub's `CheckResult`), a failure in its place: sending it anyway would
+/// only earn an opaque rejection at the asker.
+pub(crate) fn within_bounds<Q: Query>(q: &Q, result: Q::Result) -> Q::Result {
+    match q.check_result(&result, &result.encode_to_vec()) {
+        Ok(()) => result,
+        Err(e) => {
+            tracing::warn!(
+                query = q.query_id(),
+                "BBS's {} result is out of bounds: {e}",
+                Q::WHAT
+            );
+            q.failed(
+                verify::INVALID_MESSAGE,
+                format!("the home's result is out of bounds: {e}"),
+            )
+        }
+    }
+}
+
 /// A find query of either kind, with everything the relay side needs to
 /// check, ask, answer and verify it.
 pub(crate) trait Query: Schema + Clone + Send + 'static {
@@ -336,6 +361,15 @@ pub(crate) trait Query: Schema + Clone + Send + 'static {
     /// A failed result for BBS's query `query_id`.
     fn error(query_id: String, code: String, detail: String) -> Self::Result;
     fn set_result_id(r: &mut Self::Result, id: String);
+    fn error_code_mut(r: &mut Self::Result) -> &mut String;
+    /// The destination's error code as a reason code: its own when well
+    /// formed, else `rejected` (as `remote_directory` passes codes on).
+    fn normalize_error(r: &mut Self::Result) {
+        let e = Self::error_code_mut(r);
+        if !e.is_empty() {
+            *e = crate::adapter::code(e);
+        }
+    }
     fn error_code(r: &Self::Result) -> &str;
     /// A result of any kind as this kind's, if it is.
     fn take(r: Found) -> Option<Self::Result>;
@@ -353,11 +387,13 @@ pub(crate) trait Query: Schema + Clone + Send + 'static {
     fn remote(r: Self::Result) -> Out;
 }
 
-/// BBS's result for a find of either kind.
+/// BBS's result for a find of either kind, or word that BBS's stream
+/// closed before it answered.
 #[derive(Debug)]
 pub(crate) enum Found {
     Find(mp::FindResult),
     Context(mp::FindContextResult),
+    Offline,
 }
 
 impl Query for mp::FindQuery {
@@ -404,6 +440,9 @@ impl Query for mp::FindQuery {
             ..Default::default()
         }
     }
+    fn error_code_mut(r: &mut mp::FindResult) -> &mut String {
+        &mut r.error_code
+    }
     fn set_result_id(r: &mut mp::FindResult, id: String) {
         r.query_id = id;
     }
@@ -413,7 +452,7 @@ impl Query for mp::FindQuery {
     fn take(r: Found) -> Option<mp::FindResult> {
         match r {
             Found::Find(r) => Some(r),
-            Found::Context(_) => None,
+            Found::Context(_) | Found::Offline => None,
         }
     }
     fn query_frame(query: mp::SignedRecord, credential: mp::SignedRecord) -> F {
@@ -496,6 +535,9 @@ impl Query for mp::FindContextQuery {
             ..Default::default()
         }
     }
+    fn error_code_mut(r: &mut mp::FindContextResult) -> &mut String {
+        &mut r.error_code
+    }
     fn set_result_id(r: &mut mp::FindContextResult, id: String) {
         r.query_id = id;
     }
@@ -505,7 +547,7 @@ impl Query for mp::FindContextQuery {
     fn take(r: Found) -> Option<mp::FindContextResult> {
         match r {
             Found::Context(r) => Some(r),
-            Found::Find(_) => None,
+            Found::Find(_) | Found::Offline => None,
         }
     }
     fn query_frame(query: mp::SignedRecord, credential: mp::SignedRecord) -> F {
@@ -722,6 +764,30 @@ mod tests {
         let mut unknown = ok.encode_to_vec();
         wire::put_bytes(&mut unknown, 99, b"later");
         assert_eq!(check_result(&q, &ok, &unknown), Ok(()));
+    }
+
+    #[test]
+    fn a_result_out_of_bounds_is_answered_as_a_failure() {
+        let mut q = query();
+        q.max_text_bytes = 200;
+        let ok = mp::FindResult {
+            query_id: "q1".into(),
+            hits: vec![hit("alpha")],
+            ..Default::default()
+        };
+        assert_eq!(within_bounds(&q, ok.clone()), ok);
+        let big = mp::FindResult {
+            query_id: "q1".into(),
+            hits: vec![hit(&"a".repeat(150)), hit(&"b".repeat(150))],
+            ..Default::default()
+        };
+        let failed = within_bounds(&q, big);
+        assert_eq!(
+            (failed.query_id.as_str(), failed.error_code.as_str()),
+            ("q1", "invalid_message")
+        );
+        assert!(failed.hits.is_empty());
+        assert_eq!(check(&q, &failed), Ok(()), "the failure itself fits");
     }
 
     #[test]

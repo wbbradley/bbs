@@ -196,7 +196,7 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
         result
     }
     .await;
-    shared.bbs.send_if_modified(|bbs| {
+    let ours = shared.bbs.send_if_modified(|bbs| {
         let ours = bbs.as_ref().is_some_and(|b| b.same(&tx));
         if ours {
             *bbs = None;
@@ -204,6 +204,13 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
         ours
     });
     tx.close();
+    // Hub's queries waiting on this stream can have no answer now: they are
+    // answered home_offline at once, not left to time out. After the close,
+    // so one that registers later finds the stream closed. A stream already
+    // superseded leaves the waiters to its successor.
+    if ours {
+        shared.bbs_gone();
+    }
     result
 }
 
@@ -1246,6 +1253,50 @@ mod tests {
         }
         s.find_answered("f3", Found::Context(Default::default()));
         assert!(matches!(asking.await.unwrap(), Ok(None)));
+    }
+
+    /// When BBS's stream ends, Hub's queries waiting on it are answered
+    /// home_offline at once, not left to their deadline.
+    #[tokio::test]
+    async fn queries_waiting_on_bbs_end_with_its_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = adapter(&dir);
+        let s = a.shared.clone();
+        let (tx, _frames) = link::channel::<pb::AdapterFrame>(QUEUE, s.settle());
+        s.bbs.send_replace(Some(tx));
+        s.bbs_find.store(true, std::sync::atomic::Ordering::Release);
+        let deadline = now_micros() + 30_000_000;
+        let find = tokio::spawn({
+            let s = s.clone();
+            async move {
+                let q = mp::FindQuery {
+                    query_id: "f1".into(),
+                    ..Default::default()
+                };
+                s.local_find(q, deadline).await
+            }
+        });
+        let directory = tokio::spawn({
+            let s = s.clone();
+            async move { s.local_directory(Default::default(), deadline).await }
+        });
+        while s.finds.lock().unwrap().is_empty() || s.directory.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        s.bbs_gone();
+        let found = timeout_soon(find).await;
+        assert_eq!(found.unwrap_err().0, "home_offline");
+        let listed = timeout_soon(directory).await.unwrap();
+        assert_eq!(listed.error_code, "home_offline");
+        assert!(s.finds.lock().unwrap().is_empty());
+        assert!(s.directory.lock().unwrap().is_empty());
+    }
+
+    async fn timeout_soon<T>(t: tokio::task::JoinHandle<T>) -> T {
+        tokio::time::timeout(Duration::from_secs(2), t)
+            .await
+            .expect("answered at once")
+            .unwrap()
     }
 
     #[test]

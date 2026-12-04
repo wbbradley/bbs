@@ -527,6 +527,8 @@ struct Running {
     /// Ask the relay a find or context query as BBS's stream would.
     find: AskFind,
     context: AskContext,
+    /// How many queries wait on the relay.
+    waiting: std::sync::Arc<dyn Fn() -> usize + Send + Sync>,
     ready: Ready,
     bbs_ready: BbsReady,
 }
@@ -541,6 +543,7 @@ impl Running {
         let ask: Ask = std::sync::Arc::new(adapter.remote_directory_asker());
         let find: AskFind = std::sync::Arc::new(adapter.remote_find_asker());
         let context: AskContext = std::sync::Arc::new(adapter.remote_find_context_asker());
+        let waiting = std::sync::Arc::new(adapter.remote_waiting());
         let ready: Ready = std::sync::Arc::new(adapter.relay_ready());
         let bbs_ready: BbsReady = std::sync::Arc::new(adapter.bbs_ready());
         let (stop, stopped) = oneshot::channel::<()>();
@@ -553,6 +556,7 @@ impl Running {
             ask,
             find,
             context,
+            waiting,
             ready,
             bbs_ready,
         }
@@ -2892,6 +2896,88 @@ async fn remote_finds_are_signed_and_their_answers_verified() {
                 })
             }),
         ),
+        // A signer whose credential lacks HOST_NAMESPACE.
+        (
+            "route_not_authorized",
+            Box::new(|hash, id| {
+                hub_find_answer(
+                    hash,
+                    "hub",
+                    mp::FindResult {
+                        query_id: id,
+                        ..Default::default()
+                    },
+                    HUB_INSTALLATION,
+                    credential_with(
+                        HUB_AUTHORITY,
+                        "hub",
+                        HUB_INSTALLATION,
+                        &[mp::InstallationPermission::AssertSenders],
+                    ),
+                )
+            }),
+        ),
+        // Correctly signed by a host of bbs, for bbs: not the namespace asked.
+        (
+            "invalid_signature",
+            Box::new(|hash, id| {
+                hub_find_answer(
+                    hash,
+                    "bbs",
+                    mp::FindResult {
+                        query_id: id,
+                        ..Default::default()
+                    },
+                    BBS_INSTALLATION,
+                    credential(BBS_AUTHORITY, "bbs", "bbs-1", BBS_INSTALLATION),
+                )
+            }),
+        ),
+        // A result that is not minimally encoded as it arrives.
+        (
+            "invalid_message",
+            Box::new(|hash, id| {
+                let mut result = mp::FindResult {
+                    query_id: id,
+                    ..Default::default()
+                }
+                .encode_to_vec();
+                // Field 5 (searched_since) as a 10-byte varint zero.
+                result.extend_from_slice(&[
+                    0x28, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0,
+                ]);
+                let mut payload = Vec::new();
+                bbs_hub_adapter::wire::put_bytes(&mut payload, 1, &hash);
+                bbs_hub_adapter::wire::put_bytes(&mut payload, 2, b"hub");
+                bbs_hub_adapter::wire::put_bytes(&mut payload, 3, &result);
+                F::FindAnswer(mp::FederatedFindAnswer {
+                    answer: Some(sign::sign(
+                        &key(HUB_INSTALLATION),
+                        mp::RecordKind::FindAnswer,
+                        payload,
+                    )),
+                    credential: Some(hub_credential()),
+                })
+            }),
+        ),
+        // The destination's error code, when not a reason code, reaches BBS
+        // as `rejected`.
+        (
+            "rejected",
+            Box::new(|hash, id| {
+                hub_find_answer(
+                    hash,
+                    "hub",
+                    mp::FindResult {
+                        query_id: id,
+                        error_code: "Not A Code!".into(),
+                        ..Default::default()
+                    },
+                    HUB_INSTALLATION,
+                    hub_credential(),
+                )
+            }),
+        ),
     ];
     for (n, (want, answer)) in cases.into_iter().enumerate() {
         let id = format!("b{}", n + 2);
@@ -2908,6 +2994,7 @@ async fn remote_finds_are_signed_and_their_answers_verified() {
             "{result:?}"
         );
         assert!(result.hits.is_empty());
+        assert_eq!((adapter.waiting)(), 0, "nothing left waiting");
     }
 
     // The relay's refusal.
@@ -2977,6 +3064,7 @@ async fn remote_finds_time_out_and_are_checked_first() {
         .expect("by the deadline")
         .unwrap();
     assert_eq!(result.error_code, "find_timeout", "{result:?}");
+    assert_eq!((adapter.waiting)(), 0, "nothing left waiting");
 
     let mut other = bbs_find("b2");
     other
@@ -2998,5 +3086,18 @@ async fn remote_finds_time_out_and_are_checked_first() {
     empty.terms.clear();
     assert_eq!((adapter.find)(empty).await.error_code, "invalid_argument");
     assert!(peer.quiet().await.is_none());
+
+    // The relay stream closes while a find waits on it.
+    let mut q = bbs_find("b5");
+    q.deadline_unix_micros = now_micros() + 20_000_000;
+    let pending = tokio::spawn((adapter.find)(q));
+    find_asked(&mut peer).await;
+    drop(peer);
+    let result = timeout(Duration::from_secs(5), pending)
+        .await
+        .expect("at once, not at the deadline")
+        .unwrap();
+    assert_eq!(result.error_code, "relay_unavailable", "{result:?}");
+    assert_eq!((adapter.waiting)(), 0, "nothing left waiting");
     adapter.stop().await.unwrap();
 }
