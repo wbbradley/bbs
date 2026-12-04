@@ -497,9 +497,17 @@ impl Session {
         self.dispatch().await
     }
 
-    /// Page trust from the relay and apply it. Cached trust stays usable if
-    /// this fails.
+    /// Page trust from the relay and apply it; only once every page has
+    /// applied is the enrolled list refreshed, so BBS never hears a partial
+    /// one. Cached trust stays usable if this fails.
     async fn refresh_trust(&self, namespace: &str) -> Result<()> {
+        self.read_trust(namespace).await?;
+        // A whole read can start the list; a change only updates one.
+        self.shared.refresh_enrolled(namespace.is_empty());
+        Ok(())
+    }
+
+    async fn read_trust(&self, namespace: &str) -> Result<()> {
         let mut token = Vec::new();
         for _ in 0..MAX_TRUST_PAGES {
             let id = new_id();
@@ -528,15 +536,7 @@ impl Session {
         bail!("the relay's trust pages did not end")
     }
 
-    /// Apply a trust page, then refresh the enrolled list: always, so
-    /// bindings applied before a failing step still reach BBS.
     fn apply_trust(&self, page: &mp::TrustPage) -> Result<()> {
-        let applied = self.apply_trust_page(page);
-        self.shared.refresh_enrolled();
-        applied
-    }
-
-    fn apply_trust_page(&self, page: &mp::TrustPage) -> Result<()> {
         let now = now_micros();
         let store = self.shared.store();
         for b in &page.bindings {

@@ -3192,10 +3192,15 @@ async fn bbs_hears_the_enrolled_namespaces_and_their_changes() {
     }))
     .await;
     w.bbs.finds_in(&["bbs", "hub"]).await;
-    // A new BBS stream hears the list at once, from the store, before the
-    // relay is asked again.
+    // A restarted adapter sends nothing from its store: only after this
+    // run's first complete trust read.
     adapter.stop().await.unwrap();
+    drop(peer);
     let adapter = w.adapter();
+    assert!(timeout(WAIT, (adapter.bbs_ready)()).await.unwrap());
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(w.bbs.find_default().await.enrolled_unknown, ["hub"]);
+    let peer = w.relay.accept(&adapter).await;
     w.bbs.finds_in(&["bbs", "hub"]).await;
     drop(peer);
     adapter.stop().await.unwrap();
@@ -3269,17 +3274,28 @@ impl FakeBbs {
 }
 
 /// D130: the adapter lists namespaces.v1, and sends a BBS that lists it the
-/// enrolled list right after the hellos, even when it is empty.
+/// enrolled list once trust is read in full, even when it is empty.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_adapter_sends_an_empty_enrolled_list_at_once() {
+async fn the_adapter_sends_an_empty_enrolled_list_after_a_complete_read() {
     let (bbs_addr, mut conns) = FakeBbs::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let relay = Relay::start().await;
+    let mut relay = Relay::start().await;
     let adapter = Running::start(
         settings(bbs_addr, relay.addr, "t", "bbs"),
         &dir.path().join("adapter.db"),
     );
     let (mut rx, _tx) = FakeBbs::accept(&mut conns, &["find.v1", "namespaces.v1"]).await;
+    // Only BBS's own namespace is trusted: none are enrolled.
+    let mut peer = relay.open().await;
+    let F::TrustQuery(q) = peer.next().await else {
+        panic!("a trust query");
+    };
+    peer.send(F::TrustPage(mp::TrustPage {
+        query_id: q.query_id,
+        bindings: vec![binding("bbs", BBS_AUTHORITY)],
+        ..Default::default()
+    }))
+    .await;
     loop {
         let f = timeout(WAIT, rx.message()).await.unwrap().unwrap().unwrap();
         match f.payload.expect("a payload") {
@@ -3291,6 +3307,7 @@ async fn the_adapter_sends_an_empty_enrolled_list_at_once() {
             other => panic!("expected the enrolled list, got {other:?}"),
         }
     }
+    drop(peer);
     adapter.stop().await.unwrap();
 }
 
@@ -3360,45 +3377,56 @@ async fn a_bbs_without_namespaces_v1_hears_no_enrolled_list() {
     adapter.stop().await.unwrap();
 }
 
-/// D130: the adapter sends a list only once it has read its enrolled set,
-/// so an empty list always means none are enrolled: a failed first read
-/// sends none, and BBS reports the enrolled namespaces unknown; a good,
-/// empty read sends an empty list, and BBS knows there are none.
+/// D130: a list is never partial. Nothing is sent until a trust read from
+/// the relay has applied every page: page 1 applying and page 2 failing
+/// sends nothing (BBS reports the enrolled namespaces unknown), and on a
+/// later read the same failure leaves the last complete list standing.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_enrolled_list_is_sent_only_once_read() {
-    let w = World::new().await;
-    // A store whose bindings cannot be read.
-    drop(Store::open(&w.store, 0).unwrap());
-    rusqlite::Connection::open(&w.store)
-        .unwrap()
-        .execute_batch("ALTER TABLE bindings RENAME COLUMN disabled TO off")
-        .unwrap();
+async fn only_a_complete_trust_read_sends_the_enrolled_list() {
+    let mut w = World::new().await;
     let adapter = w.adapter();
-    assert!(
-        timeout(WAIT, (adapter.bbs_ready)()).await.unwrap(),
-        "the adapter reaches BBS"
-    );
-    // Long enough for a list to have come, had one been sent.
+    assert!(timeout(WAIT, (adapter.bbs_ready)()).await.unwrap());
+    // Page 1 of 2 applies, page 2 fails.
+    let half = async |peer: &mut Peer, first: &str| {
+        let F::TrustQuery(q) = peer.next().await else {
+            panic!("a trust query");
+        };
+        peer.send(F::TrustPage(mp::TrustPage {
+            query_id: q.query_id,
+            bindings: vec![binding(first, 9)],
+            next_page_token: b"2".to_vec(),
+            ..Default::default()
+        }))
+        .await;
+        let F::TrustQuery(q) = peer.next().await else {
+            panic!("a query for page 2");
+        };
+        assert_eq!(q.page_token, b"2");
+        peer.send(F::TrustPage(mp::TrustPage {
+            query_id: q.query_id,
+            error_code: "storage_unavailable".into(),
+            ..Default::default()
+        }))
+        .await;
+    };
+    let mut peer = w.relay.open().await;
+    half(&mut peer, "lab").await;
+    eventually("lab is trusted", || w.store().enrolled("lab").unwrap()).await;
     tokio::time::sleep(QUIET).await;
     let r = w.bbs.find_default().await;
     assert_eq!(r.enrolled_unknown, ["hub"], "{r:?}");
-    adapter.stop().await.unwrap();
-
-    // A store with no bindings: an empty list, known.
-    let dir = tempfile::tempdir().unwrap();
-    let adapter = Running::start(
-        settings(w.bbs.integration, w.relay.addr, &w.bbs.token, "bbs"),
-        &dir.path().join("adapter.db"),
-    );
-    let start = tokio::time::Instant::now();
-    loop {
-        let r = w.bbs.find_default().await;
-        if r.enrolled_unknown.is_empty() {
-            assert_eq!(r.namespaces.len(), 1, "{r:?}");
-            break;
-        }
-        assert!(start.elapsed() < WAIT, "BBS never heard the empty list");
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    assert_eq!(r.namespaces.len(), 1, "{r:?}");
+    drop(peer);
+    // The next stream reads trust in full: the list comes.
+    let peer = w.relay.accept(&adapter).await;
+    w.bbs.finds_in(&["bbs", "hub", "lab"]).await;
+    drop(peer);
+    // A later read that fails part way keeps the last complete list.
+    let mut peer = w.relay.open().await;
+    half(&mut peer, "zed").await;
+    eventually("zed is trusted", || w.store().enrolled("zed").unwrap()).await;
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(w.bbs.find_names().await, ["bbs", "hub", "lab"]);
+    drop(peer);
     adapter.stop().await.unwrap();
 }

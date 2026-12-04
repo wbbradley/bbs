@@ -182,7 +182,8 @@ pub(crate) struct Shared {
     /// The namespaces enrolled with the relay, as Hub's `Namespaces` lists
     /// them (trusted, enabled bindings), without BBS's own, sorted: sent to a
     /// BBS whose hello lists namespaces.v1, again whenever it changes. None
-    /// until the store has been read: an empty list always means none.
+    /// until this run's first complete trust read from the relay: a list is
+    /// never partial, and an empty one always means none.
     pub enrolled: watch::Sender<Option<Vec<String>>>,
 }
 
@@ -260,9 +261,13 @@ pub(crate) fn relay_code(reason: &str) -> String {
 
 impl Shared {
     /// Recompute the enrolled namespaces from the trust store, telling BBS
-    /// if they changed. A store failure keeps the last list (none before
-    /// the first good read).
-    pub fn refresh_enrolled(&self) {
+    /// if they changed: after trust from the relay has applied in full.
+    /// Only a complete read (`whole`) can set the first list; a store
+    /// failure keeps the last list.
+    pub fn refresh_enrolled(&self, whole: bool) {
+        if !whole && self.enrolled.borrow().is_none() {
+            return;
+        }
         let read = self.store().bindings();
         self.set_enrolled(read);
     }
@@ -697,7 +702,6 @@ impl Adapter {
                 enrolled: watch::Sender::new(None),
             }),
         })
-        .inspect(|a: &Adapter| a.shared.refresh_enrolled())
     }
 
     /// Ask the relay a directory query as BBS's stream would, bypassing

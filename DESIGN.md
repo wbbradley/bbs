@@ -873,13 +873,13 @@ ID.
 **Enrolled namespaces (D130).** The adapter's hello to BBS lists
 `namespaces.v1`. To a BBS whose hello lists it too, the adapter sends
 `enrolled`: its trust store's enabled bindings, without BBS's own namespace,
-by name. It sends the list once BBS's stream is up, even when empty, from
-the store, so a restart need not wait for the relay, and again after any
-trust page changes it, on the control queue. Nothing is sent until the
-store's bindings have been read, so an empty list always means none are
-enrolled; a later failed read keeps the last good list. The list is refreshed after
-every trust page, even one that fails part way, so bindings already applied
-still reach BBS. A BBS whose hello lacks `namespaces.v1` is never sent one.
+by name, on the control queue. A list is never partial: the first is sent,
+even when empty, only after this run's first trust read from the relay has
+applied every page, and a new one only after a later read or a pushed trust
+change has applied in full. Nothing comes from the store at startup, and a
+read that fails part way sends nothing, so the last complete list stands;
+an empty list always means none are enrolled. A BBS whose hello lacks
+`namespaces.v1` is never sent one.
 
 **Find (D130).** Both of the adapter's hellos, to BBS and to the relay,
 list `find.v1`. It records whether BBS's hello and the relay's list it, and
