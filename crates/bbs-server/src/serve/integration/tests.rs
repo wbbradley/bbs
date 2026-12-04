@@ -3553,10 +3553,16 @@ impl Rig {
 impl Adapter {
     /// List `namespaces` as enrolled, and wait until BBS has taken the list.
     async fn enroll(&mut self, namespaces: &[&str]) {
-        self.send(In::Enrolled(pb::EnrolledNamespaces {
+        self.enroll_frame(pb::EnrolledNamespaces {
             namespaces: namespaces.iter().map(|n| n.to_string()).collect(),
-        }))
+            over_limit: false,
+        })
         .await;
+    }
+
+    /// Send `e`, then wait until BBS has read it.
+    async fn enroll_frame(&mut self, e: pb::EnrolledNamespaces) {
+        self.send(In::Enrolled(e)).await;
         self.send(In::Ping(pb::Ping { nonce: 42 })).await;
         loop {
             match self.next().await.unwrap() {
@@ -4370,6 +4376,19 @@ async fn the_enrolled_list_is_the_default_and_routes_through_its_lister() {
     let r = b.find(terms(&["x"])).await.unwrap();
     assert_eq!(outcomes(&r), ["bbs=Complete"]);
     assert_eq!(r.enrolled_unknown, ["hub"]);
+    // over_limit is no list, with names or without.
+    for names in [vec![], vec!["thmtz".to_string()]] {
+        adapter.enroll(&["thmtz"]).await;
+        adapter
+            .enroll_frame(pb::EnrolledNamespaces {
+                namespaces: names,
+                over_limit: true,
+            })
+            .await;
+        let r = b.find(terms(&["x"])).await.unwrap();
+        assert_eq!(outcomes(&r), ["bbs=Complete"]);
+        assert_eq!(r.enrolled_unknown, ["hub"]);
+    }
     adapter.enroll(&["thmtz"]).await;
     let asked = ask_find(client(&rig, agent(&rig)).await, terms(&["x"]));
     let q = remote_find_query(&mut adapter).await;

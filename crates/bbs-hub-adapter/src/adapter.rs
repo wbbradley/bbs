@@ -183,8 +183,9 @@ pub(crate) struct Shared {
     /// them (trusted, enabled bindings), without BBS's own, sorted: sent to a
     /// BBS whose hello lists namespaces.v1, again whenever it changes. None
     /// until this run's first complete trust read from the relay: a list is
-    /// never partial, and an empty one always means none.
-    pub enrolled: watch::Sender<Option<Vec<String>>>,
+    /// never partial, and an empty one always means none. Past 4,096 names,
+    /// `over_limit` with none.
+    pub enrolled: watch::Sender<Option<pb::EnrolledNamespaces>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -273,8 +274,8 @@ impl Shared {
     }
 
     /// Set the enrolled namespaces from a read of the trust store's
-    /// bindings; a failed read changes nothing, and nor does a set over
-    /// the 4,096 names a list may hold: no list is sent for it.
+    /// bindings; a failed read changes nothing. A set over the 4,096 names
+    /// a list may hold is sent as `over_limit` with no names.
     fn set_enrolled(&self, read: Result<Vec<crate::store::Binding>>) {
         let bindings = match read {
             Ok(b) => b,
@@ -289,14 +290,21 @@ impl Shared {
             .map(|b| b.namespace)
             .collect();
         let max = bbs_core::service::integration::MAX_ENROLLED;
-        if list.len() > max {
+        let list = Some(if list.len() > max {
             tracing::warn!(
                 enrolled = list.len(),
-                "over {max} namespaces are enrolled: BBS is sent no list of them"
+                "over {max} namespaces are enrolled: BBS is told the list is over its limit"
             );
-            return;
-        }
-        let list = Some(list);
+            pb::EnrolledNamespaces {
+                namespaces: Vec::new(),
+                over_limit: true,
+            }
+        } else {
+            pb::EnrolledNamespaces {
+                namespaces: list,
+                over_limit: false,
+            }
+        });
         self.enrolled.send_if_modified(|old| {
             let changed = *old != list;
             if changed {

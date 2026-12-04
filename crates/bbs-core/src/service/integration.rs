@@ -29,8 +29,13 @@ pub const MAX_ENROLLED: usize = 4096;
 
 /// Check the adapter's list of enrolled namespaces: the list to keep,
 /// sorted, without duplicates or this installation's `own`, or why it is
-/// malformed.
+/// not one (over the limit, or malformed).
 pub fn check_enrolled(e: &pb::EnrolledNamespaces, own: &str) -> Result<Vec<String>, String> {
+    if e.over_limit {
+        return Err(format!(
+            "over {MAX_ENROLLED} namespaces are enrolled with the relay: the list is unknown"
+        ));
+    }
     if e.namespaces.len() > MAX_ENROLLED {
         return Err(format!("enrolled lists over {MAX_ENROLLED} namespaces"));
     }

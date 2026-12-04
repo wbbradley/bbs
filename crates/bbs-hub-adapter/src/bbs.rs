@@ -227,12 +227,12 @@ async fn enrolled(shared: &Arc<Shared>, tx: &link::Sender<pb::AdapterFrame>) -> 
     let mut changes = shared.enrolled.subscribe();
     loop {
         let namespaces = changes.borrow_and_update().clone();
-        if let Some(namespaces) = namespaces {
+        if let Some(list) = namespaces {
             let Some(permit) = tx.reserve_control().await else {
                 return Ok(());
             };
             let item = Item {
-                frame: frame(Out::Enrolled(pb::EnrolledNamespaces { namespaces })),
+                frame: frame(Out::Enrolled(list)),
                 claim: None,
             };
             if permit.send(item).is_err() {

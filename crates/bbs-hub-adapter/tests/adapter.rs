@@ -3431,50 +3431,109 @@ async fn only_a_complete_trust_read_sends_the_enrolled_list() {
     adapter.stop().await.unwrap();
 }
 
+/// A store trusting `n0` .. `n{count-1}`, enabled.
+fn store_with(path: &std::path::Path, count: usize) {
+    let store = Store::open(path, 0).unwrap();
+    for i in 0..count {
+        store
+            .put_binding(
+                &Binding {
+                    namespace: format!("n{i}"),
+                    authority_key: key(9).verifying_key().to_bytes().to_vec(),
+                    revision: 1,
+                    disabled: false,
+                },
+                0,
+            )
+            .unwrap();
+    }
+}
+
 /// D130: a list holds at most 4,096 names; an adapter with more enrolled
-/// sends no list, even after a complete trust read. (BBS would reject one,
-/// so this is checked at the stream, not through BBS's find.)
+/// sends `over_limit` with no names.
 #[tokio::test(flavor = "multi_thread")]
-async fn over_4096_enrolled_namespaces_send_no_list() {
+async fn over_4096_enrolled_namespaces_send_over_limit() {
     use pb::adapter_frame::Payload as Out;
-    use pb::bbs_frame::Payload as In;
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("adapter.db");
-    {
-        let store = Store::open(&store, 0).unwrap();
-        for i in 0..4096 {
-            store
-                .put_binding(
-                    &Binding {
-                        namespace: format!("n{i}"),
-                        authority_key: key(9).verifying_key().to_bytes().to_vec(),
-                        revision: 1,
-                        disabled: false,
-                    },
-                    0,
-                )
-                .unwrap();
-        }
-    }
+    store_with(&store, 4096);
     let (bbs_addr, mut conns) = FakeBbs::start().await;
     let mut relay = Relay::start().await;
     let adapter = Running::start(settings(bbs_addr, relay.addr, "t", "bbs"), &store);
-    let (mut rx, tx) = FakeBbs::accept(&mut conns, &["find.v1", "namespaces.v1"]).await;
+    let (mut rx, _tx) = FakeBbs::accept(&mut conns, &["find.v1", "namespaces.v1"]).await;
     // With hub, 4,097 are enrolled after the relay's complete read.
     let peer = relay.accept(&adapter).await;
-    tx.send(Ok(pb::BbsFrame {
-        payload: Some(In::Ping(pb::Ping { nonce: 7 })),
-    }))
-    .await
-    .unwrap();
     loop {
         let f = timeout(WAIT, rx.message()).await.unwrap().unwrap().unwrap();
-        match f.payload.expect("a payload") {
-            Out::Pong(p) if p.nonce == 7 => break,
-            Out::Enrolled(e) => panic!("a list of {} was sent", e.namespaces.len()),
-            _ => {}
+        if let Out::Enrolled(e) = f.payload.expect("a payload") {
+            assert!(e.over_limit, "a list of {}", e.namespaces.len());
+            assert!(e.namespaces.is_empty(), "{} names", e.namespaces.len());
+            break;
         }
     }
+    drop(peer);
+    adapter.stop().await.unwrap();
+}
+
+/// D130: a set that grows past 4,096 after a list was sent is sent as
+/// `over_limit`, and BBS reports the enrolled namespaces unknown; shrinking
+/// back sends a list again.
+#[tokio::test(flavor = "multi_thread")]
+async fn growing_past_4096_and_back_sends_over_limit_then_a_list() {
+    let mut w = World::new().await;
+    // With hub, 4,095 are enrolled.
+    store_with(&w.store, 4094);
+    let adapter = w.adapter();
+    let mut peer = w.relay.accept(&adapter).await;
+    let known = async |bbs: &Bbs, want: bool| {
+        let start = tokio::time::Instant::now();
+        loop {
+            let r = bbs.find_default().await;
+            if r.enrolled_unknown.is_empty() == want {
+                return r;
+            }
+            assert!(start.elapsed() < WAIT, "known should be {want}: {r:?}");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    };
+    let r = known(&w.bbs, true).await;
+    assert_eq!(r.namespaces[1].namespace, "hub", "{r:?}");
+    // Two more: 4,097.
+    for (ns, b) in [("x1", binding("x1", 9)), ("x2", binding("x2", 9))] {
+        peer.send(F::TrustChanged(mp::TrustChanged {
+            namespace: ns.into(),
+        }))
+        .await;
+        let F::TrustQuery(q) = peer.next().await else {
+            panic!("a trust query");
+        };
+        peer.send(F::TrustPage(mp::TrustPage {
+            query_id: q.query_id,
+            bindings: vec![b],
+            ..Default::default()
+        }))
+        .await;
+    }
+    known(&w.bbs, false).await;
+    // x2 is disabled: 4,096, a list again.
+    peer.send(F::TrustChanged(mp::TrustChanged {
+        namespace: "x2".into(),
+    }))
+    .await;
+    let F::TrustQuery(q) = peer.next().await else {
+        panic!("a trust query");
+    };
+    peer.send(F::TrustPage(mp::TrustPage {
+        query_id: q.query_id,
+        bindings: vec![mp::NamespaceBinding {
+            revision: 2,
+            disabled: true,
+            ..binding("x2", 9)
+        }],
+        ..Default::default()
+    }))
+    .await;
+    known(&w.bbs, true).await;
     drop(peer);
     adapter.stop().await.unwrap();
 }

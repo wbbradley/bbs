@@ -568,8 +568,8 @@ hellos list `namespaces.v1`, and the adapter sends `enrolled`
 whenever its trust changes the list: the trusted, enabled bindings, as Hub's
 `Namespaces` lists them, without BBS's own. Each list replaces the last on
 that stream's link (sorted, repeats and BBS's own namespace dropped, at most
-4096); one BBS rejects (malformed, or over 4,096 names) clears it, so the
-list is unknown rather than stale; the list goes with the stream, and a list from an adapter whose hello lacked `namespaces.v1` is not
+4096); `over_limit`, or one BBS rejects (malformed, or over 4,096 names),
+clears it, so the list is unknown rather than stale; the list goes with the stream, and a list from an adapter whose hello lacked `namespaces.v1` is not
 used. While a connected, usable integration has no list (its adapter lacks
 `namespaces.v1`, or the first list has not arrived), the response's
 `enrolled_unknown` names it and the tool says the enrolled namespaces are
@@ -879,10 +879,10 @@ applied every page, and a new one only after a later read or a pushed trust
 change has applied in full. Nothing comes from the store at startup, and a
 read that fails part way sends nothing, so the last complete list stands;
 an empty list always means none are enrolled. A list holds at most 4,096
-names: with more enrolled, the adapter logs a warning and sends none. An
-accepted gap: if the set grows past 4,096 after a list was sent, BBS keeps
-that last list (real counts are far below the limit). A BBS whose hello
-lacks `namespaces.v1` is never sent one.
+names: with more enrolled, the adapter logs a warning and sends
+`over_limit` with no names, at once and whenever the set grows past the
+limit, and a list again if it shrinks back. A BBS whose hello lacks
+`namespaces.v1` is never sent one.
 
 **Find (D130).** Both of the adapter's hellos, to BBS and to the relay,
 list `find.v1`. It records whether BBS's hello and the relay's list it, and
