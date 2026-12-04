@@ -68,14 +68,22 @@ const FIND_MARGIN: Duration = Duration::from_millis(500);
 /// Open streams by integration ID.
 pub(super) type Sessions = Arc<Mutex<HashMap<String, Arc<Link>>>>;
 
-/// Remote directory queries waiting for their results, by query ID.
+/// Remote queries (directory and find) waiting for their results, by query
+/// ID.
 type Waiting = HashMap<String, Query>;
 
-/// A remote directory query waiting for its result.
+/// A remote query waiting for its result.
 struct Query {
     /// Who asked, as its requester entity ID.
     caller: String,
-    done: oneshot::Sender<Result<mp::DirectoryResult, Status>>,
+    done: oneshot::Sender<Result<Answer, Status>>,
+}
+
+/// The adapter's answer to a remote query.
+enum Answer {
+    Directory(mp::DirectoryResult),
+    Find(mp::FindResult),
+    Context(mp::FindContextResult),
 }
 
 /// An open stream, as the server reaches it.
@@ -86,6 +94,17 @@ pub(super) struct Link {
     tx: mpsc::WeakSender<Item>,
     /// None once the stream has ended: no result can come.
     queries: Mutex<Option<Waiting>>,
+    /// Whether the adapter's hello lists find.v1 (D130): find frames are
+    /// never sent to one without it.
+    find: bool,
+    /// Whether the adapter's hello lists namespaces.v1: without it, no
+    /// enrolled list will come.
+    namespaces: bool,
+    /// The namespaces the adapter last listed as enrolled with its relay
+    /// (namespaces.v1), sorted. None deliberately covers both a list never
+    /// sent and one dropped (over_limit or rejected): either way the
+    /// enrolled namespaces are unknown.
+    enrolled: Mutex<Option<Vec<String>>>,
 }
 
 impl Link {
@@ -98,18 +117,15 @@ impl Link {
         self.queries().take();
     }
 
-    /// The adapter's result for a remote directory query, or why it was
-    /// malformed; one nothing waits for (late, or never asked) is dropped.
-    fn answered(&self, query_id: &str, result: Result<mp::DirectoryResult, Status>) {
+    /// The adapter's result for a remote query, or why it was malformed;
+    /// one nothing waits for (late, or never asked) is dropped.
+    fn answered(&self, query_id: &str, result: Result<Answer, Status>) {
         let waiter = self.queries().as_mut().and_then(|q| q.remove(query_id));
         match waiter {
             Some(w) => {
                 let _ = w.done.send(result);
             }
-            None => tracing::debug!(
-                query = query_id,
-                "a late or unknown remote directory result"
-            ),
+            None => tracing::debug!(query = query_id, "a late or unknown remote query result"),
         }
     }
 }
@@ -129,6 +145,37 @@ impl Drop for Waiter<'_> {
     }
 }
 
+/// The namespaces connected adapters list as enrolled, each with the
+/// integration that listed it; the first integration by ID wins a
+/// namespace two list. A connected integration with no list in effect
+/// (its adapter lacks namespaces.v1, the first list has not arrived, or
+/// the last list was dropped for over_limit or a rejection) is unlisted.
+pub(super) fn enrolled(state: &State) -> bbs_core::service::find::Enrolled {
+    let sessions = state
+        .integrations
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let mut ids: Vec<_> = sessions.keys().collect();
+    ids.sort();
+    let mut out = bbs_core::service::find::Enrolled::default();
+    for id in ids {
+        let link = &sessions[id];
+        let listed = link
+            .enrolled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(listed) = listed.filter(|_| link.namespaces) else {
+            out.unlisted.push(id.clone());
+            continue;
+        };
+        for n in listed {
+            out.listed.entry(n).or_insert_with(|| id.clone());
+        }
+    }
+    out
+}
+
 /// Ask `integration`'s adapter a remote directory query, and wait up to
 /// [`REMOTE_WAIT`] for its result. A result with an error code is returned
 /// as is; failing to get one at all is `Unavailable`.
@@ -138,80 +185,246 @@ pub(super) async fn remote_directory(
     query: mp::DirectoryQuery,
 ) -> Result<mp::DirectoryResult, Status> {
     let deadline = tokio::time::Instant::now() + REMOTE_WAIT;
-    let link = state
-        .integrations
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(integration)
-        .cloned()
-        .ok_or_else(|| {
-            Status::unavailable(format!(
-                "relay_unavailable: integration {integration} is not connected; is its \
-                 adapter running?"
-            ))
-        })?;
-    let caller = query
-        .requester
-        .as_ref()
-        .and_then(|r| r.entity.as_ref())
-        .map(|e| e.entity_id.clone())
-        .unwrap_or_default();
-    let (tx, rx) = oneshot::channel();
-    let waiter = {
-        let mut queries = link.queries();
-        let Some(waiting) = queries.as_mut() else {
-            return Err(Status::unavailable(format!(
-                "relay_unavailable: integration {integration}'s stream has ended"
-            )));
-        };
-        if waiting.len() >= MAX_REMOTE_QUERIES {
-            return Err(Status::resource_exhausted(format!(
-                "queue_full: too many remote directory queries are waiting on integration \
-                 {integration}"
-            )));
-        }
-        let mine = waiting.values().filter(|q| q.caller == caller).count();
-        if mine >= MAX_REMOTE_QUERIES_PER_CALLER {
-            return Err(Status::resource_exhausted(format!(
-                "queue_full: you have {mine} remote directory queries waiting; wait for \
-                 one to finish"
-            )));
-        }
-        waiting.insert(query.query_id.clone(), Query { caller, done: tx });
-        Waiter {
-            link: &link,
-            id: query.query_id.clone(),
-        }
+    let ask = Asking {
+        what: "remote directory",
+        timeout_code: "directory_timeout",
+        query_id: query.query_id.clone(),
+        caller: requester_id(query.requester.as_ref()),
+        find: false,
     };
-    let ended = || {
-        Status::unavailable(format!(
-            "relay_unavailable: integration {integration}'s stream ended before it answered"
-        ))
-    };
-    let timed_out = || {
-        Status::deadline_exceeded(format!(
-            "directory_timeout: integration {integration} did not answer in time"
-        ))
-    };
-    let item = Item {
-        frame: frame(Out::RemoteDirectoryQuery(query)),
-        claim: None,
-    };
-    let Some(tx) = link.tx.upgrade() else {
-        return Err(ended());
-    };
-    match tokio::time::timeout_at(deadline, tx.send(item)).await {
-        Ok(Ok(())) => {}
-        Ok(Err(_)) => return Err(ended()),
-        Err(_) => return Err(timed_out()),
+    match ask
+        .ask(
+            state,
+            integration,
+            deadline,
+            Out::RemoteDirectoryQuery(query),
+        )
+        .await?
+    {
+        Answer::Directory(r) => Ok(r),
+        _ => Err(Status::unavailable(format!(
+            "invalid_message: integration {integration}'s adapter answered a directory query \
+             with another kind of result"
+        ))),
     }
-    let result = match tokio::time::timeout_at(deadline, rx).await {
-        Ok(Ok(result)) => result?,
-        Ok(Err(_)) => return Err(ended()),
-        Err(_) => return Err(timed_out()),
+}
+
+fn requester_id(r: Option<&mp::Requester>) -> String {
+    r.and_then(|r| r.entity.as_ref())
+        .map(|e| e.entity_id.clone())
+        .unwrap_or_default()
+}
+
+/// How long a find waits beyond its query's deadline for the adapter's
+/// answer, which the adapter sends by then.
+const FIND_RETURN: Duration = Duration::from_secs(1);
+
+fn find_deadline(deadline_unix_micros: i64) -> tokio::time::Instant {
+    let left = deadline_unix_micros - chrono::Utc::now().timestamp_micros();
+    tokio::time::Instant::now() + Duration::from_micros(left.max(0) as u64) + FIND_RETURN
+}
+
+/// A failure to get an answer as a result's error code and detail: the
+/// status's message starts with the code.
+fn split_status(s: &Status) -> (String, String) {
+    match s.message().split_once(": ") {
+        Some((code, detail))
+            if !code.is_empty() && code.chars().all(|c| c.is_ascii_lowercase() || c == '_') =>
+        {
+            (code.to_string(), detail.to_string())
+        }
+        _ => ("relay_unavailable".to_string(), s.message().to_string()),
+    }
+}
+
+/// Ask `integration`'s adapter a find query (D130) for another namespace and
+/// wait for its answer. Every failure is a result with an error code:
+/// `find_unsupported` when the adapter lacks find.v1, `relay_unavailable`
+/// when it is not connected, `find_timeout` when it does not answer in time.
+pub(super) async fn remote_find(
+    state: &State,
+    integration: &str,
+    q: mp::FindQuery,
+) -> mp::FindResult {
+    let qid = q.query_id.clone();
+    let ask = Asking {
+        what: "remote find",
+        timeout_code: "find_timeout",
+        query_id: qid.clone(),
+        caller: requester_id(q.requester.as_ref()),
+        find: true,
     };
-    drop(waiter);
-    Ok(result)
+    let deadline = find_deadline(q.deadline_unix_micros);
+    let failed = |code: String, detail: String| mp::FindResult {
+        query_id: qid.clone(),
+        error_code: code,
+        detail,
+        ..Default::default()
+    };
+    match ask
+        .ask(state, integration, deadline, Out::RemoteFindQuery(q))
+        .await
+    {
+        Ok(Answer::Find(r)) => r,
+        Ok(_) => failed(
+            "invalid_message".into(),
+            format!("integration {integration}'s adapter answered with another kind of result"),
+        ),
+        Err(s) => {
+            let (code, detail) = split_status(&s);
+            failed(code, detail)
+        }
+    }
+}
+
+/// [`remote_find`] for a context query.
+pub(super) async fn remote_find_context(
+    state: &State,
+    integration: &str,
+    q: mp::FindContextQuery,
+) -> mp::FindContextResult {
+    let qid = q.query_id.clone();
+    let ask = Asking {
+        what: "remote find",
+        timeout_code: "find_timeout",
+        query_id: qid.clone(),
+        caller: requester_id(q.requester.as_ref()),
+        find: true,
+    };
+    let deadline = find_deadline(q.deadline_unix_micros);
+    let failed = |code: String, detail: String| mp::FindContextResult {
+        query_id: qid.clone(),
+        error_code: code,
+        detail,
+        ..Default::default()
+    };
+    match ask
+        .ask(state, integration, deadline, Out::RemoteFindContextQuery(q))
+        .await
+    {
+        Ok(Answer::Context(r)) => r,
+        Ok(_) => failed(
+            "invalid_message".into(),
+            format!("integration {integration}'s adapter answered with another kind of result"),
+        ),
+        Err(s) => {
+            let (code, detail) = split_status(&s);
+            failed(code, detail)
+        }
+    }
+}
+
+/// One remote query to ask an integration's adapter.
+struct Asking {
+    /// What the query is, for messages: "remote directory", "remote find".
+    what: &'static str,
+    /// The reason code when no answer comes in time.
+    timeout_code: &'static str,
+    query_id: String,
+    /// Who asked, as its requester entity ID, for the per-caller bound.
+    caller: String,
+    /// Whether the adapter must list find.v1.
+    find: bool,
+}
+
+impl Asking {
+    /// Send `payload` and wait until `deadline` for its answer. Each failure's
+    /// message starts with Hub's reason code.
+    async fn ask(
+        self,
+        state: &State,
+        integration: &str,
+        deadline: tokio::time::Instant,
+        payload: Out,
+    ) -> Result<Answer, Status> {
+        let what = self.what;
+        let link = state
+            .integrations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(integration)
+            .cloned()
+            .ok_or_else(|| {
+                Status::unavailable(format!(
+                    "relay_unavailable: integration {integration} is not connected; is its \
+                     adapter running?"
+                ))
+            })?;
+        if self.find && !link.find {
+            return Err(Status::unavailable(format!(
+                "find_unsupported: integration {integration}'s adapter does not support find; \
+                 it needs an update"
+            )));
+        }
+        let (tx, rx) = oneshot::channel();
+        let waiter = {
+            let mut queries = link.queries();
+            let Some(waiting) = queries.as_mut() else {
+                return Err(Status::unavailable(format!(
+                    "relay_unavailable: integration {integration}'s stream has ended"
+                )));
+            };
+            if waiting.len() >= MAX_REMOTE_QUERIES {
+                return Err(Status::resource_exhausted(format!(
+                    "queue_full: too many {what} queries are waiting on integration \
+                     {integration}"
+                )));
+            }
+            let mine = waiting.values().filter(|q| q.caller == self.caller).count();
+            if mine >= MAX_REMOTE_QUERIES_PER_CALLER {
+                return Err(Status::resource_exhausted(format!(
+                    "queue_full: you have {mine} remote queries waiting; wait for one to finish"
+                )));
+            }
+            if waiting.contains_key(&self.query_id) {
+                return Err(Status::resource_exhausted(format!(
+                    "queue_full: a query with ID {} is already waiting",
+                    self.query_id
+                )));
+            }
+            waiting.insert(
+                self.query_id.clone(),
+                Query {
+                    caller: self.caller,
+                    done: tx,
+                },
+            );
+            Waiter {
+                link: &link,
+                id: self.query_id.clone(),
+            }
+        };
+        let ended = || {
+            Status::unavailable(format!(
+                "relay_unavailable: integration {integration}'s stream ended before it answered"
+            ))
+        };
+        let timed_out = || {
+            Status::deadline_exceeded(format!(
+                "{}: integration {integration} did not answer in time",
+                self.timeout_code
+            ))
+        };
+        let item = Item {
+            frame: frame(payload),
+            claim: None,
+        };
+        let Some(tx) = link.tx.upgrade() else {
+            return Err(ended());
+        };
+        match tokio::time::timeout_at(deadline, tx.send(item)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => return Err(ended()),
+            Err(_) => return Err(timed_out()),
+        }
+        let result = match tokio::time::timeout_at(deadline, rx).await {
+            Ok(Ok(result)) => result?,
+            Ok(Err(_)) => return Err(ended()),
+            Err(_) => return Err(timed_out()),
+        };
+        drop(waiter);
+        Ok(result)
+    }
 }
 
 /// The client's status for a remote directory result's error: Hub's reason
@@ -506,11 +719,20 @@ impl Drop for FrameStream {
 
 impl Integration {
     /// Register a new stream for `id`, ending any older one.
-    fn supersede(&self, id: &str, tx: &mpsc::Sender<Item>) -> Arc<Link> {
+    fn supersede(
+        &self,
+        id: &str,
+        tx: &mpsc::Sender<Item>,
+        find: bool,
+        namespaces: bool,
+    ) -> Arc<Link> {
         let mine = Arc::new(Link {
             superseded: watch::Sender::new(false),
             tx: tx.downgrade(),
             queries: Mutex::new(Some(HashMap::new())),
+            find,
+            namespaces,
+            enrolled: Mutex::new(None),
         });
         let mut sessions = self
             .state
@@ -613,6 +835,7 @@ impl IntegrationRpc for Integration {
         })?;
         let i = id.clone();
         let bbs_hello = call(&state, move |conn| integration::hello(conn, &i)).await?;
+        let namespace = bbs_hello.namespace.clone();
         drop(handshake);
         let (tx, rx) = mpsc::channel(OUTBOUND_FRAMES);
         // Room for the hello is certain: the channel is new, and nothing
@@ -621,10 +844,20 @@ impl IntegrationRpc for Integration {
             frame: frame(Out::Hello(bbs_hello)),
             claim: None,
         });
-        let link = self.supersede(&id, &tx);
+        let find = hello
+            .capabilities
+            .iter()
+            .any(|c| c == bbs_core::find::CAPABILITY);
+        let namespaces = hello
+            .capabilities
+            .iter()
+            .any(|c| c == integration::NAMESPACES_CAPABILITY);
+        let link = self.supersede(&id, &tx, find, namespaces);
         tracing::info!(
             integration = id,
             build = hello.build,
+            find,
+            namespaces,
             ?peer,
             "integration connected"
         );
@@ -641,6 +874,7 @@ impl IntegrationRpc for Integration {
                 queue: session_queue.clone(),
                 link: link.clone(),
                 finds: Arc::new(Semaphore::new(MAX_FINDS)),
+                namespace,
             };
             // Every way the stream ends is here, so each can cut short the
             // others, including a handoff waiting for room on the stream.
@@ -749,6 +983,39 @@ async fn local_find(state: Arc<State>, id: String, q: mp::FindQuery) -> mp::Find
     search.finish()
 }
 
+/// Search this installation for a local caller's find (D130 `bbs_find`):
+/// `q` was built by `service::find::plan`. Steps as [`local_find`] does,
+/// each taking the database lock, so a search never holds up mail. Local
+/// find needs no switch.
+pub(super) async fn search_local(state: Arc<State>, q: mp::FindQuery) -> mp::FindResult {
+    let deadline = tokio::time::Instant::now()
+        + bbs_core::service::find::LOCAL_DEADLINE
+            .to_std()
+            .unwrap_or(FIND_WAIT);
+    let (qid, cap) = (q.query_id.clone(), q.max_text_bytes);
+    let mut search = match bbs_core::service::find::start(&q, chrono::Utc::now()) {
+        Ok(search) => search,
+        Err(answer) => return *answer,
+    };
+    loop {
+        match call(&state, move |conn| {
+            let done = search.step(conn)?;
+            Ok((search, done))
+        })
+        .await
+        {
+            Ok((s, done)) => {
+                search = s;
+                if done || tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+            }
+            Err(s) => return bbs_core::find::failed(&qid, storage(&s), cap),
+        }
+    }
+    search.finish()
+}
+
 /// One open stream.
 struct Session {
     state: Arc<State>,
@@ -758,6 +1025,8 @@ struct Session {
     link: Arc<Link>,
     /// Finds in progress (D130), each beside the reader.
     finds: Arc<Semaphore>,
+    /// This installation's namespace.
+    namespace: String,
 }
 
 impl Session {
@@ -822,7 +1091,7 @@ impl Session {
                 Some(In::RemoteDirectoryResult(result)) => {
                     let query_id = result.query_id.clone();
                     match integration::check_remote_directory(&result) {
-                        Ok(()) => self.link.answered(&query_id, Ok(result)),
+                        Ok(()) => self.link.answered(&query_id, Ok(Answer::Directory(result))),
                         Err(why) => {
                             tracing::warn!(integration = id, "{why}");
                             self.link.answered(
@@ -888,22 +1157,60 @@ impl Session {
                     });
                     None
                 }
-                // Answers to BBS's own finds of other namespaces: bbs_find
-                // (D130 step 6) asks them; until then nothing waits on one.
+                // Answers to bbs_find's queries of other namespaces (D130).
+                // The adapter has verified each against Hub's bounds; one
+                // naming no valid query is dropped.
                 Some(In::RemoteFindResult(r)) => {
-                    tracing::debug!(
-                        integration = id,
-                        query = r.query_id,
-                        "ignoring a remote find result"
-                    );
+                    let query_id = r.query_id.clone();
+                    if bbs_core::entity::valid_id(&query_id) {
+                        self.link.answered(&query_id, Ok(Answer::Find(r)));
+                    } else {
+                        tracing::warn!(
+                            integration = id,
+                            "a remote find result has an invalid query_id"
+                        );
+                    }
                     None
                 }
                 Some(In::RemoteFindContextResult(r)) => {
-                    tracing::debug!(
-                        integration = id,
-                        query = r.query_id,
-                        "ignoring a remote find context result"
-                    );
+                    let query_id = r.query_id.clone();
+                    if bbs_core::entity::valid_id(&query_id) {
+                        self.link.answered(&query_id, Ok(Answer::Context(r)));
+                    } else {
+                        tracing::warn!(
+                            integration = id,
+                            "a remote find context result has an invalid query_id"
+                        );
+                    }
+                    None
+                }
+                // The adapter's enrolled namespaces (namespaces.v1): each list
+                // replaces the last. A rejected one (malformed, or over 4,096)
+                // clears it, so find reports the list unknown rather than use
+                // a stale one; the stream carries on.
+                Some(In::Enrolled(e)) => {
+                    match integration::check_enrolled(&e, &self.namespace) {
+                        Ok(list) => {
+                            tracing::debug!(
+                                integration = id,
+                                namespaces = list.len(),
+                                "enrolled namespaces"
+                            );
+                            *self
+                                .link
+                                .enrolled
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner) = Some(list);
+                        }
+                        Err(why) => {
+                            tracing::warn!(integration = id, "{why}");
+                            *self
+                                .link
+                                .enrolled
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner) = None;
+                        }
+                    }
                     None
                 }
                 Some(In::Ping(ping)) => Some(Out::Pong(pb::Pong { nonce: ping.nonce })),

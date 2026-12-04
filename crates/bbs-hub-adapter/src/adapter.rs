@@ -179,6 +179,13 @@ pub(crate) struct Shared {
     /// the relay, by the query ID the relay was given (Hub keeps both kinds
     /// in one table, and bounds them together).
     pub remote: Mutex<HashMap<String, RemoteQuery>>,
+    /// The namespaces enrolled with the relay, as Hub's `Namespaces` lists
+    /// them (trusted, enabled bindings), without BBS's own, sorted: sent to a
+    /// BBS whose hello lists namespaces.v1, again whenever it changes. None
+    /// until this run's first complete trust read from the relay: a list is
+    /// never partial, and an empty one always means none. Past 4,096 names,
+    /// `over_limit` with none.
+    pub enrolled: watch::Sender<Option<pb::EnrolledNamespaces>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -254,6 +261,59 @@ pub(crate) fn relay_code(reason: &str) -> String {
 }
 
 impl Shared {
+    /// Recompute the enrolled namespaces from the trust store, telling BBS
+    /// if they changed: after trust from the relay has applied in full.
+    /// Only a complete read (`whole`) can set the first list; a store
+    /// failure keeps the last list.
+    pub fn refresh_enrolled(&self, whole: bool) {
+        if !whole && self.enrolled.borrow().is_none() {
+            return;
+        }
+        let read = self.store().bindings();
+        self.set_enrolled(read);
+    }
+
+    /// Set the enrolled namespaces from a read of the trust store's
+    /// bindings; a failed read changes nothing. A set over the 4,096 names
+    /// a list may hold is sent as `over_limit` with no names.
+    fn set_enrolled(&self, read: Result<Vec<crate::store::Binding>>) {
+        let bindings = match read {
+            Ok(b) => b,
+            Err(err) => {
+                tracing::warn!("listing enrolled namespaces: {err:#}");
+                return;
+            }
+        };
+        let list: Vec<String> = bindings
+            .into_iter()
+            .filter(|b| !b.disabled && b.namespace != self.s.namespace)
+            .map(|b| b.namespace)
+            .collect();
+        let max = bbs_core::service::integration::MAX_ENROLLED;
+        let list = Some(if list.len() > max {
+            tracing::warn!(
+                enrolled = list.len(),
+                "over {max} namespaces are enrolled: BBS is told the list is over its limit"
+            );
+            pb::EnrolledNamespaces {
+                namespaces: Vec::new(),
+                over_limit: true,
+            }
+        } else {
+            pb::EnrolledNamespaces {
+                namespaces: list,
+                over_limit: false,
+            }
+        });
+        self.enrolled.send_if_modified(|old| {
+            let changed = *old != list;
+            if changed {
+                *old = list;
+            }
+            changed
+        });
+    }
+
     pub fn store(&self) -> MutexGuard<'_, Store> {
         debug_assert!(
             !link::holding_queue(),
@@ -656,6 +716,7 @@ impl Adapter {
                 bbs_find: AtomicBool::new(false),
                 finds: Mutex::new(HashMap::new()),
                 remote: Mutex::new(HashMap::new()),
+                enrolled: watch::Sender::new(None),
             }),
         })
     }

@@ -554,8 +554,67 @@ two-party conversation read on its own index and then merged; around a
 blocker, its chain of replacements; a status has no neighbors. A read past
 either end returns no records and the query's cursor for the way back.
 Records leave `related` empty for now; a later step may fill it (replies,
-a blocker's answer). Answers to BBS's own finds
-(`remote_find_result`) are dropped until `bbs_find` asks them.
+a blocker's answer).
+
+**`bbs_find` (D130 step 6).** The `Find` and `FindContext` RPCs (capability
+`find.v1`; the `bbs_find` and `bbs_find_context` tools) are a local caller's
+find, as Hub's `Find` is. The request is checked first (12 KiB encoded,
+Hub's query bounds, valid and distinct namespace names, a page token only
+with exactly one namespace): any failure is `INVALID_ARGUMENT` and nothing
+is asked. The namespaces are those named, in order, or else this one and
+then every namespace a connected adapter lists as enrolled, by name. Both
+hellos list `namespaces.v1`, and the adapter sends `enrolled`
+(`EnrolledNamespaces`) once after the hellos, even when empty, and again
+whenever its trust changes the list: the trusted, enabled bindings, as Hub's
+`Namespaces` lists them, without BBS's own. Each list replaces the last on
+that stream's link (sorted, repeats and BBS's own namespace dropped, at most
+4096); `over_limit`, or one BBS rejects (malformed, or over 4,096 names),
+clears it, so the list is unknown rather than stale; the list goes with the stream, and a list from an adapter whose hello lacked `namespaces.v1` is not
+used. While a connected, usable integration has no list in effect (its
+adapter lacks `namespaces.v1`, the first list has not arrived, or the last
+list was dropped for `over_limit` or a rejection), the response's
+`enrolled_unknown` names it and the tool says the enrolled namespaces are
+unknown, rather than report this namespace alone as if it were everything. Two
+integrations listing a namespace: the first by ID wins. A namespace is
+asked through the integration it is bound to, else the one that lists it,
+else the only usable one, so a valid name nobody lists is still asked and
+the relay or home answers for it; with no way to choose, it is `error` with
+`namespace_unknown` and takes no place among the 8. With publication off it is `error`
+(`permission_denied`), and with its integration disabled `offline`
+(`relay_unavailable`), as remote sends and directories are refused; neither
+is asked, but each takes a place. Later known namespaces past 8 are
+`skipped`. A participant with no namespace is in this one. A caller with no
+native address (none in practice) still searches this namespace; others are
+`error` (`scope_denied`). Each query asked has
+its own ID, the caller's entity as requester, a 10-second deadline (Hub's
+`FindDeadline`) and an even share of the 8 KiB of text. All run at once, in
+a `JoinSet` the RPC awaits, so a dropped call aborts them and their waiting
+queries give up their places.
+This namespace is searched beside the RPC in short steps that each take the
+database lock, for at most 5 seconds, with no switch: a board's own users
+already read its history. Others go to the integration's adapter as
+`remote_find_query` and `remote_find_context_query`, in the stream's table
+of waiting queries that remote directories use (128 per stream, 8 per
+caller), only if the adapter's hello listed `find.v1` (otherwise
+`find_unsupported`); a stream that ends fails its queries at once
+(`relay_unavailable`), and no answer a second past the deadline is
+`find_timeout`. Outcomes follow Hub's `remoteOutcome`: `find_unsupported`
+unsupported, `home_offline` and `relay_unavailable` offline, `find_timeout`
+timed out, `find_not_exposed` not exposed, any other code an error; else
+`more` when a page token (or for context, a cursor) is set, or `complete`.
+Each namespace's `FindResult` is returned encoded, as received: the adapter
+has verified it against Hub's bounds.
+
+Known follow-ups: remote sends and directory lookups do not use the enrolled
+list yet. With several usable integrations, find can reach an unbound
+namespace through the integration that lists it, while `bbs_send` and
+`bbs_directory` to that namespace still fail as unknown until it is bound.
+By design, a namespace bound to an integration that is disabled or has no
+credential stays with it, shadowing another integration that lists it: find
+reports it `offline` rather than ask elsewhere.
+
+A board with no server searches only
+its own namespace; no other namespace is asked.
 
 **Group copies and replies (D092, D127).** An imported group copy stays from
 the group, which sent it: `from_name` is the group's `id:ENTITY@NAMESPACE`, of
@@ -811,6 +870,20 @@ closed relay stream is `relay_unavailable`, as is having none, and the
 deadline passing is `directory_timeout`. The destination's own signed
 `error_code` passes through, and BBS gets every result under its own query
 ID.
+
+**Enrolled namespaces (D130).** The adapter's hello to BBS lists
+`namespaces.v1`. To a BBS whose hello lists it too, the adapter sends
+`enrolled`: its trust store's enabled bindings, without BBS's own namespace,
+by name, on the control queue. A list is never partial: the first is sent,
+even when empty, only after this run's first trust read from the relay has
+applied every page, and a new one only after a later read or a pushed trust
+change has applied in full. Nothing comes from the store at startup, and a
+read that fails part way sends nothing, so the last complete list stands;
+an empty list always means none are enrolled. A list holds at most 4,096
+names: with more enrolled, the adapter logs a warning and sends
+`over_limit` with no names, at once and whenever the set grows past the
+limit, and a list again if it shrinks back. A BBS whose hello lacks
+`namespaces.v1` is never sent one.
 
 **Find (D130).** Both of the adapter's hellos, to BBS and to the relay,
 list `find.v1`. It records whether BBS's hello and the relay's list it, and

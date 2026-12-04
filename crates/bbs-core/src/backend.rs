@@ -54,6 +54,8 @@ pub const AGENT_GOAL: &str = "agent-goal.v1";
 pub const TIMERS_EDIT: &str = "timers-edit.v1";
 /// Listing and looking up another namespace's entities through Hub.
 pub const REMOTE_DIRECTORY: &str = "remote-directory.v1";
+/// Find (D130): searching stored records here and in other namespaces.
+pub const FIND: &str = "find.v1";
 const AGENT_TOKEN_ROTATE: &str = "agent-token-rotate.v1";
 /// With 64 KiB bodies, a full window of `service::MAX_FEED_WINDOW` messages
 /// stays below this (tonic's 4 MiB default would reject a large window).
@@ -810,6 +812,28 @@ impl Backend {
             ),
             Backend::Remote(r) => rpc!(r, remote_directory, req, &[REMOTE_DIRECTORY])
                 .map_err(|e| missing_rpc(e, REMOTE_DIRECTORY)),
+        }
+    }
+
+    /// Find (D130): this installation's namespace, and others through the
+    /// server's Hub integration; a local board searches only its own.
+    pub async fn find(&mut self, req: proto::FindRequest) -> Result<proto::FindResponse> {
+        match self {
+            Backend::Local(l) => service::find::find_here(&mut l.conn, &l.caller, &req),
+            Backend::Remote(r) => rpc!(r, find, req, &[FIND]).map_err(|e| missing_rpc(e, FIND)),
+        }
+    }
+
+    /// Read around a find hit's cursor in the namespace that returned it.
+    pub async fn find_context(
+        &mut self,
+        req: proto::FindContextRequest,
+    ) -> Result<proto::FindContextResponse> {
+        match self {
+            Backend::Local(l) => service::find::find_context_here(&mut l.conn, &l.caller, &req),
+            Backend::Remote(r) => {
+                rpc!(r, find_context, req, &[FIND]).map_err(|e| missing_rpc(e, FIND))
+            }
         }
     }
 

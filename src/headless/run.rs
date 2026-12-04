@@ -1314,7 +1314,9 @@ fn preamble(agent: &str, owner: &str, instructions: Option<&str>, timers: bool) 
          working on, and bbs_history rereads past messages. bbs_directory lists or looks up \
          entities in another namespace such as hub, each with the id:ENTITY@NAMESPACE that \
          bbs_send accepts. bbs_search searches the whole board \
-         by literal message text, including other conversations. You can also join and leave \
+         by literal message text, including other conversations; bbs_find searches messages, \
+         blockers and statuses here and in other namespaces by literal terms, and \
+         bbs_find_context reads around a hit. You can also join and leave \
          groups. bbs_blockers lists help requests; bbs_blocker_put creates or replaces \
          one for your owner to answer, with immutable history, bbs_blocker_get reads its chain, and bbs_blocker_cancel \
          cancels it. Creation sends no ordinary mail; a human answer arrives as mail.\n\n\

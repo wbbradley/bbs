@@ -30,6 +30,28 @@ message BbsHello {
   repeated string capabilities = 5; // As in AdapterHello.
 }
 
+// D130, namespaces.v1: the namespaces enrolled with the relay, as Hub's
+// Namespaces lists them (trusted, enabled bindings), without BBS's own.
+// An adapter that supports this lists namespaces.v1 in AdapterHello. It
+// sends a list only after a complete trust read from the relay (every page)
+// or a trust change has been applied in full, never part way through, so a
+// list is never partial and an empty list always means none are enrolled. It sends the
+// whole list after BbsHello as soon as it has one, and again whenever it
+// changes; each list replaces the last. BBS's find asks these by
+// default, and when a connected integration has sent no list (its adapter
+// lacks namespaces.v1, or the first list has not arrived) BBS's find says so
+// in its result instead of reporting only its own namespace.
+// A list holds at most 4,096 valid namespace names. An adapter with more
+// enrolled sends over_limit with no names, at once and whenever the set
+// grows past the limit, as Hub's Namespaces sets truncated. BBS treats
+// over_limit, and a list it rejects (over the limit or malformed), as no
+// list: it drops the integration's previous list, so its find reports the
+// enrolled namespaces as unknown rather than using a stale one.
+message EnrolledNamespaces {
+  repeated string namespaces = 1;
+  bool over_limit = 2;
+}
+
 message Ping {
   uint64 nonce = 1;
 }
@@ -98,6 +120,8 @@ message AdapterFrame {
     msgproto.v1.FindContextQuery local_find_context_query = 10;
     msgproto.v1.FindResult remote_find_result = 11;
     msgproto.v1.FindContextResult remote_find_context_result = 12;
+    // Only to a BBS whose hello lists namespaces.v1.
+    EnrolledNamespaces enrolled = 13;
   }
 }
 

@@ -474,6 +474,38 @@ async fn messages_and_directory_round_trip_with_go_hub() {
         "find_not_exposed" => {}
         other => panic!("BBS's find of hub failed: {other}: {}", result.detail),
     }
+    // bbs_find (D130 step 6): this namespace searched here, hub through the
+    // adapter and the relay, each its own outcome.
+    let found = remote
+        .find(proto::FindRequest {
+            terms: vec!["hello from go".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let names: Vec<_> = found
+        .namespaces
+        .iter()
+        .map(|n| n.namespace.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["bbs", "hub"],
+        "this namespace, then those enrolled with the relay"
+    );
+    assert_eq!(found.namespaces[0].outcome(), proto::FindOutcome::Complete);
+    let here = service::find::result_of(&found.namespaces[0]);
+    assert!(!here.hits.is_empty(), "{here:?}");
+    let hub = service::find::result_of(&found.namespaces[1]);
+    match found.namespaces[1].outcome() {
+        proto::FindOutcome::Complete
+        | proto::FindOutcome::More
+        | proto::FindOutcome::NotExposed => {}
+        other => panic!(
+            "bbs_find of hub: {other:?}: {}: {}",
+            hub.error_code, hub.detail
+        ),
+    }
 
     let _ = stop.send(());
     running.await.unwrap().unwrap();
