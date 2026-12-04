@@ -659,7 +659,7 @@ impl Search {
             (t.since, t.until, t.sources)
         };
         let matcher =
-            Matcher::any_of(&q.terms).map_err(|e| fail(INVALID_ARGUMENT, e.to_string()))?;
+            Matcher::all_of(&q.terms).map_err(|e| fail(INVALID_ARGUMENT, e.to_string()))?;
         let page = Page {
             result: mp::FindResult {
                 query_id: q.query_id.clone(),
@@ -710,7 +710,7 @@ impl Search {
                 if !involves(&f.record, &self.participants) {
                     continue;
                 }
-                if let Some((terms, at)) = self.matcher.find_any(&f.text) {
+                if let Some((terms, at)) = self.matcher.find_all(&f.text) {
                     s.ready.push_back((f, terms, at));
                 }
             }

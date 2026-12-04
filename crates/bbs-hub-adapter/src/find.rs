@@ -247,8 +247,8 @@ pub fn check_result(q: &mp::FindQuery, r: &mp::FindResult, raw: &[u8]) -> Result
     }
     for h in &r.hits {
         check_record(h.record.as_ref().ok_or("record is required")?)?;
-        if h.matched_terms.is_empty() {
-            return Err("a hit names the terms it matched".into());
+        if h.matched_terms.len() != q.terms.len() {
+            return Err("a hit matches every term (D131)".into());
         }
         let mut seen = std::collections::HashSet::new();
         if h.matched_terms
@@ -637,7 +637,7 @@ mod tests {
 
     fn hit(text: &str) -> mp::FindHit {
         mp::FindHit {
-            matched_terms: vec![0],
+            matched_terms: vec![0, 1],
             record: Some(record(text)),
         }
     }
@@ -695,6 +695,12 @@ mod tests {
         assert!(check(&q, &bad).is_err());
         bad.hits[0].matched_terms = vec![2];
         assert!(check(&q, &bad).is_err());
+        bad.hits[0].matched_terms = vec![1];
+        assert_eq!(
+            check(&q, &bad),
+            Err("a hit matches every term (D131)".into()),
+            "a hit naming one term of two"
+        );
 
         let mut anonymous = ok.clone();
         anonymous.hits[0].record.as_mut().unwrap().author = None;
