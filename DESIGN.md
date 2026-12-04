@@ -1097,10 +1097,10 @@ out of the main inbox without change.
 
 **Server.**
 
-- `Send` with `new_mailbox` makes the server choose an ID (`mb-` plus 22 random
+- `Send` with `new_mailbox` makes the server choose an ID (`mb-` plus 8 random
   base58 characters, within the ID rule of 1 to 128 characters from
-  `[A-Za-z0-9_-]`) and return it. `Send` with `mailbox` sends from an existing
-  one. A mailbox exists once something is sent from it; nothing closes,
+  `[A-Za-z0-9_-]`) and return it; it draws again in the rare case the human
+  already used that ID. `Send` with `mailbox` sends from an existing one. A mailbox exists once something is sent from it; nothing closes,
   expires or deletes it, and its messages are ordinary history.
 - Native sends and replies carry runs: the reply target for a native sender
   keeps its run, and the native send path writes the sender run and the
