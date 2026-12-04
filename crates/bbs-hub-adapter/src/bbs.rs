@@ -13,7 +13,10 @@
 //!   to the relay on the stream the message came on. Imports sent to an
 //!   earlier stream, whose results were lost with it, are offered again;
 //! - asks BBS to answer Hub's directory queries for this namespace, and
-//!   asks the relay BBS's queries about other namespaces.
+//!   asks the relay BBS's queries about other namespaces;
+//! - does the same for find queries (D130), with find.v1 in both hellos:
+//!   no find frame goes to a BBS whose hello lacks it, and none from it is
+//!   handled.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,6 +32,7 @@ use tonic::transport::Endpoint;
 use tonic::{Code, Request, Status};
 
 use crate::adapter::{Shared, bounded, code, handoff_result};
+use crate::find::{self, Found, Query};
 use crate::link::{self, Claim, Item};
 use crate::store::{Direction, Intake, Outcome};
 use crate::verify::{self, Reason, reason};
@@ -139,8 +143,7 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
         integration_id: shared.s.integration_id.clone(),
         protocol_major: PROTOCOL_MAJOR,
         build: crate::build(),
-        // find.v1 comes with the adapter's find support (D130 step 5).
-        capabilities: Vec::new(),
+        capabilities: vec![find::CAPABILITY.to_string()],
     })));
     let mut client = IntegrationClient::new(channel)
         .max_decoding_message_size(wire::MAX_FRAME)
@@ -167,18 +170,23 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
             bail!("BBS's first frame was not a hello");
         };
         check_hello(shared, &hello)?;
+        let finds = hello.capabilities.iter().any(|c| c == find::CAPABILITY);
         tracing::info!(
             namespace = hello.namespace,
             build = hello.build,
+            find = finds,
             "BBS connected"
         );
+        shared
+            .bbs_find
+            .store(finds, std::sync::atomic::Ordering::Release);
         shared.bbs.send_replace(Some(tx.clone()));
         reoffer(shared);
         shared.bbs_kick.notify_one();
         let mut queries = JoinSet::new();
         let result = tokio::select! {
             _ = stopping.wait_for(|s| *s) => Ok(()),
-            r = read(shared, &tx, inbound, &mut queries) => r,
+            r = read(shared, &tx, inbound, &mut queries, finds) => r,
             r = dispatch(shared, &tx) => r,
             r = report(shared, &tx) => r,
         };
@@ -188,7 +196,7 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
         result
     }
     .await;
-    shared.bbs.send_if_modified(|bbs| {
+    let ours = shared.bbs.send_if_modified(|bbs| {
         let ours = bbs.as_ref().is_some_and(|b| b.same(&tx));
         if ours {
             *bbs = None;
@@ -196,6 +204,13 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
         ours
     });
     tx.close();
+    // Hub's queries waiting on this stream can have no answer now: they are
+    // answered home_offline at once, not left to time out. After the close,
+    // so one that registers later finds the stream closed. A stream already
+    // superseded leaves the waiters to its successor.
+    if ours {
+        shared.bbs_gone();
+    }
     result
 }
 
@@ -244,9 +259,11 @@ async fn read(
     shared: &Arc<Shared>,
     tx: &link::Sender<pb::AdapterFrame>,
     mut inbound: tonic::Streaming<pb::BbsFrame>,
-    // BBS's remote directory queries, asked beside the reader and ended
-    // with the stream.
+    // BBS's remote directory and find queries, asked beside the reader and
+    // ended with the stream.
     queries: &mut JoinSet<()>,
+    // Whether BBS's hello listed find.v1.
+    finds: bool,
 ) -> Result<()> {
     let mut snapshot = true;
     while let Some(f) = inbound.message().await? {
@@ -298,15 +315,33 @@ async fn read(
                 });
                 None
             }
-            // Find frames come only after the adapter's hello lists find.v1,
-            // which it does not yet (D130 step 5).
+            // Find frames only from a BBS that listed find.v1; the
+            // adapter's own hello always lists it.
+            Some(In::LocalFindResult(r)) if finds => {
+                let id = r.query_id.clone();
+                shared.find_answered(&id, Found::Find(r));
+                None
+            }
+            Some(In::LocalFindContextResult(r)) if finds => {
+                let id = r.query_id.clone();
+                shared.find_answered(&id, Found::Context(r));
+                None
+            }
+            Some(In::RemoteFindQuery(q)) if finds => {
+                remote_find(shared, tx, queries, q);
+                None
+            }
+            Some(In::RemoteFindContextQuery(q)) if finds => {
+                remote_find(shared, tx, queries, q);
+                None
+            }
             Some(
                 In::LocalFindResult(_)
                 | In::LocalFindContextResult(_)
                 | In::RemoteFindQuery(_)
                 | In::RemoteFindContextQuery(_),
             ) => {
-                tracing::debug!("ignoring a find frame from BBS");
+                tracing::debug!("ignoring a find frame from a BBS without find.v1");
                 None
             }
             Some(In::Ping(p)) => Some(Out::Pong(pb::Pong { nonce: p.nonce })),
@@ -332,6 +367,39 @@ async fn read(
         }
     }
     Ok(())
+}
+
+/// Ask the relay BBS's find query of either kind beside the reader, which
+/// never waits on it. The result goes back on this stream's control queue;
+/// the task ends with the stream, as BBS's waiting query does.
+fn remote_find<Q: Query>(
+    shared: &Arc<Shared>,
+    tx: &link::Sender<pb::AdapterFrame>,
+    queries: &mut JoinSet<()>,
+    q: Q,
+) {
+    let (shared, tx) = (shared.clone(), tx.clone());
+    queries.spawn(async move {
+        let query = q.query_id().to_string();
+        let result = crate::relay::remote_find(&shared, q).await;
+        tracing::info!(
+            query,
+            error = Q::error_code(&result),
+            "answered BBS's remote {} query",
+            Q::WHAT
+        );
+        let item = Item {
+            frame: frame(Q::remote(result)),
+            claim: None,
+        };
+        let sent = match tx.reserve_control().await {
+            Some(permit) => permit.send(item).is_ok(),
+            None => false,
+        };
+        if !sent {
+            tracing::info!(query, "BBS's stream ended before the result went");
+        }
+    });
 }
 
 /// Keep a newer publication catalog, or a stream's first (`snapshot`)
@@ -1117,6 +1185,118 @@ mod tests {
             s.store().counts(Direction::Outbound).unwrap(),
             vec![("rejected".to_string(), 1)]
         );
+    }
+
+    /// BBS is asked a Hub find only when it is connected and listed
+    /// find.v1; each query waits under its own ID, until BBS answers or
+    /// the deadline passes.
+    #[tokio::test]
+    async fn local_finds_need_a_bbs_with_find_v1() {
+        use crate::find::Found;
+        use std::sync::atomic::Ordering;
+        use tokio_stream::StreamExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let a = adapter(&dir);
+        let s = a.shared.clone();
+        let q = |id: &str| mp::FindQuery {
+            query_id: id.into(),
+            ..Default::default()
+        };
+        let soon = || now_micros() + 2_000_000;
+        let refused = |r: Result<Option<mp::FindResult>, crate::adapter::Refusal>| r.unwrap_err().0;
+        assert_eq!(refused(s.local_find(q("f1"), soon()).await), "home_offline");
+
+        let (tx, mut frames) = link::channel::<pb::AdapterFrame>(QUEUE, s.settle());
+        s.bbs.send_replace(Some(tx));
+        assert_eq!(
+            refused(s.local_find(q("f1"), soon()).await),
+            "find_unsupported"
+        );
+        assert!(s.finds.lock().unwrap().is_empty());
+
+        s.bbs_find.store(true, Ordering::Release);
+        let asking = tokio::spawn({
+            let s = s.clone();
+            async move { s.local_find(q("f1"), soon()).await }
+        });
+        let asked = frames.next().await.unwrap();
+        let Some(Out::LocalFindQuery(sent)) = asked.payload else {
+            panic!("a local find query, not {asked:?}");
+        };
+        assert_eq!(sent.query_id, "f1", "asked under the query's own ID");
+        assert_eq!(
+            refused(s.local_find(q("f1"), soon()).await),
+            "queue_full",
+            "one query per ID at a time"
+        );
+        s.find_answered(
+            "f1",
+            Found::Find(mp::FindResult {
+                query_id: "f1".into(),
+                ..Default::default()
+            }),
+        );
+        let answered = asking.await.unwrap().unwrap().unwrap();
+        assert_eq!(answered.query_id, "f1");
+
+        // No answer by the deadline: none at all, and nothing left waiting.
+        let late = s.local_find(q("f2"), now_micros() + 100_000).await;
+        assert!(matches!(late, Ok(None)));
+        assert!(s.finds.lock().unwrap().is_empty());
+        // A result of the other kind is no answer.
+        let asking = tokio::spawn({
+            let s = s.clone();
+            async move { s.local_find(q("f3"), soon()).await }
+        });
+        while s.finds.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        s.find_answered("f3", Found::Context(Default::default()));
+        assert!(matches!(asking.await.unwrap(), Ok(None)));
+    }
+
+    /// When BBS's stream ends, Hub's queries waiting on it are answered
+    /// home_offline at once, not left to their deadline.
+    #[tokio::test]
+    async fn queries_waiting_on_bbs_end_with_its_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = adapter(&dir);
+        let s = a.shared.clone();
+        let (tx, _frames) = link::channel::<pb::AdapterFrame>(QUEUE, s.settle());
+        s.bbs.send_replace(Some(tx));
+        s.bbs_find.store(true, std::sync::atomic::Ordering::Release);
+        let deadline = now_micros() + 30_000_000;
+        let find = tokio::spawn({
+            let s = s.clone();
+            async move {
+                let q = mp::FindQuery {
+                    query_id: "f1".into(),
+                    ..Default::default()
+                };
+                s.local_find(q, deadline).await
+            }
+        });
+        let directory = tokio::spawn({
+            let s = s.clone();
+            async move { s.local_directory(Default::default(), deadline).await }
+        });
+        while s.finds.lock().unwrap().is_empty() || s.directory.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        s.bbs_gone();
+        let found = timeout_soon(find).await;
+        assert_eq!(found.unwrap_err().0, "home_offline");
+        let listed = timeout_soon(directory).await.unwrap();
+        assert_eq!(listed.error_code, "home_offline");
+        assert!(s.finds.lock().unwrap().is_empty());
+        assert!(s.directory.lock().unwrap().is_empty());
+    }
+
+    async fn timeout_soon<T>(t: tokio::task::JoinHandle<T>) -> T {
+        tokio::time::timeout(Duration::from_secs(2), t)
+            .await
+            .expect("answered at once")
+            .unwrap()
     }
 
     #[test]

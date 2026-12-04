@@ -176,6 +176,7 @@ async fn messages_and_directory_round_trip_with_go_hub() {
     .token;
     let token = service::integration::admin_add(&mut conn, "hub").unwrap();
     service::integration::admin_publish(&mut conn, "hub", true).unwrap();
+    service::integration::admin_find(&mut conn, "hub", true).unwrap();
     drop(conn);
     let free = || -> SocketAddr {
         std::net::TcpListener::bind("127.0.0.1:0")
@@ -220,6 +221,7 @@ async fn messages_and_directory_round_trip_with_go_hub() {
         Options::default(),
     )
     .unwrap();
+    let find = adapter.remote_find_asker();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let running = tokio::spawn(adapter.run(async {
         let _ = stopped.await;
@@ -444,6 +446,34 @@ async fn messages_and_directory_round_trip_with_go_hub() {
         err.to_string().starts_with("namespace_unknown: "),
         "{err:#}"
     );
+
+    // Find (D130), both ways. Go Hub searches BBS through the relay and
+    // the adapter, which signs BBS's result for Hub to verify.
+    let found = relay.hub(&["find", "--namespace", "bbs", "HELLO FROM GO"]);
+    assert!(found.contains("hello from go"), "{found}");
+    // BBS's find of namespace hub, signed here and verified here once Go
+    // Hub has answered it. Hub's home may not expose find; either way its
+    // answer passed verification.
+    let result = find(bbs_core::hub_proto::msgproto_v1::FindQuery {
+        query_id: "b1".into(),
+        requester: Some(bbs_core::hub_proto::msgproto_v1::Requester {
+            entity: Some(bbs_core::hub_proto::msgproto_v1::EntityRef {
+                namespace: "bbs".into(),
+                entity_id: "will".into(),
+            }),
+            run_id: None,
+        }),
+        namespace: "hub".into(),
+        terms: vec!["hello".into()],
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(result.query_id, "b1");
+    match result.error_code.as_str() {
+        "" => assert!(!result.hits.is_empty(), "{result:?}"),
+        "find_not_exposed" => {}
+        other => panic!("BBS's find of hub failed: {other}: {}", result.detail),
+    }
 
     let _ = stop.send(());
     running.await.unwrap().unwrap();

@@ -16,6 +16,11 @@ under the new package version and its publication date.
   by default: `bbs admin integration find ID on` turns it on for an
   integration, and publication must be on too. Tool activity is never
   searched. BBS's integration hello lists `find.v1`.
+- `bbs-hub-adapter` carries find (D130) both ways: it lists `find.v1` to BBS
+  and the relay, answers Hub's verified find queries with BBS's results
+  signed by the installation, and asks other namespaces BBS's finds,
+  verifying each answer's signer, binding and bounds. A BBS or relay without
+  `find.v1` is never sent a find frame.
 - Database schema 31 adds the find switch and indexes for group copies and
   blocker events, applied on first open. Earlier releases refuse schema 31,
   so back up first: rolling back means restoring that backup.

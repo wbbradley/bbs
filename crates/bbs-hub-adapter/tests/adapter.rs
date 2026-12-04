@@ -230,6 +230,8 @@ impl mp::federation_server::Federation for FakeRelay {
 struct Relay {
     addr: SocketAddr,
     conns: mpsc::Receiver<Conn>,
+    /// Whether its hello lists find.v1.
+    find: bool,
 }
 
 /// One adapter's stream at the relay.
@@ -258,7 +260,11 @@ impl Relay {
                 .add_service(mp::federation_server::FederationServer::new(FakeRelay(tx)))
                 .serve_with_incoming(TcpListenerStream::new(listener)),
         );
-        Relay { addr, conns }
+        Relay {
+            addr,
+            conns,
+            find: false,
+        }
     }
 
     /// Take the next stream through hello, trust and route registration,
@@ -284,7 +290,11 @@ impl Relay {
             connection_id: "relay-conn".into(),
             build: "fake relay".into(),
             serves_relay: true,
-            capabilities: Vec::new(),
+            capabilities: if self.find {
+                vec!["find.v1".into()]
+            } else {
+                Vec::new()
+            },
         }))))
         .await
         .unwrap();
@@ -300,6 +310,7 @@ impl Relay {
             (hello.protocol_major, hello.installation_id.as_str()),
             (1, "bbs-1")
         );
+        assert_eq!(hello.capabilities, ["find.v1"]);
         peer.hello = hello;
         peer
     }
@@ -481,6 +492,23 @@ type Ask = std::sync::Arc<
         + Sync,
 >;
 
+type AskFind = std::sync::Arc<
+    dyn Fn(
+            mp::FindQuery,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = mp::FindResult> + Send>>
+        + Send
+        + Sync,
+>;
+
+type AskContext = std::sync::Arc<
+    dyn Fn(
+            mp::FindContextQuery,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = mp::FindContextResult> + Send>>
+        + Send
+        + Sync,
+>;
+
 type Ready = std::sync::Arc<
     dyn Fn(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>
         + Send
@@ -496,6 +524,11 @@ struct Running {
     task: JoinHandle<anyhow::Result<()>>,
     /// Ask the relay a directory query as BBS's stream would.
     ask: Ask,
+    /// Ask the relay a find or context query as BBS's stream would.
+    find: AskFind,
+    context: AskContext,
+    /// How many queries wait on the relay.
+    waiting: std::sync::Arc<dyn Fn() -> usize + Send + Sync>,
     ready: Ready,
     bbs_ready: BbsReady,
 }
@@ -508,6 +541,9 @@ impl Running {
     fn start_with(settings: Settings, store: &std::path::Path, opts: Options) -> Running {
         let adapter = Adapter::open(settings, store, opts).unwrap();
         let ask: Ask = std::sync::Arc::new(adapter.remote_directory_asker());
+        let find: AskFind = std::sync::Arc::new(adapter.remote_find_asker());
+        let context: AskContext = std::sync::Arc::new(adapter.remote_find_context_asker());
+        let waiting = std::sync::Arc::new(adapter.remote_waiting());
         let ready: Ready = std::sync::Arc::new(adapter.relay_ready());
         let bbs_ready: BbsReady = std::sync::Arc::new(adapter.bbs_ready());
         let (stop, stopped) = oneshot::channel::<()>();
@@ -518,6 +554,9 @@ impl Running {
             stop: Some(stop),
             task,
             ask,
+            find,
+            context,
+            waiting,
             ready,
             bbs_ready,
         }
@@ -2433,4 +2472,632 @@ async fn a_bad_binding_does_not_spoil_its_trust_page() {
     assert!(store.binding("weak").unwrap().is_none());
     assert!(store.binding("short").unwrap().is_none());
     assert!(store.revoked("hub", &revoked).unwrap());
+}
+
+// ---- find (D130) -----------------------------------------------------------------
+
+fn hub_requester() -> Option<mp::Requester> {
+    Some(mp::Requester {
+        entity: Some(mp::EntityRef {
+            namespace: "hub".into(),
+            entity_id: "will".into(),
+        }),
+        run_id: None,
+    })
+}
+
+/// Hub's find query for `terms` in `bbs`, as Hub's installation asks it.
+fn hub_find(id: &str, terms: &[&str]) -> mp::FindQuery {
+    mp::FindQuery {
+        query_id: id.into(),
+        requester: hub_requester(),
+        namespace: "bbs".into(),
+        terms: terms.iter().map(|t| t.to_string()).collect(),
+        deadline_unix_micros: now_micros() + 5_000_000,
+        ..Default::default()
+    }
+}
+
+/// `q` signed by `signer` and sent with Hub's credential.
+fn find_frame(q: &mp::FindQuery, signer: u8) -> (mp::SignedRecord, F) {
+    let rec = sign::sign(&key(signer), mp::RecordKind::FindQuery, q.encode_to_vec());
+    let f = F::FindQuery(mp::FederatedFindQuery {
+        query: Some(rec.clone()),
+        credential: Some(hub_credential()),
+    });
+    (rec, f)
+}
+
+/// The adapter's signed answer to `rec`, checked as Hub checks it.
+fn find_answer(f: F, rec: &mp::SignedRecord) -> mp::FindResult {
+    let F::FindAnswer(a) = f else {
+        panic!("a signed find answer, got {f:?}");
+    };
+    let signed = a.answer.unwrap();
+    sign::verify(&signed, mp::RecordKind::FindAnswer).unwrap();
+    assert_eq!(
+        signed.signer_public_key,
+        key(BBS_INSTALLATION).verifying_key().to_bytes()
+    );
+    assert_eq!(
+        a.credential.unwrap(),
+        credential(BBS_AUTHORITY, "bbs", "bbs-1", BBS_INSTALLATION)
+    );
+    let answer = mp::FindAnswer::decode(signed.payload.as_slice()).unwrap();
+    assert_eq!(answer.namespace, "bbs");
+    assert_eq!(answer.query_record_hash, sign::hash(rec).unwrap());
+    answer.result.unwrap()
+}
+
+fn refused(f: F) -> (String, String) {
+    let F::FindUnavailable(u) = f else {
+        panic!("a find refusal, got {f:?}");
+    };
+    (u.query_id, u.error_code)
+}
+
+/// Hub's find queries reach BBS once verified, and BBS's result goes back
+/// signed and bound to the query; queries that fail verification are
+/// refused, and late ones dropped.
+#[tokio::test(flavor = "multi_thread")]
+async fn find_queries_are_verified_answered_and_signed() {
+    let mut w = World::new().await;
+    service::integration::admin_find(&mut w.bbs.db(), "hub", true).unwrap();
+    w.relay.find = true;
+    let adapter = w.adapter();
+    let mut peer = w.relay.accept(&adapter).await;
+    assert!(
+        timeout(WAIT, (adapter.bbs_ready)()).await.unwrap(),
+        "BBS connects"
+    );
+    w.bbs.send("will", "the alpha plan is ready").await;
+
+    let q = hub_find("f1", &["ALPHA"]);
+    let (rec, f) = find_frame(&q, HUB_INSTALLATION);
+    peer.send(f).await;
+    let result = find_answer(peer.next().await, &rec);
+    assert_eq!(result.query_id, "f1");
+    assert!(result.error_code.is_empty(), "{result:?}");
+    assert_eq!(result.hits.len(), 1, "{result:?}");
+    let hit = &result.hits[0];
+    assert_eq!(hit.matched_terms, [0]);
+    let record = hit.record.as_ref().unwrap();
+    assert_eq!(record.r#type, "bbs.message");
+    assert!(
+        record.excerpt.as_ref().unwrap().text.contains("alpha plan"),
+        "{record:?}"
+    );
+
+    // A context read around the hit.
+    let cq = mp::FindContextQuery {
+        query_id: "c1".into(),
+        requester: hub_requester(),
+        namespace: "bbs".into(),
+        cursor: record.cursor.clone(),
+        deadline_unix_micros: now_micros() + 5_000_000,
+        ..Default::default()
+    };
+    let crec = sign::sign(
+        &key(HUB_INSTALLATION),
+        mp::RecordKind::FindContextQuery,
+        cq.encode_to_vec(),
+    );
+    peer.send(F::FindContextQuery(mp::FederatedFindContextQuery {
+        query: Some(crec.clone()),
+        credential: Some(hub_credential()),
+    }))
+    .await;
+    let F::FindContextAnswer(a) = peer.next().await else {
+        panic!("a signed context answer");
+    };
+    let signed = a.answer.unwrap();
+    sign::verify(&signed, mp::RecordKind::FindContextAnswer).unwrap();
+    let answer = mp::FindContextAnswer::decode(signed.payload.as_slice()).unwrap();
+    assert_eq!(answer.query_record_hash, sign::hash(&crec).unwrap());
+    let context = answer.result.unwrap();
+    assert_eq!(context.query_id, "c1");
+    assert!(context.error_code.is_empty(), "{context:?}");
+    assert!(!context.records.is_empty());
+
+    // A requester the credential cannot assert.
+    let mut forged = hub_find("f2", &["alpha"]);
+    forged
+        .requester
+        .as_mut()
+        .unwrap()
+        .entity
+        .as_mut()
+        .unwrap()
+        .namespace = "lab".into();
+    peer.send(find_frame(&forged, HUB_INSTALLATION).1).await;
+    assert_eq!(
+        refused(peer.next().await),
+        ("f2".into(), "route_not_authorized".into())
+    );
+
+    // Signed by a key that is not the credential's subject.
+    peer.send(find_frame(&hub_find("f3", &["alpha"]), 9).1)
+        .await;
+    assert_eq!(
+        refused(peer.next().await),
+        ("f3".into(), "invalid_signature".into())
+    );
+
+    // Out of bounds.
+    peer.send(find_frame(&hub_find("f4", &[]), HUB_INSTALLATION).1)
+        .await;
+    assert_eq!(
+        refused(peer.next().await),
+        ("f4".into(), "invalid_message".into())
+    );
+
+    // For another namespace.
+    let mut elsewhere = hub_find("f5", &["alpha"]);
+    elsewhere.namespace = "lab".into();
+    peer.send(find_frame(&elsewhere, HUB_INSTALLATION).1).await;
+    assert_eq!(
+        refused(peer.next().await),
+        ("f5".into(), "namespace_unknown".into())
+    );
+
+    // Past its deadline: its asker has given up, so nothing is sent.
+    let mut late = hub_find("f6", &["alpha"]);
+    late.deadline_unix_micros = now_micros() - 1;
+    peer.send(find_frame(&late, HUB_INSTALLATION).1).await;
+    assert!(peer.quiet().await.is_none());
+
+    // With find off at BBS, BBS's own refusal comes back signed.
+    service::integration::admin_find(&mut w.bbs.db(), "hub", false).unwrap();
+    let (rec, f) = find_frame(&hub_find("f7", &["alpha"]), HUB_INSTALLATION);
+    peer.send(f).await;
+    let result = find_answer(peer.next().await, &rec);
+    assert_eq!(result.error_code, "find_not_exposed");
+    adapter.stop().await.unwrap();
+}
+
+/// Find frames from a relay whose hello lacks find.v1 are ignored, and none
+/// go to it: not even a refusal.
+#[tokio::test(flavor = "multi_thread")]
+async fn find_needs_find_v1_at_the_relay() {
+    let mut w = World::new().await;
+    let adapter = w.adapter();
+    let mut peer = w.relay.accept(&adapter).await;
+    peer.send(find_frame(&hub_find("f1", &["alpha"]), HUB_INSTALLATION).1)
+        .await;
+    let mut forged = hub_find("f2", &["alpha"]);
+    forged.namespace = "lab".into();
+    peer.send(find_frame(&forged, HUB_INSTALLATION).1).await;
+    assert!(peer.quiet().await.is_none());
+
+    let mut q = hub_find("b1", &["alpha"]);
+    q.requester = Some(mp::Requester {
+        entity: Some(mp::EntityRef {
+            namespace: "bbs".into(),
+            entity_id: "will".into(),
+        }),
+        run_id: None,
+    });
+    q.namespace = "hub".into();
+    let result = (adapter.find)(q).await;
+    assert_eq!(
+        (result.query_id.as_str(), result.error_code.as_str()),
+        ("b1", "find_unsupported")
+    );
+    assert!(peer.quiet().await.is_none(), "nothing went to the relay");
+    adapter.stop().await.unwrap();
+}
+
+/// With BBS away, a find query is refused as home_offline.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_find_query_without_bbs_says_the_home_is_offline() {
+    let mut w = World::new().await;
+    w.relay.find = true;
+    let adapter = Running::start(
+        settings(free_addr(), w.relay.addr, "unused", "bbs"),
+        &w.store,
+    );
+    let mut peer = w.relay.accept(&adapter).await;
+    peer.send(find_frame(&hub_find("f1", &["alpha"]), HUB_INSTALLATION).1)
+        .await;
+    assert_eq!(
+        refused(peer.next().await),
+        ("f1".into(), "home_offline".into())
+    );
+    adapter.stop().await.unwrap();
+}
+
+/// BBS's find query as the adapter's stream from BBS would pass it.
+fn bbs_find(id: &str) -> mp::FindQuery {
+    mp::FindQuery {
+        query_id: id.into(),
+        requester: Some(mp::Requester {
+            entity: Some(mp::EntityRef {
+                namespace: "bbs".into(),
+                entity_id: "will".into(),
+            }),
+            run_id: None,
+        }),
+        namespace: "hub".into(),
+        terms: vec!["alpha".into()],
+        ..Default::default()
+    }
+}
+
+/// The relay's side of a find query: checked as BBS's installation signed
+/// it.
+async fn find_asked(peer: &mut Peer) -> (mp::SignedRecord, mp::FindQuery) {
+    let F::FindQuery(fq) = peer.next().await else {
+        panic!("expected a find query");
+    };
+    let rec = fq.query.unwrap();
+    sign::verify(&rec, mp::RecordKind::FindQuery).unwrap();
+    assert_eq!(
+        rec.signer_public_key,
+        key(BBS_INSTALLATION).verifying_key().to_bytes()
+    );
+    assert_eq!(
+        fq.credential.unwrap(),
+        credential(BBS_AUTHORITY, "bbs", "bbs-1", BBS_INSTALLATION)
+    );
+    let q = mp::FindQuery::decode(rec.payload.as_slice()).unwrap();
+    assert!(verify::valid_id(&q.query_id));
+    (rec, q)
+}
+
+/// Hub's find answer, signed by `signer` with `cred`.
+fn hub_find_answer(
+    hash: Vec<u8>,
+    namespace: &str,
+    result: mp::FindResult,
+    signer: u8,
+    cred: mp::SignedRecord,
+) -> F {
+    let answer = mp::FindAnswer {
+        query_record_hash: hash,
+        namespace: namespace.into(),
+        result: Some(result),
+    };
+    F::FindAnswer(mp::FederatedFindAnswer {
+        answer: Some(sign::sign(
+            &key(signer),
+            mp::RecordKind::FindAnswer,
+            answer.encode_to_vec(),
+        )),
+        credential: Some(cred),
+    })
+}
+
+fn hub_hit(text: &str) -> mp::FindHit {
+    mp::FindHit {
+        matched_terms: vec![0],
+        record: Some(mp::FindRecord {
+            r#type: "hub.message".into(),
+            author: Some(mp::FindParticipant {
+                entity: Some(mp::EntityRef {
+                    namespace: "hub".into(),
+                    entity_id: "will".into(),
+                }),
+                ..Default::default()
+            }),
+            recorded_at_unix_micros: now_micros(),
+            excerpt: Some(mp::FindExcerpt {
+                text: text.into(),
+                offset_bytes: 0,
+                original_bytes: text.len() as u32,
+            }),
+            ..Default::default()
+        }),
+    }
+}
+
+/// BBS's find query reaches the relay signed by this installation, with a
+/// fresh ID and a bounded deadline, and Hub's answer comes back verified:
+/// signed by a host of the namespace asked, bound to the query, within its
+/// bounds as received. Every failure is a result with an error code.
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_finds_are_signed_and_their_answers_verified() {
+    let mut w = World::new().await;
+    w.relay.find = true;
+    let adapter = w.adapter();
+    let mut peer = w.relay.accept(&adapter).await;
+
+    let pending = tokio::spawn((adapter.find)(bbs_find("b1")));
+    let (rec, q) = find_asked(&mut peer).await;
+    assert_ne!(q.query_id, "b1");
+    assert_eq!(q.namespace, "hub");
+    let left = q.deadline_unix_micros - now_micros();
+    assert!((8_000_000..=10_000_000).contains(&left), "{left}");
+    let hash = sign::hash(&rec).unwrap().to_vec();
+    peer.send(hub_find_answer(
+        hash.clone(),
+        "hub",
+        mp::FindResult {
+            query_id: q.query_id.clone(),
+            hits: vec![hub_hit("alpha at hub")],
+            ..Default::default()
+        },
+        HUB_INSTALLATION,
+        hub_credential(),
+    ))
+    .await;
+    let result = pending.await.unwrap();
+    assert_eq!(result.query_id, "b1");
+    assert!(result.error_code.is_empty(), "{result:?}");
+    assert_eq!(result.hits.len(), 1);
+
+    // Each bad answer, and what BBS hears of it.
+    type Answer = Box<dyn Fn(Vec<u8>, String) -> F>;
+    let cases: Vec<(&str, Answer)> = vec![
+        // More hits than the page holds.
+        (
+            "invalid_message",
+            Box::new(|hash, id| {
+                hub_find_answer(
+                    hash,
+                    "hub",
+                    mp::FindResult {
+                        query_id: id,
+                        hits: vec![hub_hit("alpha"); 11],
+                        ..Default::default()
+                    },
+                    HUB_INSTALLATION,
+                    hub_credential(),
+                )
+            }),
+        ),
+        // Signed by a key that is not its credential's subject.
+        (
+            "invalid_signature",
+            Box::new(|hash, id| {
+                hub_find_answer(
+                    hash,
+                    "hub",
+                    mp::FindResult {
+                        query_id: id,
+                        ..Default::default()
+                    },
+                    9,
+                    hub_credential(),
+                )
+            }),
+        ),
+        // A host of bbs answering for hub.
+        (
+            "route_not_authorized",
+            Box::new(|hash, id| {
+                hub_find_answer(
+                    hash,
+                    "hub",
+                    mp::FindResult {
+                        query_id: id,
+                        ..Default::default()
+                    },
+                    BBS_INSTALLATION,
+                    credential(BBS_AUTHORITY, "bbs", "bbs-1", BBS_INSTALLATION),
+                )
+            }),
+        ),
+        // Bound to the query, but carrying no result.
+        (
+            "invalid_signature",
+            Box::new(|hash, _| {
+                let answer = mp::FindAnswer {
+                    query_record_hash: hash,
+                    namespace: "hub".into(),
+                    result: None,
+                };
+                F::FindAnswer(mp::FederatedFindAnswer {
+                    answer: Some(sign::sign(
+                        &key(HUB_INSTALLATION),
+                        mp::RecordKind::FindAnswer,
+                        answer.encode_to_vec(),
+                    )),
+                    credential: Some(hub_credential()),
+                })
+            }),
+        ),
+        // A signer whose credential lacks HOST_NAMESPACE.
+        (
+            "route_not_authorized",
+            Box::new(|hash, id| {
+                hub_find_answer(
+                    hash,
+                    "hub",
+                    mp::FindResult {
+                        query_id: id,
+                        ..Default::default()
+                    },
+                    HUB_INSTALLATION,
+                    credential_with(
+                        HUB_AUTHORITY,
+                        "hub",
+                        HUB_INSTALLATION,
+                        &[mp::InstallationPermission::AssertSenders],
+                    ),
+                )
+            }),
+        ),
+        // Correctly signed by a host of bbs, for bbs: not the namespace asked.
+        (
+            "invalid_signature",
+            Box::new(|hash, id| {
+                hub_find_answer(
+                    hash,
+                    "bbs",
+                    mp::FindResult {
+                        query_id: id,
+                        ..Default::default()
+                    },
+                    BBS_INSTALLATION,
+                    credential(BBS_AUTHORITY, "bbs", "bbs-1", BBS_INSTALLATION),
+                )
+            }),
+        ),
+        // A result that is not minimally encoded as it arrives.
+        (
+            "invalid_message",
+            Box::new(|hash, id| {
+                let mut result = mp::FindResult {
+                    query_id: id,
+                    ..Default::default()
+                }
+                .encode_to_vec();
+                // Field 5 (searched_since) as a 10-byte varint zero.
+                result.extend_from_slice(&[
+                    0x28, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0,
+                ]);
+                let mut payload = Vec::new();
+                bbs_hub_adapter::wire::put_bytes(&mut payload, 1, &hash);
+                bbs_hub_adapter::wire::put_bytes(&mut payload, 2, b"hub");
+                bbs_hub_adapter::wire::put_bytes(&mut payload, 3, &result);
+                F::FindAnswer(mp::FederatedFindAnswer {
+                    answer: Some(sign::sign(
+                        &key(HUB_INSTALLATION),
+                        mp::RecordKind::FindAnswer,
+                        payload,
+                    )),
+                    credential: Some(hub_credential()),
+                })
+            }),
+        ),
+        // The destination's error code, when not a reason code, reaches BBS
+        // as `rejected`.
+        (
+            "rejected",
+            Box::new(|hash, id| {
+                hub_find_answer(
+                    hash,
+                    "hub",
+                    mp::FindResult {
+                        query_id: id,
+                        error_code: "Not A Code!".into(),
+                        ..Default::default()
+                    },
+                    HUB_INSTALLATION,
+                    hub_credential(),
+                )
+            }),
+        ),
+    ];
+    for (n, (want, answer)) in cases.into_iter().enumerate() {
+        let id = format!("b{}", n + 2);
+        let mut q = bbs_find(&id);
+        q.deadline_unix_micros = now_micros() + 2_000_000;
+        let pending = tokio::spawn((adapter.find)(q));
+        let (rec, q) = find_asked(&mut peer).await;
+        peer.send(answer(sign::hash(&rec).unwrap().to_vec(), q.query_id))
+            .await;
+        let result = pending.await.unwrap();
+        assert_eq!(
+            (result.query_id.as_str(), result.error_code.as_str()),
+            (id.as_str(), want),
+            "{result:?}"
+        );
+        assert!(result.hits.is_empty());
+        assert_eq!((adapter.waiting)(), 0, "nothing left waiting");
+    }
+
+    // The relay's refusal.
+    let pending = tokio::spawn((adapter.find)(bbs_find("b9")));
+    let (_, q) = find_asked(&mut peer).await;
+    peer.send(F::FindUnavailable(mp::FindUnavailable {
+        query_id: q.query_id,
+        error_code: "home_offline".into(),
+        detail: "hub is offline".into(),
+    }))
+    .await;
+    assert_eq!(pending.await.unwrap().error_code, "home_offline");
+
+    // A context read.
+    let cq = mp::FindContextQuery {
+        query_id: "c1".into(),
+        requester: bbs_find("x").requester,
+        namespace: "hub".into(),
+        cursor: vec![1, 2, 3],
+        ..Default::default()
+    };
+    let pending = tokio::spawn((adapter.context)(cq));
+    let F::FindContextQuery(fq) = peer.next().await else {
+        panic!("a context query");
+    };
+    let rec = fq.query.unwrap();
+    let sent = mp::FindContextQuery::decode(rec.payload.as_slice()).unwrap();
+    assert_eq!(sent.cursor, [1, 2, 3]);
+    let answer = mp::FindContextAnswer {
+        query_record_hash: sign::hash(&rec).unwrap().to_vec(),
+        namespace: "hub".into(),
+        result: Some(mp::FindContextResult {
+            query_id: sent.query_id,
+            records: vec![hub_hit("before").record.unwrap()],
+            ..Default::default()
+        }),
+    };
+    peer.send(F::FindContextAnswer(mp::FederatedFindContextAnswer {
+        answer: Some(sign::sign(
+            &key(HUB_INSTALLATION),
+            mp::RecordKind::FindContextAnswer,
+            answer.encode_to_vec(),
+        )),
+        credential: Some(hub_credential()),
+    }))
+    .await;
+    let context = pending.await.unwrap();
+    assert_eq!(context.query_id, "c1");
+    assert_eq!(context.records.len(), 1, "{context:?}");
+    adapter.stop().await.unwrap();
+}
+
+/// A find with no answer times out at its deadline; one BBS asks badly is
+/// refused before it is signed.
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_finds_time_out_and_are_checked_first() {
+    let mut w = World::new().await;
+    w.relay.find = true;
+    let adapter = w.adapter();
+    let mut peer = w.relay.accept(&adapter).await;
+    let mut q = bbs_find("b1");
+    q.deadline_unix_micros = now_micros() + 1_500_000;
+    let pending = tokio::spawn((adapter.find)(q));
+    find_asked(&mut peer).await;
+    let result = timeout(Duration::from_secs(5), pending)
+        .await
+        .expect("by the deadline")
+        .unwrap();
+    assert_eq!(result.error_code, "find_timeout", "{result:?}");
+    assert_eq!((adapter.waiting)(), 0, "nothing left waiting");
+
+    let mut other = bbs_find("b2");
+    other
+        .requester
+        .as_mut()
+        .unwrap()
+        .entity
+        .as_mut()
+        .unwrap()
+        .namespace = "hub".into();
+    assert_eq!(
+        (adapter.find)(other).await.error_code,
+        "route_not_authorized"
+    );
+    let mut ours = bbs_find("b3");
+    ours.namespace = "bbs".into();
+    assert_eq!((adapter.find)(ours).await.error_code, "invalid_argument");
+    let mut empty = bbs_find("b4");
+    empty.terms.clear();
+    assert_eq!((adapter.find)(empty).await.error_code, "invalid_argument");
+    assert!(peer.quiet().await.is_none());
+
+    // The relay stream closes while a find waits on it.
+    let mut q = bbs_find("b5");
+    q.deadline_unix_micros = now_micros() + 20_000_000;
+    let pending = tokio::spawn((adapter.find)(q));
+    find_asked(&mut peer).await;
+    drop(peer);
+    let result = timeout(Duration::from_secs(5), pending)
+        .await
+        .expect("at once, not at the deadline")
+        .unwrap();
+    assert_eq!(result.error_code, "relay_unavailable", "{result:?}");
+    assert_eq!((adapter.waiting)(), 0, "nothing left waiting");
+    adapter.stop().await.unwrap();
 }

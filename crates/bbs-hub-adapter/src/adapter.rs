@@ -6,8 +6,8 @@
 //!
 //! Lock order, outermost first: the store; then a link's queue (see
 //! [`crate::link`]); then the boundary's event list, a leaf. The `bbs`,
-//! `relay`, `directory` and `remote` slots are only held to read or swap
-//! them, taking nothing else. Nothing takes the store inside a queue lock: what a
+//! `relay`, `directory`, `finds` and `remote` slots are only held to read or
+//! swap them, taking nothing else. Nothing takes the store inside a queue lock: what a
 //! transport takes is recorded as an event and applied to the store by
 //! [`Shared::apply_boundary`], outside every queue lock (`Shared::store`
 //! checks this in debug builds).
@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -25,6 +26,7 @@ use ed25519_dalek::SigningKey;
 use tokio::sync::{Notify, oneshot, watch};
 
 use crate::config::Config;
+use crate::find::{self, Found, Query};
 use crate::link::{self, Claim, Refused, Settle};
 use crate::store::{Direction, Outcome, Store};
 use crate::{keys, now_micros, verify};
@@ -115,13 +117,22 @@ pub(crate) struct RelayLink {
     pub tx: link::Sender<Vec<u8>>,
     /// Our hello's connection ID on that stream.
     pub connection: String,
+    /// Whether the relay's hello listed find.v1: no find frame goes to a
+    /// relay without it.
+    pub find: bool,
 }
 
 /// The most directory queries waiting on BBS at once, and the most this
 /// adapter asks the relay at once (Hub's per-peer bound).
 pub(crate) const MAX_DIRECTORY_QUERIES: usize = 128;
+/// The most find queries waiting on BBS at once.
+pub(crate) const MAX_FIND_QUERIES: usize = 128;
 
-/// A directory query this adapter asked the relay, waiting for its answer.
+/// Why a find query from Hub is refused, as its FindUnavailable says.
+pub(crate) type Refusal = (&'static str, String);
+
+/// A directory or find query this adapter asked the relay, waiting for its
+/// answer.
 pub(crate) struct RemoteQuery {
     /// The signed query record's hash, which its answer binds.
     pub hash: [u8; 32],
@@ -158,8 +169,15 @@ pub(crate) struct Shared {
     /// Hub directory queries waiting for BBS's answer, by the query ID BBS
     /// was given.
     pub directory: Mutex<HashMap<String, oneshot::Sender<mp::DirectoryResult>>>,
-    /// BBS's directory queries about other namespaces, waiting for the
-    /// relay, by the query ID the relay was given.
+    /// Whether BBS's hello on its current stream listed find.v1. Set before
+    /// that stream is published in `bbs`.
+    pub bbs_find: AtomicBool,
+    /// Hub find queries waiting for BBS's answer, by their query ID.
+    /// Each with a token, so a waiter that gives up removes only its own.
+    pub finds: Mutex<HashMap<String, (u64, oneshot::Sender<Found>)>>,
+    /// BBS's directory and find queries about other namespaces, waiting for
+    /// the relay, by the query ID the relay was given (Hub keeps both kinds
+    /// in one table, and bounds them together).
     pub remote: Mutex<HashMap<String, RemoteQuery>>,
 }
 
@@ -401,6 +419,106 @@ impl Shared {
         result.ok()?.ok()
     }
 
+    /// Ask BBS for its answer to a verified Hub find query of either kind,
+    /// by `deadline` (Unix micros). BBS is asked under the query's own ID,
+    /// so its result is measured against the text cap with the bytes that
+    /// will be signed (BBS echoes the ID, so the wait cannot be keyed by
+    /// anything else without changing those bytes). Query IDs are therefore
+    /// expected to be unique, as Hub's random 22-character IDs are: a second
+    /// query with an ID already waiting, from any requester, is refused
+    /// `queue_full` until the first is answered. A refusal is what the query's FindUnavailable says: BBS is
+    /// not connected (`home_offline`), lacks find.v1 (`find_unsupported`)
+    /// or is full (`queue_full`), or BBS's stream closed while it waited
+    /// (`home_offline`). None when BBS does not answer in time:
+    /// the asker then times out.
+    pub async fn local_find<Q: Query>(
+        &self,
+        q: Q,
+        deadline: i64,
+    ) -> Result<Option<Q::Result>, Refusal> {
+        let Some(bbs) = self.bbs_link() else {
+            return Err((
+                verify::HOME_OFFLINE,
+                "BBS is not connected to its adapter".into(),
+            ));
+        };
+        if !self.bbs_find.load(Ordering::Acquire) {
+            return Err((
+                find::FIND_UNSUPPORTED,
+                "this BBS does not support find".into(),
+            ));
+        }
+        let id = q.query_id().to_string();
+        let (tx, rx) = oneshot::channel();
+        let token = rand::random();
+        {
+            let mut waiting = lock(&self.finds);
+            if waiting.len() >= MAX_FIND_QUERIES {
+                return Err((verify::QUEUE_FULL, "too many pending find queries".into()));
+            }
+            if waiting.contains_key(&id) {
+                return Err((
+                    verify::QUEUE_FULL,
+                    "a query with this ID is already waiting".into(),
+                ));
+            }
+            waiting.insert(id.clone(), (token, tx));
+        }
+        // Given up however this stops waiting, the task included.
+        let _waiting = Waiting {
+            shared: self,
+            id,
+            token,
+        };
+        let frame = pb::AdapterFrame {
+            payload: Some(q.local()),
+        };
+        if let Err(refused) = bbs.try_send_control(frame) {
+            return Err(match refused {
+                Refused::Full => (verify::QUEUE_FULL, "BBS's stream is full".into()),
+                Refused::Closed => (verify::HOME_OFFLINE, "BBS's stream has closed".into()),
+            });
+        }
+        let wait = Duration::from_micros((deadline - now_micros()).max(0) as u64);
+        match tokio::time::timeout(wait, rx).await {
+            Ok(Ok(Found::Offline)) => Err((
+                verify::HOME_OFFLINE,
+                "BBS's stream closed before it answered".into(),
+            )),
+            Ok(Ok(found)) => Ok(Q::take(found)),
+            _ => Ok(None),
+        }
+    }
+
+    /// BBS's stream has ended: answer every Hub directory and find query
+    /// waiting on it `home_offline` (BBS, the home, is offline), as Hub's
+    /// `failQueries` ends queries that depended on a closed stream.
+    pub fn bbs_gone(&self) {
+        let finds = std::mem::take(&mut *lock(&self.finds));
+        let directory = std::mem::take(&mut *lock(&self.directory));
+        for (_, (_, waiter)) in finds {
+            let _ = waiter.send(Found::Offline);
+        }
+        for (_, waiter) in directory {
+            let _ = waiter.send(mp::DirectoryResult {
+                error_code: verify::HOME_OFFLINE.to_string(),
+                detail: "BBS's stream closed".to_string(),
+                ..Default::default()
+            });
+        }
+    }
+
+    /// BBS's answer to a find query this adapter asked. One of the wrong
+    /// kind for its ID is no answer.
+    pub fn find_answered(&self, id: &str, found: Found) {
+        match lock(&self.finds).remove(id) {
+            Some((_, waiter)) => {
+                let _ = waiter.send(found);
+            }
+            None => tracing::debug!(query = id, "a late or unknown find result"),
+        }
+    }
+
     /// BBS's answer to a directory query this adapter asked.
     pub fn directory_answered(&self, result: mp::DirectoryResult) {
         match lock(&self.directory).remove(&result.query_id) {
@@ -411,6 +529,22 @@ impl Shared {
                 query = result.query_id,
                 "a late or unknown directory result"
             ),
+        }
+    }
+}
+
+/// A find query's place among those waiting on BBS.
+struct Waiting<'a> {
+    shared: &'a Shared,
+    id: String,
+    token: u64,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        let mut finds = lock(&self.shared.finds);
+        if finds.get(&self.id).is_some_and(|(t, _)| *t == self.token) {
+            finds.remove(&self.id);
         }
     }
 }
@@ -519,6 +653,8 @@ impl Adapter {
                 stop,
                 dropped: std::sync::atomic::AtomicU64::new(0),
                 directory: Mutex::new(HashMap::new()),
+                bbs_find: AtomicBool::new(false),
+                finds: Mutex::new(HashMap::new()),
                 remote: Mutex::new(HashMap::new()),
             }),
         })
@@ -540,6 +676,45 @@ impl Adapter {
             let shared = shared.clone();
             Box::pin(async move { crate::relay::remote_directory(&shared, q).await })
         }
+    }
+
+    /// Ask the relay a find query as BBS's stream would: for tests.
+    #[doc(hidden)]
+    pub fn remote_find_asker(
+        &self,
+    ) -> impl Fn(mp::FindQuery) -> std::pin::Pin<Box<dyn Future<Output = mp::FindResult> + Send>>
+    + Send
+    + Sync
+    + 'static {
+        let shared = self.shared.clone();
+        move |q| {
+            let shared = shared.clone();
+            Box::pin(async move { crate::relay::remote_find(&shared, q).await })
+        }
+    }
+
+    /// Ask the relay a find context query as BBS's stream would: for tests.
+    #[doc(hidden)]
+    pub fn remote_find_context_asker(
+        &self,
+    ) -> impl Fn(
+        mp::FindContextQuery,
+    ) -> std::pin::Pin<Box<dyn Future<Output = mp::FindContextResult> + Send>>
+    + Send
+    + Sync
+    + 'static {
+        let shared = self.shared.clone();
+        move |q| {
+            let shared = shared.clone();
+            Box::pin(async move { crate::relay::remote_find(&shared, q).await })
+        }
+    }
+
+    /// How many directory and find queries wait on the relay: for tests.
+    #[doc(hidden)]
+    pub fn remote_waiting(&self) -> impl Fn() -> usize + Send + Sync + 'static {
+        let shared = self.shared.clone();
+        move || lock(&shared.remote).len()
     }
 
     /// Wait until the relay stream whose hello carried `connection` is ready
