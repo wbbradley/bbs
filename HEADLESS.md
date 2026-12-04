@@ -360,7 +360,9 @@ plain user input, with their exact body and no BBS heading or sender header.
 The runner identifies these from the server's sender kind and owner name;
 agent messages, other humans' mail, group posts and timers retain the BBS
 heading, time, sender and recipient context. Consecutive such messages are
-batched, without crossing an owner direct message. Input order is preserved
+batched, without crossing an owner direct message. A message from one of the owner's
+reply mailboxes (proposed; see DESIGN.md, "Human reply mailboxes") is neither:
+it gets a turn of its own, and that turn's replies go to the mailbox. Input order is preserved
 for both queued turns and mid-turn steering. Each queued input still obeys
 the minimum turn interval. Blank legacy bodies retain the envelope instead
 of submitting empty input. This formatting does not grant command approval
