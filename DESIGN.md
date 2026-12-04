@@ -566,12 +566,17 @@ then every namespace in `integration_namespaces`, by name. BBS cannot list
 Hub's enrolled namespaces, so a valid name that is not bound is asked
 through the only usable integration, and the relay or home answers for it;
 with none, or several, it is `error` with `namespace_unknown` and takes no
-place among the 8 asked. With publication off it is `error`
+place among the 8. With publication off it is `error`
 (`permission_denied`), and with its integration disabled `offline`
 (`relay_unavailable`), as remote sends and directories are refused; neither
-is asked. Later known namespaces past 8 are `skipped`. Each query asked has
+is asked, but each takes a place. Later known namespaces past 8 are
+`skipped`. A participant with no namespace is in this one. A caller with no
+native address (none in practice) still searches this namespace; others are
+`error` (`scope_denied`). Each query asked has
 its own ID, the caller's entity as requester, a 10-second deadline (Hub's
-`FindDeadline`) and an even share of the 8 KiB of text. All run at once.
+`FindDeadline`) and an even share of the 8 KiB of text. All run at once, in
+a `JoinSet` the RPC awaits, so a dropped call aborts them and their waiting
+queries give up their places.
 This namespace is searched beside the RPC in short steps that each take the
 database lock, for at most 5 seconds, with no switch: a board's own users
 already read its history. Others go to the integration's adapter as

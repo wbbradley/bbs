@@ -1799,31 +1799,34 @@ impl Bbs for Server {
                 }
             };
             let service::find::Plan { mut slots, asks } = plan;
-            let tasks: Vec<_> = asks
-                .into_iter()
-                .map(|a| {
-                    let state = self.0.clone();
-                    let task = tokio::spawn(async move {
-                        match a.target {
-                            service::find::Target::Local => {
-                                integration::search_local(state, a.query).await
-                            }
-                            service::find::Target::Remote(i) => {
-                                integration::remote_find(&state, &i, a.query).await
-                            }
+            // Awaited together: a dropped call aborts its asks, which
+            // give up their places among the stream's waiting queries.
+            let mut tasks = tokio::task::JoinSet::new();
+            for a in asks {
+                // Until its task finishes: a task that panics leaves this.
+                let failed = service::find::not_asked(
+                    bbs_core::find::STORAGE_UNAVAILABLE,
+                    "the search failed".into(),
+                );
+                service::find::fill(&mut slots[a.slot], &failed);
+                let state = self.0.clone();
+                tasks.spawn(async move {
+                    let r = match a.target {
+                        service::find::Target::Local => {
+                            integration::search_local(state, a.query).await
                         }
-                    });
-                    (a.slot, task)
-                })
-                .collect();
-            for (slot, task) in tasks {
-                let r = task.await.unwrap_or_else(|_| {
-                    service::find::not_asked(
-                        bbs_core::find::STORAGE_UNAVAILABLE,
-                        "the search failed".into(),
-                    )
+                        service::find::Target::Remote(i) => {
+                            integration::remote_find(&state, &i, a.query).await
+                        }
+                    };
+                    (a.slot, r)
                 });
-                service::find::fill(&mut slots[slot], &r);
+            }
+            while let Some(done) = tasks.join_next().await {
+                match done {
+                    Ok((slot, r)) => service::find::fill(&mut slots[slot], &r),
+                    Err(e) => tracing::warn!("a find task failed: {e}"),
+                }
             }
             Ok(Response::new(proto::FindResponse { namespaces: slots }))
         }

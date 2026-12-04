@@ -3784,15 +3784,35 @@ async fn bbs_find_reports_each_failure_as_its_namespace_outcome() {
         assert_eq!(outcomes(&r), [format!("hub={want}({code})")]);
         assert_eq!(result_of(&r.namespaces[0]).detail, "said the relay");
     }
-    // No answer in time.
+    // No answer in time from one namespace does not hold up another's.
+    rig.bind("thmtz");
     let asked = ask_find(client(&rig, agent(&rig)).await, terms(&["#7749"]));
-    let q = remote_find_query(&mut adapter).await;
+    let (a, b) = (
+        remote_find_query(&mut adapter).await,
+        remote_find_query(&mut adapter).await,
+    );
+    let (q, answered) = if a.namespace == "hub" { (a, b) } else { (b, a) };
+    adapter
+        .send(In::RemoteFindResult(mp::FindResult {
+            query_id: answered.query_id,
+            hits: vec![remote_hit("#7749 in thmtz")],
+            ..Default::default()
+        }))
+        .await;
     let r = timeout(Duration::from_secs(15), asked)
         .await
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_eq!(outcomes(&r), ["bbs=Complete", "hub=TimedOut(find_timeout)"]);
+    assert_eq!(
+        outcomes(&r),
+        [
+            "bbs=Complete",
+            "hub=TimedOut(find_timeout)",
+            "thmtz=Complete"
+        ]
+    );
+    assert_eq!(hit_texts(&result_of(&r.namespaces[2])), ["#7749 in thmtz"]);
     assert_eq!(waiting(&rig), 0, "the timed-out waiter is gone");
     // Its late answer is dropped, and the stream carries on.
     adapter
@@ -3807,7 +3827,13 @@ async fn bbs_find_reports_each_failure_as_its_namespace_outcome() {
     };
     assert_eq!(pong.nonce, 9);
     // A stream that ends while a find waits fails it at once.
-    let asked = ask_find(client(&rig, agent(&rig)).await, terms(&["#7749"]));
+    let asked = ask_find(
+        client(&rig, agent(&rig)).await,
+        proto::FindRequest {
+            namespaces: vec!["bbs".into(), "hub".into()],
+            ..terms(&["#7749"])
+        },
+    );
     remote_find_query(&mut adapter).await;
     drop(adapter);
     let r = timeout(Duration::from_secs(3), asked)
@@ -4174,4 +4200,94 @@ async fn bbs_find_context_reads_here_and_asks_elsewhere() {
     assert_eq!(texts(&r.records), ["next one"]);
     assert_eq!(r.newer_cursor, b"c2");
     assert_eq!(waiting(&rig), 0);
+}
+
+/// This namespace comes first even when another sorts before it, and a
+/// known namespace that is refused still takes a place among the 8; only an
+/// unknown one does not.
+#[tokio::test]
+async fn bbs_find_orders_and_places_namespaces_as_hub_does() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    // acme is reached through integration other, which does not publish.
+    integration::admin_add(&mut rig.conn(), "other").unwrap();
+    db::integration::bind_namespace(&rig.conn(), "acme", "other").unwrap();
+    let names: Vec<String> = (1..=8).map(|i| format!("n{i:02}")).collect();
+    for n in &names {
+        rig.bind(n);
+    }
+    let mut adapter = rig.connect_find().await;
+    let asked = ask_find(client(&rig, agent(&rig)).await, terms(&["x"]));
+    for _ in 0..6 {
+        let q = remote_find_query(&mut adapter).await;
+        adapter
+            .send(In::RemoteFindResult(mp::FindResult {
+                query_id: q.query_id,
+                ..Default::default()
+            }))
+            .await;
+    }
+    let r = asked.await.unwrap().unwrap();
+    let mut want = vec![
+        "bbs=Complete".to_string(),
+        "acme=Error(permission_denied)".to_string(),
+    ];
+    want.extend(names[..6].iter().map(|n| format!("{n}=Complete")));
+    want.extend(names[6..].iter().map(|n| format!("{n}=Skipped")));
+    assert_eq!(outcomes(&r), want);
+    adapter.quiet().await;
+}
+
+/// A find's asks count against the caller's share of the stream's waiting
+/// queries, which directories share; one that finds it full fails alone.
+#[tokio::test]
+async fn bbs_find_counts_against_the_callers_waiting_queries() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    rig.bind("hub");
+    rig.bind("thmtz");
+    let mut adapter = rig.connect_find().await;
+    let held = occupy(&rig, "will/scout", MAX_REMOTE_QUERIES_PER_CALLER - 1);
+    let asked = ask_find(client(&rig, agent(&rig)).await, terms(&["x"]));
+    let q = remote_find_query(&mut adapter).await;
+    adapter
+        .send(In::RemoteFindResult(mp::FindResult {
+            query_id: q.query_id.clone(),
+            ..Default::default()
+        }))
+        .await;
+    let r = asked.await.unwrap().unwrap();
+    let got = outcomes(&r);
+    let full = if q.namespace == "hub" { "thmtz" } else { "hub" };
+    assert!(
+        got.contains(&format!("{}=Complete", q.namespace)),
+        "{got:?}"
+    );
+    assert!(
+        got.contains(&format!("{full}=Error(queue_full)")),
+        "{got:?}"
+    );
+    adapter.quiet().await;
+    drop(held);
+}
+
+/// A call dropped while its namespaces wait gives up their places at once.
+#[tokio::test]
+async fn a_dropped_bbs_find_gives_up_its_waiting_queries() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    rig.bind("hub");
+    let mut adapter = rig.connect_find().await;
+    let asked = ask_find(client(&rig, agent(&rig)).await, terms(&["x"]));
+    remote_find_query(&mut adapter).await;
+    assert_eq!(waiting(&rig), 1);
+    asked.abort();
+    let gone = async {
+        while waiting(&rig) > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(Duration::from_secs(3), gone)
+        .await
+        .expect("the waiter left well before the deadline");
 }

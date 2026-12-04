@@ -203,7 +203,7 @@ message FindRequest {
   // no place among the 8.
   repeated string namespaces = 1;
   repeated string terms = 2;           // 1 to 16, each 1 to 256 bytes
-  repeated FindEntity participants = 3; // at most 16
+  repeated FindEntity participants = 3; // at most 16; no namespace: this one
   optional int64 since_unix_micros = 4; // inclusive; absent: 14 days before until
   optional int64 until_unix_micros = 5; // exclusive; absent: now
   uint32 page_size = 6;  // per namespace; 0: 10, at most 50. Text: 8 KiB in total, shared evenly

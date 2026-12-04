@@ -17,7 +17,7 @@ use rusqlite::Connection;
 
 use super::integration::InvalidRequest;
 use super::{Caller, with_ctx};
-use crate::db::{self, integration as store};
+use crate::db;
 use crate::find::{self, Search};
 use crate::hub_proto::msgproto_v1 as mp;
 use crate::proto;
@@ -81,41 +81,24 @@ enum Route {
 }
 
 fn route(conn: &Connection, local: &str, namespace: &str) -> Result<Route> {
+    use super::integration::{Reach, reach};
     if namespace == local {
         return Ok(Route::Ask(Target::Local));
     }
-    let usable = store::usable(conn)?;
-    let integration = match store::namespace_integration(conn, namespace)? {
-        Some(bound) => bound,
-        None => match usable.as_slice() {
-            [(id, _)] => id.clone(),
-            [] => {
-                return Ok(Route::No(
-                    proto::FindOutcome::Error,
-                    find::NAMESPACE_UNKNOWN,
-                    format!(
-                        "namespace {namespace} is not this installation's, and no integration \
-                         is enabled to reach it"
-                    ),
-                ));
-            }
-            _ => {
-                return Ok(Route::No(
-                    proto::FindOutcome::Error,
-                    find::NAMESPACE_UNKNOWN,
-                    format!(
-                        "several integrations are enabled and none reaches namespace \
-                         {namespace} yet"
-                    ),
-                ));
-            }
-        },
+    let unknown = |why: &str| {
+        Route::No(
+            proto::FindOutcome::Error,
+            find::NAMESPACE_UNKNOWN,
+            format!("namespace {namespace} is not this installation's, and {why}"),
+        )
     };
-    Ok(match usable.iter().find(|(id, _)| *id == integration) {
-        Some((_, true)) => Route::Ask(Target::Remote(integration)),
+    Ok(match reach(conn, namespace)? {
+        Reach::Via(integration) => Route::Ask(Target::Remote(integration)),
+        Reach::NoIntegration => unknown("no integration is enabled to reach it"),
+        Reach::Several => unknown("several integrations are enabled and none reaches it yet"),
         // As for remote sends and directories: the requester is named to
         // the other side, so this installation must publish its entities.
-        Some((_, false)) => Route::No(
+        Reach::NotPublishing(integration) => Route::No(
             proto::FindOutcome::Error,
             PERMISSION_DENIED,
             format!(
@@ -124,7 +107,7 @@ fn route(conn: &Connection, local: &str, namespace: &str) -> Result<Route> {
                  integration publish {integration} on`"
             ),
         ),
-        None => Route::No(
+        Reach::Unusable(integration) => Route::No(
             proto::FindOutcome::Offline,
             RELAY_UNAVAILABLE,
             format!(
@@ -158,18 +141,42 @@ fn check_names(names: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// The caller's requester: its own entity. Admin grants never travel.
-fn requester(ctx: &super::Ctx) -> Result<mp::Requester> {
+/// The caller's requester: its own entity, if it has an address. Admin
+/// grants never travel.
+fn requester(ctx: &super::Ctx) -> Result<Option<mp::Requester>> {
     let me = ctx.actor()?;
-    let address = db::native_address(ctx.conn, me.kind.into(), me.id)?
-        .ok_or_else(|| anyhow::anyhow!("the caller has no native address"))?;
-    Ok(mp::Requester {
+    Ok(
+        db::native_address(ctx.conn, me.kind.into(), me.id)?.map(|address| mp::Requester {
+            entity: Some(mp::EntityRef {
+                namespace: address.entity.namespace,
+                entity_id: address.entity.entity_id,
+            }),
+            run_id: None,
+        }),
+    )
+}
+
+/// Code and detail for another namespace asked by a caller with no address.
+pub const SCOPE_DENIED: &str = "scope_denied";
+const NO_ADDRESS: &str =
+    "another namespace is asked as the caller's own entity, and this caller has no address";
+
+/// Check `q`'s bounds as Hub does; a caller with no address is checked as
+/// if it had one, since only other namespaces need it.
+fn check(q: &mp::FindQuery, local: &str) -> Result<()> {
+    let mut q = q.clone();
+    q.requester.get_or_insert_with(|| placeholder(local));
+    find::check_query(&q).map_err(|f| bad(f.detail))
+}
+
+fn placeholder(local: &str) -> mp::Requester {
+    mp::Requester {
         entity: Some(mp::EntityRef {
-            namespace: address.entity.namespace,
-            entity_id: address.entity.entity_id,
+            namespace: local.to_string(),
+            entity_id: "caller".into(),
         }),
         run_id: None,
-    })
+    }
 }
 
 /// A result for a namespace that was not asked.
@@ -260,15 +267,22 @@ pub fn plan(conn: &mut Connection, caller: &Caller, req: &proto::FindRequest) ->
         ));
     }
     with_ctx(conn, caller, |ctx| {
+        let local = db::namespace(ctx.conn)?;
+        let requester = requester(ctx)?;
         let base = mp::FindQuery {
             query_id: db::new_message_id(),
-            requester: Some(requester(ctx)?),
+            requester: requester.clone(),
             terms: req.terms.clone(),
+            // A participant with no namespace is in this one.
             participants: req
                 .participants
                 .iter()
                 .map(|p| mp::EntityRef {
-                    namespace: p.namespace.clone(),
+                    namespace: if p.namespace.is_empty() {
+                        local.clone()
+                    } else {
+                        p.namespace.clone()
+                    },
                     entity_id: p.entity_id.clone(),
                 })
                 .collect(),
@@ -279,10 +293,7 @@ pub fn plan(conn: &mut Connection, caller: &Caller, req: &proto::FindRequest) ->
             deadline_unix_micros: (ctx.now + REMOTE_DEADLINE).timestamp_micros(),
             ..Default::default()
         };
-        if let Err(f) = find::check_query(&base) {
-            return Err(bad(f.detail));
-        }
-        let local = db::namespace(ctx.conn)?;
+        check(&base, &local)?;
         let names = if req.namespaces.is_empty() {
             let mut names = vec![local.clone()];
             names.extend(
@@ -296,20 +307,43 @@ pub fn plan(conn: &mut Connection, caller: &Caller, req: &proto::FindRequest) ->
         };
         let mut slots = Vec::with_capacity(names.len());
         let mut asks: Vec<Ask> = Vec::new();
+        // Known namespaces take a place among the 8, asked or refused; only
+        // an unknown one does not.
+        let mut placed = 0;
         for n in &names {
             let mut slot = proto::NamespaceFind {
                 namespace: n.clone(),
                 ..Default::default()
             };
+            let refuse = |slot: &mut proto::NamespaceFind,
+                          outcome: proto::FindOutcome,
+                          code: &str,
+                          detail: String| {
+                slot.set_outcome(outcome);
+                slot.result = not_asked(code, detail).encode_to_vec();
+            };
             match route(ctx.conn, &local, n)? {
-                Route::No(outcome, code, detail) => {
-                    slot.set_outcome(outcome);
-                    slot.result = not_asked(code, detail).encode_to_vec();
+                Route::No(outcome, code @ find::NAMESPACE_UNKNOWN, detail) => {
+                    refuse(&mut slot, outcome, code, detail);
                 }
-                Route::Ask(_) if asks.len() == MAX_NAMESPACES => {
+                _ if placed == MAX_NAMESPACES => {
                     slot.set_outcome(proto::FindOutcome::Skipped);
                 }
+                Route::No(outcome, code, detail) => {
+                    placed += 1;
+                    refuse(&mut slot, outcome, code, detail);
+                }
+                Route::Ask(Target::Remote(_)) if requester.is_none() => {
+                    placed += 1;
+                    refuse(
+                        &mut slot,
+                        proto::FindOutcome::Error,
+                        SCOPE_DENIED,
+                        NO_ADDRESS.into(),
+                    );
+                }
                 Route::Ask(target) => {
+                    placed += 1;
                     asks.push(Ask {
                         slot: slots.len(),
                         target,
@@ -345,9 +379,11 @@ pub fn context_plan(
     check_names(std::slice::from_ref(&req.namespace))?;
     with_ctx(conn, caller, |ctx| {
         let deadline = ctx.now + REMOTE_DEADLINE;
+        let local = db::namespace(ctx.conn)?;
+        let requester = requester(ctx)?;
         let q = mp::FindContextQuery {
             query_id: db::new_message_id(),
-            requester: Some(requester(ctx)?),
+            requester: requester.clone(),
             namespace: req.namespace.clone(),
             cursor: req.cursor.clone(),
             direction: req.direction,
@@ -355,25 +391,30 @@ pub fn context_plan(
             deadline_unix_micros: deadline.timestamp_micros(),
             max_text_bytes: find::MAX_TEXT_BYTES as u32,
         };
-        if let Err(f) = find::check_context_query(&q) {
+        let mut checked = q.clone();
+        checked.requester.get_or_insert_with(|| placeholder(&local));
+        if let Err(f) = find::check_context_query(&checked) {
             return Err(bad(f.detail));
         }
-        let local = db::namespace(ctx.conn)?;
-        Ok(match route(ctx.conn, &local, &req.namespace)? {
-            Route::Ask(target) => ContextPlan::Ask(target, q),
-            Route::No(outcome, code, detail) => {
-                let mut r = proto::FindContextResponse {
-                    result: mp::FindContextResult {
-                        error_code: code.to_string(),
-                        detail,
-                        ..Default::default()
-                    }
-                    .encode_to_vec(),
+        let done = |outcome: proto::FindOutcome, code: &str, detail: String| {
+            let mut r = proto::FindContextResponse {
+                result: mp::FindContextResult {
+                    error_code: code.to_string(),
+                    detail,
                     ..Default::default()
-                };
-                r.set_outcome(outcome);
-                ContextPlan::Done(r)
+                }
+                .encode_to_vec(),
+                ..Default::default()
+            };
+            r.set_outcome(outcome);
+            ContextPlan::Done(r)
+        };
+        Ok(match route(ctx.conn, &local, &req.namespace)? {
+            Route::Ask(Target::Remote(_)) if requester.is_none() => {
+                done(proto::FindOutcome::Error, SCOPE_DENIED, NO_ADDRESS.into())
             }
+            Route::Ask(target) => ContextPlan::Ask(target, q),
+            Route::No(outcome, code, detail) => done(outcome, code, detail),
         })
     })
 }

@@ -517,33 +517,59 @@ pub fn record_result(
     })
 }
 
+/// How another installation's namespace is reached, or why it is not.
+pub(super) enum Reach {
+    /// Through this integration, which publishes this installation's
+    /// entities.
+    Via(String),
+    /// Not bound, and no integration is usable.
+    NoIntegration,
+    /// Not bound, and several integrations are usable.
+    Several,
+    /// Through this integration, which does not publish.
+    NotPublishing(String),
+    /// Bound to this integration, which is disabled or has no credential.
+    Unusable(String),
+}
+
 /// The integration that reaches another installation's `namespace`: the one
-/// bound to it, else the only usable one. It must publish this
-/// installation's entities, which are who `what` acts for.
-fn route(ctx: &Ctx, namespace: &str, what: &str) -> Result<String> {
-    let usable = store::usable(ctx.conn)?;
-    let integration = match store::namespace_integration(ctx.conn, namespace)? {
+/// bound to it, else the only usable one, if it publishes this
+/// installation's entities.
+pub(super) fn reach(conn: &Connection, namespace: &str) -> Result<Reach> {
+    let usable = store::usable(conn)?;
+    let integration = match store::namespace_integration(conn, namespace)? {
         Some(bound) => bound,
         None => match usable.as_slice() {
-            [] => bail!(
-                "{what} are off: no integration is enabled; an administrator adds \
-                 one with `bbs admin integration add`"
-            ),
+            [] => return Ok(Reach::NoIntegration),
             [(id, _)] => id.clone(),
-            _ => bail!(
-                "several integrations are enabled and none reaches namespace {namespace} \
-                 yet; BBS cannot choose one"
-            ),
+            _ => return Ok(Reach::Several),
         },
     };
-    match usable.iter().find(|(id, _)| *id == integration) {
-        Some((_, true)) => Ok(integration),
-        Some((_, false)) => bail!(
+    Ok(match usable.iter().find(|(id, _)| *id == integration) {
+        Some((_, true)) => Reach::Via(integration),
+        Some((_, false)) => Reach::NotPublishing(integration),
+        None => Reach::Unusable(integration),
+    })
+}
+
+/// [`reach`] as an error for whatever `what` acts for, unless reachable.
+fn route(ctx: &Ctx, namespace: &str, what: &str) -> Result<String> {
+    match reach(ctx.conn, namespace)? {
+        Reach::Via(integration) => Ok(integration),
+        Reach::NoIntegration => bail!(
+            "{what} are off: no integration is enabled; an administrator adds \
+             one with `bbs admin integration add`"
+        ),
+        Reach::Several => bail!(
+            "several integrations are enabled and none reaches namespace {namespace} \
+             yet; BBS cannot choose one"
+        ),
+        Reach::NotPublishing(integration) => bail!(
             "{what} are off: integration {integration} does not publish this \
              installation's entities; an administrator turns that on with `bbs admin \
              integration publish {integration} on`"
         ),
-        None => bail!(
+        Reach::Unusable(integration) => bail!(
             "{what} are off: integration {integration}, which reaches namespace \
              {namespace}, is disabled or has no credential"
         ),
