@@ -3530,7 +3530,7 @@ use proto::FindOutcome as O;
 /// A hello from an adapter with find.v1.
 fn find_hello(id: &str) -> pb::AdapterHello {
     pb::AdapterHello {
-        capabilities: vec!["find.v1".into()],
+        capabilities: vec!["find.v1".into(), "namespaces.v1".into()],
         ..hello(id)
     }
 }
@@ -4322,11 +4322,10 @@ async fn the_enrolled_list_is_the_default_and_routes_through_its_lister() {
     integration::admin_publish(&mut rig.conn(), "other", true).unwrap();
     let mut adapter = rig.connect_find().await;
     let mut b = client(&rig, agent(&rig)).await;
-    // Before any list: only this namespace.
-    assert_eq!(
-        outcomes(&b.find(terms(&["x"])).await.unwrap()),
-        ["bbs=Complete"]
-    );
+    // Before any list: this namespace, and the enrolled ones are unknown.
+    let r = b.find(terms(&["x"])).await.unwrap();
+    assert_eq!(outcomes(&r), ["bbs=Complete"]);
+    assert_eq!(r.enrolled_unknown, ["hub"]);
     // Its own namespace and repeats are dropped; order is by name.
     adapter.enroll(&["thmtz", "bbs", "acme", "thmtz"]).await;
     let asked = ask_find(client(&rig, agent(&rig)).await, terms(&["x"]));
@@ -4343,10 +4342,12 @@ async fn the_enrolled_list_is_the_default_and_routes_through_its_lister() {
     }
     names.sort();
     assert_eq!(names, ["acme", "thmtz"]);
+    let r = asked.await.unwrap().unwrap();
     assert_eq!(
-        outcomes(&asked.await.unwrap().unwrap()),
+        outcomes(&r),
         ["bbs=Complete", "acme=Complete", "thmtz=Complete"]
     );
+    assert!(r.enrolled_unknown.is_empty(), "{r:?}");
     // A name nobody lists, with two integrations, is unknown.
     let r = b
         .find(proto::FindRequest {
@@ -4407,8 +4408,36 @@ async fn the_enrolled_list_is_the_default_and_routes_through_its_lister() {
         }
     };
     timeout(Duration::from_secs(3), gone).await.unwrap();
-    assert_eq!(
-        outcomes(&b.find(terms(&["x"])).await.unwrap()),
-        ["bbs=Complete"]
-    );
+    let r = b.find(terms(&["x"])).await.unwrap();
+    assert_eq!(outcomes(&r), ["bbs=Complete"]);
+    assert!(r.enrolled_unknown.is_empty(), "nothing is connected");
+}
+
+/// An adapter whose hello lacks namespaces.v1 sends no enrolled list: a
+/// find says the enrolled namespaces are unknown, and a list it sends
+/// anyway is not used.
+#[tokio::test]
+async fn bbs_find_says_when_an_adapter_lists_no_enrolled_namespaces() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    let mut adapter = rig
+        .connect_with(&rig.token, find_hello_without_namespaces("hub"))
+        .await
+        .unwrap();
+    adapter = Rig::greeted(adapter, "hub").await.0;
+    let mut b = client(&rig, agent(&rig)).await;
+    let r = b.find(terms(&["x"])).await.unwrap();
+    assert_eq!(outcomes(&r), ["bbs=Complete"]);
+    assert_eq!(r.enrolled_unknown, ["hub"]);
+    adapter.enroll(&["thmtz"]).await;
+    let r = b.find(terms(&["x"])).await.unwrap();
+    assert_eq!(outcomes(&r), ["bbs=Complete"]);
+    assert_eq!(r.enrolled_unknown, ["hub"]);
+}
+
+fn find_hello_without_namespaces(id: &str) -> pb::AdapterHello {
+    pb::AdapterHello {
+        capabilities: vec!["find.v1".into()],
+        ..hello(id)
+    }
 }

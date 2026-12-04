@@ -61,6 +61,8 @@ pub struct Ask {
 pub struct Plan {
     pub slots: Vec<proto::NamespaceFind>,
     pub asks: Vec<Ask>,
+    /// Connected, usable integrations that have sent no enrolled list.
+    pub enrolled_unknown: Vec<String>,
 }
 
 /// A checked context read: either its answer already (a namespace that
@@ -82,16 +84,22 @@ enum Route {
     No(proto::FindOutcome, &'static str, String),
 }
 
-/// The namespaces adapters list as enrolled, each with the integration
-/// that listed it, by namespace.
-pub type Enrolled = std::collections::BTreeMap<String, String>;
+/// What connected adapters say is enrolled with their relays.
+#[derive(Debug, Clone, Default)]
+pub struct Enrolled {
+    /// Each namespace listed, with the integration that listed it.
+    pub listed: std::collections::BTreeMap<String, String>,
+    /// Connected integrations that have sent no list: their adapters lack
+    /// namespaces.v1, or the first list has not arrived.
+    pub unlisted: Vec<String>,
+}
 
 fn route(conn: &Connection, local: &str, namespace: &str, enrolled: &Enrolled) -> Result<Route> {
     use super::integration::{Reach, reach};
     if namespace == local {
         return Ok(Route::Ask(Target::Local));
     }
-    let listed = enrolled.get(namespace).map(String::as_str);
+    let listed = enrolled.listed.get(namespace).map(String::as_str);
     let unknown = |why: &str| {
         Route::No(
             proto::FindOutcome::Error,
@@ -300,7 +308,7 @@ pub fn plan(
         check(&base, &local)?;
         let names = if req.namespaces.is_empty() {
             let mut names = vec![local.clone()];
-            names.extend(enrolled.keys().filter(|n| **n != local).cloned());
+            names.extend(enrolled.listed.keys().filter(|n| **n != local).cloned());
             names
         } else {
             req.namespaces.clone()
@@ -361,7 +369,20 @@ pub fn plan(
         for a in &mut asks {
             a.query.max_text_bytes = share as u32;
         }
-        Ok(Plan { slots, asks })
+        // A connected integration with no list may enroll namespaces the
+        // default did not ask: say so rather than look complete.
+        let usable = db::integration::usable(ctx.conn)?;
+        let enrolled_unknown = enrolled
+            .unlisted
+            .iter()
+            .filter(|i| usable.iter().any(|(u, _)| u == *i))
+            .cloned()
+            .collect();
+        Ok(Plan {
+            slots,
+            asks,
+            enrolled_unknown,
+        })
     })
 }
 
@@ -480,7 +501,9 @@ pub fn find_here(
     caller: &Caller,
     req: &proto::FindRequest,
 ) -> Result<proto::FindResponse> {
-    let Plan { mut slots, asks } = plan(conn, caller, req, &Enrolled::new())?;
+    let Plan {
+        mut slots, asks, ..
+    } = plan(conn, caller, req, &Enrolled::default())?;
     for a in asks {
         let result = match a.target {
             Target::Local => search_local(conn, &a.query),
@@ -488,7 +511,10 @@ pub fn find_here(
         };
         fill(&mut slots[a.slot], &result);
     }
-    Ok(proto::FindResponse { namespaces: slots })
+    Ok(proto::FindResponse {
+        namespaces: slots,
+        ..Default::default()
+    })
 }
 
 /// A context read on a board with no server.
@@ -497,7 +523,7 @@ pub fn find_context_here(
     caller: &Caller,
     req: &proto::FindContextRequest,
 ) -> Result<proto::FindContextResponse> {
-    let result = match context_plan(conn, caller, req, &Enrolled::new())? {
+    let result = match context_plan(conn, caller, req, &Enrolled::default())? {
         ContextPlan::Done(r) => return Ok(r),
         ContextPlan::Ask(Target::Local, q) => context_local(conn, &q),
         ContextPlan::Ask(Target::Remote(_), _) => mp::FindContextResult {

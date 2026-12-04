@@ -143,7 +143,7 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
         integration_id: shared.s.integration_id.clone(),
         protocol_major: PROTOCOL_MAJOR,
         build: crate::build(),
-        capabilities: vec![find::CAPABILITY.to_string()],
+        capabilities: vec![find::CAPABILITY.to_string(), NAMESPACES.to_string()],
     })));
     let mut client = IntegrationClient::new(channel)
         .max_decoding_message_size(wire::MAX_FRAME)

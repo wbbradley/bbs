@@ -528,7 +528,15 @@ impl Session {
         bail!("the relay's trust pages did not end")
     }
 
+    /// Apply a trust page, then refresh the enrolled list: always, so
+    /// bindings applied before a failing step still reach BBS.
     fn apply_trust(&self, page: &mp::TrustPage) -> Result<()> {
+        let applied = self.apply_trust_page(page);
+        self.shared.refresh_enrolled();
+        applied
+    }
+
+    fn apply_trust_page(&self, page: &mp::TrustPage) -> Result<()> {
         let now = now_micros();
         let store = self.shared.store();
         for b in &page.bindings {
@@ -582,8 +590,6 @@ impl Session {
                 tracing::warn!("credential: {r}");
             }
         }
-        drop(store);
-        self.shared.refresh_enrolled();
         Ok(())
     }
 

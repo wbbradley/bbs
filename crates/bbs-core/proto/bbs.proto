@@ -221,6 +221,11 @@ message NamespaceFind {
 
 message FindResponse {
   repeated NamespaceFind namespaces = 1;
+  // Connected, usable integrations whose adapters have sent no enrolled
+  // list (no namespaces.v1, or the first list has not arrived): the
+  // namespaces enrolled with their relays are unknown, so a default find
+  // may have missed some. Empty when every list is known.
+  repeated string enrolled_unknown = 2;
 }
 
 message FindContextRequest {

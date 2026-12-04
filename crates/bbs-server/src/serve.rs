@@ -1799,7 +1799,11 @@ impl Bbs for Server {
                     return Err(status);
                 }
             };
-            let service::find::Plan { mut slots, asks } = plan;
+            let service::find::Plan {
+                mut slots,
+                asks,
+                enrolled_unknown,
+            } = plan;
             // Awaited together: a dropped call aborts its asks, which
             // give up their places among the stream's waiting queries.
             let mut tasks = tokio::task::JoinSet::new();
@@ -1829,7 +1833,10 @@ impl Bbs for Server {
                     Err(e) => tracing::warn!("a find task failed: {e}"),
                 }
             }
-            Ok(Response::new(proto::FindResponse { namespaces: slots }))
+            Ok(Response::new(proto::FindResponse {
+                namespaces: slots,
+                enrolled_unknown,
+            }))
         }
         .await;
         self.0.protocol.finish(result)

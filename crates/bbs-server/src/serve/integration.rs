@@ -97,6 +97,9 @@ pub(super) struct Link {
     /// Whether the adapter's hello lists find.v1 (D130): find frames are
     /// never sent to one without it.
     find: bool,
+    /// Whether the adapter's hello lists namespaces.v1: without it, no
+    /// enrolled list will come.
+    namespaces: bool,
     /// The namespaces the adapter last listed as enrolled with its relay
     /// (namespaces.v1), sorted; none until it sends a list.
     enrolled: Mutex<Option<Vec<String>>>,
@@ -142,7 +145,9 @@ impl Drop for Waiter<'_> {
 
 /// The namespaces connected adapters list as enrolled, each with the
 /// integration that listed it; the first integration by ID wins a
-/// namespace two list.
+/// namespace two list. A connected integration that has sent no list
+/// (its adapter lacks namespaces.v1, or the list has not arrived) is
+/// unlisted.
 pub(super) fn enrolled(state: &State) -> bbs_core::service::find::Enrolled {
     let sessions = state
         .integrations
@@ -150,16 +155,20 @@ pub(super) fn enrolled(state: &State) -> bbs_core::service::find::Enrolled {
         .unwrap_or_else(PoisonError::into_inner);
     let mut ids: Vec<_> = sessions.keys().collect();
     ids.sort();
-    let mut out = bbs_core::service::find::Enrolled::new();
+    let mut out = bbs_core::service::find::Enrolled::default();
     for id in ids {
-        let listed = sessions[id]
+        let link = &sessions[id];
+        let listed = link
             .enrolled
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .unwrap_or_default();
+            .clone();
+        let Some(listed) = listed.filter(|_| link.namespaces) else {
+            out.unlisted.push(id.clone());
+            continue;
+        };
         for n in listed {
-            out.entry(n).or_insert_with(|| id.clone());
+            out.listed.entry(n).or_insert_with(|| id.clone());
         }
     }
     out
@@ -708,12 +717,19 @@ impl Drop for FrameStream {
 
 impl Integration {
     /// Register a new stream for `id`, ending any older one.
-    fn supersede(&self, id: &str, tx: &mpsc::Sender<Item>, find: bool) -> Arc<Link> {
+    fn supersede(
+        &self,
+        id: &str,
+        tx: &mpsc::Sender<Item>,
+        find: bool,
+        namespaces: bool,
+    ) -> Arc<Link> {
         let mine = Arc::new(Link {
             superseded: watch::Sender::new(false),
             tx: tx.downgrade(),
             queries: Mutex::new(Some(HashMap::new())),
             find,
+            namespaces,
             enrolled: Mutex::new(None),
         });
         let mut sessions = self
@@ -830,10 +846,16 @@ impl IntegrationRpc for Integration {
             .capabilities
             .iter()
             .any(|c| c == bbs_core::find::CAPABILITY);
-        let link = self.supersede(&id, &tx, find);
+        let namespaces = hello
+            .capabilities
+            .iter()
+            .any(|c| c == integration::NAMESPACES_CAPABILITY);
+        let link = self.supersede(&id, &tx, find, namespaces);
         tracing::info!(
             integration = id,
             build = hello.build,
+            find,
+            namespaces,
             ?peer,
             "integration connected"
         );

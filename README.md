@@ -684,8 +684,10 @@ server itself, with no switch: `bbs admin integration find` only decides
 whether other namespaces may search this one. By default it asks this
 namespace, then every namespace enrolled with Hub's relay, as the connected
 adapter lists them, by name; at most 8 are asked and later ones are reported
-skipped. Other namespaces are asked as the caller's own entity, and
-need the integration publishing and its adapter connected with `find.v1`.
+skipped. If a connected adapter has sent no such list (an older adapter, or
+just connected), the result says the enrolled namespaces are unknown. Other
+namespaces are asked as the caller's own entity, and need the integration
+publishing and its adapter connected with `find.v1`.
 Each namespace is reported on its own: `complete`, `more` (with a
 `next_page_token`), `offline`, `unsupported`, `not_exposed`, `timed_out`,
 `error` or `skipped`. 8 KiB of text is shared evenly among the namespaces

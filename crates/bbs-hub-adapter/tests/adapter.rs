@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use bbs_core::hub_proto::integration as pb;
 use bbs_core::hub_proto::msgproto_v1 as mp;
 use bbs_core::{backend, db, proto, service};
 use bbs_hub_adapter::store::{Binding, Direction, Store};
@@ -3190,6 +3191,165 @@ async fn bbs_hears_the_enrolled_namespaces_and_their_changes() {
     adapter.stop().await.unwrap();
     let adapter = w.adapter();
     w.bbs.finds_in(&["bbs", "hub"]).await;
+    drop(peer);
+    adapter.stop().await.unwrap();
+}
+
+type BbsConn = (
+    Streaming<pb::AdapterFrame>,
+    mpsc::Sender<Result<pb::BbsFrame, Status>>,
+);
+
+/// A scripted BBS integration endpoint: each adapter stream it accepts is
+/// handed to the test.
+struct FakeBbs(mpsc::Sender<BbsConn>);
+
+#[tonic::async_trait]
+impl pb::integration_server::Integration for FakeBbs {
+    type ConnectStream = ReceiverStream<Result<pb::BbsFrame, Status>>;
+
+    async fn connect(
+        &self,
+        req: Request<Streaming<pb::AdapterFrame>>,
+    ) -> Result<Response<Self::ConnectStream>, Status> {
+        let (tx, rx) = mpsc::channel(64);
+        self.0
+            .send((req.into_inner(), tx))
+            .await
+            .map_err(|_| Status::unavailable("the test has finished"))?;
+        Ok(Response::new(ReceiverStream::new(rx)))
+    }
+}
+
+impl FakeBbs {
+    /// Listen; returns the address and the adapter streams to come.
+    async fn start() -> (SocketAddr, mpsc::Receiver<BbsConn>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, conns) = mpsc::channel(4);
+        tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(pb::integration_server::IntegrationServer::new(FakeBbs(tx)))
+                .serve_with_incoming(TcpListenerStream::new(listener)),
+        );
+        (addr, conns)
+    }
+
+    /// Take the next adapter stream: check its hello, and send BBS's
+    /// listing `capabilities`.
+    async fn accept(conns: &mut mpsc::Receiver<BbsConn>, capabilities: &[&str]) -> BbsConn {
+        let (mut rx, tx) = timeout(WAIT, conns.recv())
+            .await
+            .expect("the adapter connects to BBS")
+            .unwrap();
+        let first = timeout(WAIT, rx.message()).await.unwrap().unwrap().unwrap();
+        let Some(pb::adapter_frame::Payload::Hello(hello)) = first.payload else {
+            panic!("the adapter's first frame is its hello: {first:?}");
+        };
+        assert_eq!(hello.capabilities, ["find.v1", "namespaces.v1"]);
+        tx.send(Ok(pb::BbsFrame {
+            payload: Some(pb::bbs_frame::Payload::Hello(pb::BbsHello {
+                integration_id: "hub".into(),
+                protocol_major: 1,
+                namespace: "bbs".into(),
+                build: "fake bbs".into(),
+                capabilities: capabilities.iter().map(|c| c.to_string()).collect(),
+            })),
+        }))
+        .await
+        .unwrap();
+        (rx, tx)
+    }
+}
+
+/// D130: the adapter lists namespaces.v1, and sends a BBS that lists it the
+/// enrolled list right after the hellos, even when it is empty.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_adapter_sends_an_empty_enrolled_list_at_once() {
+    let (bbs_addr, mut conns) = FakeBbs::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let relay = Relay::start().await;
+    let adapter = Running::start(
+        settings(bbs_addr, relay.addr, "t", "bbs"),
+        &dir.path().join("adapter.db"),
+    );
+    let (mut rx, _tx) = FakeBbs::accept(&mut conns, &["find.v1", "namespaces.v1"]).await;
+    loop {
+        let f = timeout(WAIT, rx.message()).await.unwrap().unwrap().unwrap();
+        match f.payload.expect("a payload") {
+            pb::adapter_frame::Payload::Enrolled(e) => {
+                assert!(e.namespaces.is_empty(), "{e:?}");
+                break;
+            }
+            pb::adapter_frame::Payload::Ping(_) | pb::adapter_frame::Payload::Observed(_) => {}
+            other => panic!("expected the enrolled list, got {other:?}"),
+        }
+    }
+    adapter.stop().await.unwrap();
+}
+
+/// D130: a BBS whose hello lacks namespaces.v1 is never sent an
+/// EnrolledNamespaces frame: not after its hello, nor when trust changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bbs_without_namespaces_v1_hears_no_enrolled_list() {
+    use pb::adapter_frame::Payload as Out;
+    use pb::bbs_frame::Payload as In;
+    let (bbs_addr, mut conns) = FakeBbs::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("adapter.db");
+    let mut relay = Relay::start().await;
+    let adapter = Running::start(settings(bbs_addr, relay.addr, "t", "bbs"), &store);
+    let (mut rx, tx) = FakeBbs::accept(&mut conns, &["find.v1"]).await;
+    let send = |p: In| {
+        let tx = tx.clone();
+        async move {
+            tx.send(Ok(pb::BbsFrame { payload: Some(p) }))
+                .await
+                .unwrap()
+        }
+    };
+    // Every frame up to the pong for `nonce`; none may be an enrolled list.
+    let mut until_pong = async |nonce: u64| {
+        send(In::Ping(pb::Ping { nonce })).await;
+        loop {
+            let f = timeout(WAIT, rx.message())
+                .await
+                .expect("a frame in time")
+                .unwrap()
+                .expect("the stream is open");
+            match f.payload.expect("a payload") {
+                Out::Pong(p) if p.nonce == nonce => return,
+                Out::Enrolled(e) => panic!("BBS did not ask for the enrolled list: {e:?}"),
+                _ => {}
+            }
+        }
+    };
+    until_pong(1).await;
+
+    // Trust arrives (hub and bbs), then a new namespace is enrolled.
+    let mut peer = relay.accept(&adapter).await;
+    until_pong(2).await;
+    peer.send(F::TrustChanged(mp::TrustChanged {
+        namespace: "lab".into(),
+    }))
+    .await;
+    let F::TrustQuery(q) = peer.next().await else {
+        panic!("a trust query");
+    };
+    peer.send(F::TrustPage(mp::TrustPage {
+        query_id: q.query_id,
+        bindings: vec![binding("lab", 9)],
+        ..Default::default()
+    }))
+    .await;
+    eventually("lab is trusted", || {
+        Store::open_read_only(&store)
+            .unwrap()
+            .enrolled("lab")
+            .unwrap()
+    })
+    .await;
+    until_pong(3).await;
     drop(peer);
     adapter.stop().await.unwrap();
 }
