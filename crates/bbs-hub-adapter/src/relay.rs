@@ -1,8 +1,11 @@
 //! The federation stream to the Hub relay (`msgproto.v1.Federation/Connect`),
 //! as a namespace home that reaches the relay upstream: hello, trust pages
 //! from the relay (the configured trust source), a signed route claim, then
-//! transfers both ways, heartbeats, directory queries for this namespace,
-//! and BBS's directory queries about others ([`remote_directory`]).
+//! transfers both ways, heartbeats, directory and find queries for this
+//! namespace, and BBS's directory and find queries about others
+//! ([`remote_directory`], [`remote_find`]). Find frames (D130) go only to,
+//! and are handled only from, a relay whose hello lists find.v1; this
+//! adapter's hello always lists it.
 //!
 //! Outgoing frames use the link's three queues as Hub's peer does: a
 //! heartbeat ahead of everything, then control frames (results, replies,
@@ -17,6 +20,7 @@
 //! that is not a strict encoding ends the stream.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -34,6 +38,7 @@ use tonic::{Request, Status, Streaming};
 use crate::adapter::{
     MAX_DIRECTORY_QUERIES, RelayLink, RemoteQuery, Shared, bounded, code, transfer_result,
 };
+use crate::find::{self, Query};
 use crate::link::{self, Claim, Item};
 use crate::store::{Binding, Direction, Intake};
 use crate::verify::{self, reason};
@@ -163,6 +168,8 @@ struct Session {
     /// Namespaces whose trust is being refreshed after a change, each with
     /// whether it changed again since that refresh began.
     refreshing: Mutex<HashMap<String, bool>>,
+    /// Whether the relay's hello listed find.v1.
+    find: AtomicBool,
 }
 
 async fn session(shared: &Arc<Shared>) -> Result<()> {
@@ -184,7 +191,7 @@ async fn session(shared: &Arc<Shared>) -> Result<()> {
         connection_id: connection.clone(),
         build: crate::build(),
         serves_relay: false,
-        capabilities: Vec::new(),
+        capabilities: vec![find::CAPABILITY.to_string()],
     })));
     let mut grpc = tonic::client::Grpc::new(channel)
         .max_decoding_message_size(wire::MAX_FRAME)
@@ -207,6 +214,7 @@ async fn session(shared: &Arc<Shared>) -> Result<()> {
         last_recv: Mutex::new(Instant::now()),
         tasks: Mutex::new(JoinSet::new()),
         refreshing: Mutex::new(HashMap::new()),
+        find: AtomicBool::new(false),
     });
     let result = s.clone().serve(&mut inbound).await;
     shared.relay.send_if_modified(|relay| {
@@ -264,7 +272,8 @@ fn answered(
     remote.remove(&id)
 }
 
-/// Fail the remote directory queries waiting on relay stream `connection`.
+/// Fail the remote directory and find queries waiting on relay stream
+/// `connection`. Either kind takes this refusal as unavailable.
 fn fail_queries(shared: &Shared, connection: &str) {
     let mut remote = shared.remote.lock().unwrap_or_else(PoisonError::into_inner);
     let ended: Vec<String> = remote
@@ -314,9 +323,12 @@ impl Session {
             &hello.installation_id,
             now_micros(),
         )?;
+        let finds = hello.capabilities.iter().any(|c| c == find::CAPABILITY);
+        self.find.store(finds, Ordering::Release);
         tracing::info!(
             relay = hello.installation_id,
             build = hello.build,
+            find = finds,
             "relay connected"
         );
         // Heartbeats run as their own task: dispatch does synchronous store
@@ -359,6 +371,8 @@ impl Session {
             F::TransferResult(_) => "a transfer result",
             F::DirectoryAnswer(_) => "a directory answer",
             F::DirectoryUnavailable(_) => "a directory refusal",
+            F::FindAnswer(_) | F::FindContextAnswer(_) => "a find answer",
+            F::FindUnavailable(_) => "a find refusal",
             _ => "a frame",
         };
         if let Err(link::Refused::Full) = self.tx.try_send_control(frame(payload)) {
@@ -471,6 +485,7 @@ impl Session {
         self.shared.relay.send_replace(Some(RelayLink {
             tx: self.tx.clone(),
             connection: self.connection.clone(),
+            find: self.finds(),
         }));
         self.shared
             .store()
@@ -713,6 +728,23 @@ impl Session {
                 }
                 Some(F::DirectoryAnswer(a)) => self.on_directory_answer(a),
                 Some(F::DirectoryUnavailable(u)) => self.on_directory_unavailable(u),
+                // Find frames only from a relay that listed find.v1 (Hub's
+                // onFind); from another they fall to the catch-all below.
+                Some(F::FindQuery(fq)) if self.finds() => {
+                    self.on_find_query::<mp::FindQuery>(fq.query, fq.credential)
+                }
+                Some(F::FindContextQuery(fq)) if self.finds() => {
+                    self.on_find_query::<mp::FindContextQuery>(fq.query, fq.credential)
+                }
+                Some(F::FindAnswer(a)) if self.finds() => {
+                    let hash = answer_hash::<mp::FindQuery>(a.answer.as_ref());
+                    self.on_find_answer(hash, F::FindAnswer(a));
+                }
+                Some(F::FindContextAnswer(a)) if self.finds() => {
+                    let hash = answer_hash::<mp::FindContextQuery>(a.answer.as_ref());
+                    self.on_find_answer(hash, F::FindContextAnswer(a));
+                }
+                Some(F::FindUnavailable(u)) if self.finds() => self.on_find_unavailable(u),
                 Some(other) => {
                     tracing::debug!("ignoring an unexpected frame from the relay: {other:?}")
                 }
@@ -974,6 +1006,180 @@ impl Session {
         }
     }
 
+    fn finds(&self) -> bool {
+        self.find.load(Ordering::Acquire)
+    }
+
+    /// An answer to a find this adapter asked on this stream, found by the
+    /// query record hash it binds; any other is ignored, as Hub does.
+    fn on_find_answer(&self, hash: Option<Vec<u8>>, f: F) {
+        let Some(hash) = hash else {
+            tracing::debug!("ignoring an undecodable find answer");
+            return;
+        };
+        let waiter = answered(
+            &mut self
+                .shared
+                .remote
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            &self.connection,
+            &hash,
+        );
+        match waiter {
+            Some(q) => {
+                let _ = q.done.send(f);
+            }
+            None => tracing::debug!("a late or unknown find answer"),
+        }
+    }
+
+    /// The relay's refusal of a find this adapter asked on this stream
+    /// (Hub's `onUnavailable`).
+    fn on_find_unavailable(&self, u: mp::FindUnavailable) {
+        let waiter = {
+            let mut remote = self
+                .shared
+                .remote
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match remote.get(&u.query_id) {
+                Some(q) if q.connection == self.connection => remote.remove(&u.query_id),
+                _ => None,
+            }
+        };
+        match waiter {
+            Some(q) => {
+                let _ = q.done.send(F::FindUnavailable(u));
+            }
+            None => tracing::debug!(query = u.query_id, "a late or unknown find refusal"),
+        }
+    }
+
+    fn find_unavailable(&self, query_id: &str, code_: &str, detail: &str) {
+        self.send(F::FindUnavailable(mp::FindUnavailable {
+            query_id: query_id.to_string(),
+            error_code: code_.to_string(),
+            detail: bounded(detail, 1024),
+        }));
+    }
+
+    /// Check a find query of either kind in Hub's order
+    /// (`verifyFindQuery`), refusing what fails, and answer one for this
+    /// namespace beside the reader. A query that does not decode, or has no
+    /// valid ID, is dropped: there is no ID to refuse it under. So is one
+    /// past its deadline: its asker has given up.
+    fn on_find_query<Q: Query>(
+        self: &Arc<Self>,
+        rec: Option<mp::SignedRecord>,
+        cred: Option<mp::SignedRecord>,
+    ) {
+        let shared = &self.shared;
+        let (Some(rec), Some(cred)) = (rec, cred) else {
+            return;
+        };
+        // Capped before it is decoded.
+        let Ok(q) = verify::decode::<Q>(&rec.payload, find::MAX_QUERY_BYTES) else {
+            return;
+        };
+        if !verify::valid_id(q.query_id()) {
+            return;
+        }
+        let checked = {
+            let store = shared.store();
+            verify::credential(&store, &cred).and_then(|c| {
+                verify::subject(&rec, Q::QUERY_KIND, &c)?;
+                q.check().map_err(|e| reason(verify::INVALID_MESSAGE, e))?;
+                let who = q.requester().and_then(|r| r.entity.as_ref());
+                if !c.assert_senders || who.is_none_or(|e| e.namespace != c.namespace) {
+                    return Err(reason(
+                        verify::NOT_AUTHORIZED,
+                        "query requester is not asserted by its credential",
+                    ));
+                }
+                Ok(())
+            })
+        };
+        if let Err(r) = checked {
+            // As for a directory query: a store failure takes Hub's fallback.
+            let code_ = if r.code == verify::STORAGE_UNAVAILABLE {
+                verify::INVALID_SIGNATURE
+            } else {
+                r.code
+            };
+            tracing::info!(
+                query = q.query_id(),
+                reason = code_,
+                "refused a {} query: {}",
+                Q::WHAT,
+                r.detail
+            );
+            self.find_unavailable(q.query_id(), code_, &r.detail);
+            return;
+        }
+        if now_micros() > q.deadline() {
+            return;
+        }
+        if q.namespace() != shared.s.namespace {
+            self.find_unavailable(
+                q.query_id(),
+                verify::NAMESPACE_UNKNOWN,
+                &format!("this home does not serve {}", q.namespace()),
+            );
+            return;
+        }
+        let s = self.clone();
+        self.spawn(async move { s.answer_find(rec, q).await });
+    }
+
+    /// Answer a checked find query for this namespace with BBS's result,
+    /// signed and bound to the query (HOST_NAMESPACE), or refuse it as
+    /// [`Shared::local_find`] says. A result from BBS that the asker would
+    /// refuse as out of bounds is answered as a failure instead.
+    async fn answer_find<Q: Query>(self: Arc<Self>, rec: mp::SignedRecord, q: Q) {
+        let shared = &self.shared;
+        let deadline = q.deadline().min(now_micros() + MAX_DIRECTORY_WAIT);
+        let query_id = q.query_id().to_string();
+        let Some(hash) = sign::hash(&rec) else {
+            return;
+        };
+        let mut result = match shared.local_find(q.clone(), deadline).await {
+            Ok(Some(result)) => result,
+            Ok(None) => {
+                tracing::info!(
+                    query = query_id,
+                    "BBS did not answer a {} query in time",
+                    Q::WHAT
+                );
+                return;
+            }
+            Err((code_, detail)) => {
+                tracing::info!(
+                    query = query_id,
+                    reason = code_,
+                    "refused a {} query: {detail}",
+                    Q::WHAT
+                );
+                self.find_unavailable(&query_id, code_, &detail);
+                return;
+            }
+        };
+        if let Err(e) = q.check_result(&result, &result.encode_to_vec()) {
+            tracing::warn!(
+                query = query_id,
+                "BBS's {} result is out of bounds: {e}",
+                Q::WHAT
+            );
+            result = q.failed(
+                verify::INVALID_MESSAGE,
+                format!("the home's result is out of bounds: {e}"),
+            );
+        }
+        let answer = Q::answer(hash.to_vec(), shared.s.namespace.clone(), result);
+        let signed = sign::sign(&shared.s.key, Q::ANSWER_KIND, answer.encode_to_vec());
+        self.send(Q::answer_frame(signed, shared.s.credential.clone()));
+    }
+
     fn unavailable(&self, query_id: &str, code_: &str, detail: &str) {
         self.send(F::DirectoryUnavailable(mp::DirectoryUnavailable {
             query_id: query_id.to_string(),
@@ -1140,27 +1346,8 @@ pub(crate) async fn remote_directory(
         detail: bounded(detail, 1024),
         ..Default::default()
     };
-    let ours = &shared.s.namespace;
-    let who = q.requester.as_ref().and_then(|r| r.entity.as_ref());
-    if who.is_none_or(|e| e.namespace != *ours || !verify::valid_entity_id(&e.entity_id)) {
-        return failed(
-            verify::NOT_AUTHORIZED,
-            &format!("this installation asserts only requesters in {ours}"),
-        );
-    }
-    // As Hub's checkAddress: an explicit run must be a valid ID.
-    let run = q.requester.as_ref().and_then(|r| r.run_id.as_deref());
-    if run.is_some_and(|r| !verify::valid_id(r)) {
-        return failed(
-            verify::INVALID_ARGUMENT,
-            "the requester's run ID is invalid",
-        );
-    }
-    if !verify::valid_namespace(&q.namespace) || q.namespace == *ours {
-        return failed(
-            verify::INVALID_ARGUMENT,
-            &format!("{:?} is not another installation's namespace", q.namespace),
-        );
+    if let Err((code_, detail)) = check_asked(shared, q.requester.as_ref(), &q.namespace) {
+        return failed(code_, &detail);
     }
     if !q.alias.is_empty() && !q.entity_id.is_empty() {
         return failed(
@@ -1308,6 +1495,242 @@ pub(crate) async fn remote_directory(
         result.error_code = code(&result.error_code);
     }
     result
+}
+
+/// Check what any query BBS asks of another namespace must be: asked by an
+/// entity of this namespace, which this installation asserts, with a valid
+/// run if one is named (as Hub's `checkAddress`), of another namespace.
+fn check_asked(
+    shared: &Shared,
+    requester: Option<&mp::Requester>,
+    namespace: &str,
+) -> Result<(), (&'static str, String)> {
+    let ours = &shared.s.namespace;
+    let who = requester.and_then(|r| r.entity.as_ref());
+    if who.is_none_or(|e| e.namespace != *ours || !verify::valid_entity_id(&e.entity_id)) {
+        return Err((
+            verify::NOT_AUTHORIZED,
+            format!("this installation asserts only requesters in {ours}"),
+        ));
+    }
+    let run = requester.and_then(|r| r.run_id.as_deref());
+    if run.is_some_and(|r| !verify::valid_id(r)) {
+        return Err((
+            verify::INVALID_ARGUMENT,
+            "the requester's run ID is invalid".into(),
+        ));
+    }
+    if !verify::valid_namespace(namespace) || namespace == ours {
+        return Err((
+            verify::INVALID_ARGUMENT,
+            format!("{namespace:?} is not another installation's namespace"),
+        ));
+    }
+    Ok(())
+}
+
+/// How long a find waits for its answer when BBS sets no deadline (Hub's
+/// `FindDeadline`); it is kept between [`MIN_DIRECTORY_WAIT`] and
+/// [`MAX_DIRECTORY_WAIT`] as a directory query's is.
+const DEFAULT_FIND_WAIT: i64 = 10_000_000;
+
+/// Answer BBS's find query of either kind about another namespace, as
+/// Hub's `Node.Find` asks one: give it a fresh query ID and BBS's deadline
+/// (kept between 1 and 30 seconds from now, 10 when BBS sets none), check
+/// its bounds, sign it as this installation, and ask the relay, but only a
+/// relay whose hello listed find.v1. The destination's answer is returned
+/// once it is verified: signed by a host of that namespace, bound to this
+/// query, and within the query's bounds as received. Every failure is a
+/// result with an error code (the relay's, or `find_unsupported`,
+/// `relay_unavailable`, `find_timeout`, `queue_full`, `invalid_argument`,
+/// and `invalid_signature`, `route_not_authorized` or `invalid_message`
+/// when the answer fails verification here), never an empty result. The
+/// result carries BBS's query ID.
+pub(crate) async fn remote_find<Q: Query>(shared: &Shared, mut q: Q) -> Q::Result {
+    let bbs_query = q.query_id().to_string();
+    let failed = |code_: &str, detail: &str| {
+        Q::error(bbs_query.clone(), code_.into(), bounded(detail, 1024))
+    };
+    if let Err((code_, detail)) = check_asked(shared, q.requester(), q.namespace()) {
+        return failed(code_, &detail);
+    }
+    let now = now_micros();
+    let deadline = match q.deadline() {
+        0 => now + DEFAULT_FIND_WAIT,
+        d => d.clamp(now + MIN_DIRECTORY_WAIT, now + MAX_DIRECTORY_WAIT),
+    };
+    let Some(relay) = shared.relay.borrow().clone() else {
+        return failed(
+            verify::RELAY_UNAVAILABLE,
+            "the adapter is not connected to the relay",
+        );
+    };
+    if !relay.find {
+        return failed(find::FIND_UNSUPPORTED, "the relay does not support find");
+    }
+    let namespace = q.namespace().to_string();
+    q.stamp(new_id(), deadline);
+    if let Err(e) = q.check() {
+        return failed(verify::INVALID_ARGUMENT, &e);
+    }
+    let query_id = q.query_id().to_string();
+    let rec = sign::sign(&shared.s.key, Q::QUERY_KIND, q.encode_to_vec());
+    let Some(hash) = sign::hash(&rec) else {
+        return failed(verify::INVALID_MESSAGE, "the query could not be hashed");
+    };
+    let (tx, rx) = oneshot::channel();
+    let asked = {
+        let mut remote = shared.remote.lock().unwrap_or_else(PoisonError::into_inner);
+        if remote.len() >= MAX_DIRECTORY_QUERIES {
+            return failed(verify::QUEUE_FULL, "too many pending queries");
+        }
+        remote.insert(
+            query_id.clone(),
+            RemoteQuery {
+                hash,
+                connection: relay.connection.clone(),
+                done: tx,
+            },
+        );
+        Asked {
+            shared,
+            id: query_id.clone(),
+        }
+    };
+    let sent = relay
+        .tx
+        .try_send_control(frame(Q::query_frame(rec, shared.s.credential.clone())));
+    if let Err(refused) = sent {
+        return match refused {
+            link::Refused::Full => failed(verify::QUEUE_FULL, "the relay stream is full"),
+            link::Refused::Closed => failed(verify::RELAY_UNAVAILABLE, "the relay stream closed"),
+        };
+    }
+    tracing::info!(
+        query = query_id,
+        namespace,
+        "asked the relay a {} query",
+        Q::WHAT
+    );
+    let wait = Duration::from_micros((deadline - now_micros()).max(0) as u64);
+    let reply = tokio::time::timeout(wait, rx).await;
+    drop(asked);
+    let reply = match reply {
+        Ok(Ok(reply)) => reply,
+        Ok(Err(_)) => return failed(verify::RELAY_UNAVAILABLE, "the relay stream closed"),
+        Err(_) => {
+            return failed(
+                find::FIND_TIMEOUT,
+                &format!("no answer from {namespace} before the deadline"),
+            );
+        }
+    };
+    let (answer, credential) = match reply {
+        // A stream that closed fails its queries as a directory refusal.
+        F::FindUnavailable(mp::FindUnavailable {
+            error_code, detail, ..
+        })
+        | F::DirectoryUnavailable(mp::DirectoryUnavailable {
+            error_code, detail, ..
+        }) => {
+            let code_ = if error_code.is_empty() {
+                verify::HOME_OFFLINE.to_string()
+            } else {
+                code(&error_code)
+            };
+            return failed(&code_, &format!("{namespace} unavailable: {detail}"));
+        }
+        other => match Q::answer_of(other) {
+            Some(parts) => parts,
+            None => return failed(verify::INVALID_MESSAGE, "an unexpected reply"),
+        },
+    };
+    let verified = {
+        let store = shared.store();
+        verify_find::<Q>(
+            &store,
+            answer.as_ref(),
+            credential.as_ref(),
+            &hash,
+            &namespace,
+        )
+    };
+    let mut result = match verified {
+        Ok(result) => result,
+        Err(r) => {
+            let code_ = if r.code == verify::NOT_AUTHORIZED {
+                verify::NOT_AUTHORIZED
+            } else {
+                verify::INVALID_SIGNATURE
+            };
+            tracing::warn!(
+                namespace,
+                reason = r.code,
+                "refused a {} answer: {}",
+                Q::WHAT,
+                r.detail
+            );
+            return failed(code_, &format!("the answer failed verification: {r}"));
+        }
+    };
+    // The bounds apply to the result's bytes as received (answer field 3).
+    let raw = find::result_bytes(&answer.as_ref().expect("verified").payload);
+    if let Err(e) = q.check_result(&result, raw) {
+        tracing::warn!(namespace, "refused a {} answer: {e}", Q::WHAT);
+        return failed(
+            verify::INVALID_MESSAGE,
+            &format!("answer from {namespace}: {e}"),
+        );
+    }
+    Q::set_result_id(&mut result, bbs_query);
+    result
+}
+
+/// Check that a find answer is signed by a HOST_NAMESPACE credential of the
+/// namespace it names, which is `ns`, and bound to exactly our query
+/// (Hub's `verifyFind` and `bound`).
+fn verify_find<Q: Query>(
+    store: &crate::store::Store,
+    rec: Option<&mp::SignedRecord>,
+    cred: Option<&mp::SignedRecord>,
+    hash: &[u8; 32],
+    ns: &str,
+) -> Result<Q::Result, verify::Reason> {
+    let (Some(rec), Some(cred)) = (rec, cred) else {
+        return Err(reason(
+            verify::INVALID_MESSAGE,
+            "answer and credential required",
+        ));
+    };
+    let c = verify::credential(store, cred)?;
+    verify::subject(rec, Q::ANSWER_KIND, &c)?;
+    if !c.host_namespace {
+        return Err(reason(
+            verify::NOT_AUTHORIZED,
+            "answer signer hosts no namespace",
+        ));
+    }
+    let a: Q::Answer = verify::decode(&rec.payload, find::MAX_ANSWER_BYTES)?;
+    let (bound, answer_ns, result) = Q::parts(a);
+    if c.namespace != answer_ns {
+        return Err(reason(
+            verify::NOT_AUTHORIZED,
+            format!("answer signer does not host {answer_ns}"),
+        ));
+    }
+    match result {
+        Some(result) if answer_ns == ns && bound[..] == hash[..] => Ok(result),
+        _ => Err(reason(
+            verify::INVALID_SIGNATURE,
+            "answer is not bound to this query and namespace",
+        )),
+    }
+}
+
+/// The query hash a find answer of kind `Q` claims, if it decodes.
+fn answer_hash<Q: Query>(rec: Option<&mp::SignedRecord>) -> Option<Vec<u8>> {
+    let a: Q::Answer = verify::decode(&rec?.payload, find::MAX_ANSWER_BYTES).ok()?;
+    Some(Q::parts(a).0)
 }
 
 /// Check that an answer is signed by a HOST_NAMESPACE credential of `ns`

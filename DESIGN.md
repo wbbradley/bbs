@@ -812,6 +812,55 @@ deadline passing is `directory_timeout`. The destination's own signed
 `error_code` passes through, and BBS gets every result under its own query
 ID.
 
+**Find (D130).** Both of the adapter's hellos, to BBS and to the relay,
+list `find.v1`. It records whether BBS's hello and the relay's list it, and
+no find frame goes to, or is handled from, a peer whose hello does not (as
+Hub's `onFind`): one arriving anyway is ignored, so not even a refusal goes
+back. A Hub find or context query for BBS's namespace is checked in Hub's
+order (`verifyFindQuery`): the payload capped at 12 KiB and decoded
+strictly, then the credential against trust, the record's signature and
+kind, the query's bounds (Hub's `CheckQuery`/`CheckContextQuery`, as
+`invalid_message`), and a requester the credential asserts. A query that does
+not decode or has no valid ID is dropped, as is one past its deadline; one
+that fails a check gets a `FindUnavailable` with the reason (a store failure
+is `invalid_signature`), and one for another namespace `namespace_unknown`.
+BBS is then asked `local_find_query` or `local_find_context_query` beside the
+relay reader, under the query's own ID, so the result BBS fits to
+`max_text_bytes` is the one that is signed; a second query with an ID already
+waiting is refused `queue_full`, as are more than 128 waiting at once or a
+full BBS stream. With BBS not connected the refusal is `home_offline` (BBS,
+the home, is offline; as for a directory query), and with a BBS whose hello
+lacks `find.v1` it is `find_unsupported`. BBS's result is signed as a
+`FindAnswer` or `FindContextAnswer` bound to the query's record hash, for
+this namespace, and sent with the installation credential; a result the asker
+would refuse (Hub's `CheckResult`) is answered as an `invalid_message`
+failure instead. A result BBS does not give by the query's deadline (at most
+30 seconds away) is not sent. BBS's own `find_not_exposed` and other errors
+pass through signed.
+
+BBS's `remote_find_query` and `remote_find_context_query` go the other way, as
+Hub's `Node.Find` and `FindContext` ask them: beside BBS's reader, with the
+remote directory checks on the requester and namespace, a fresh query ID and
+BBS's deadline kept between one and 30 seconds from now (10 when BBS sets
+none, Hub's `FindDeadline`), Hub's query bounds checked (`invalid_argument`),
+signed as a `FindQuery` or `FindContextQuery`, and sent only to a relay
+whose hello listed `find.v1`; otherwise BBS hears `find_unsupported` and
+nothing is sent. Waiting queries share the remote directory table and its
+bound of 128. An answer is matched by the query hash it binds, and a
+`FindUnavailable` by query ID, each only on the stream the query went out
+on. It is accepted only as Hub's `verifyFind` and `bound` accept it: a
+trusted HOST_NAMESPACE credential of the namespace the answer names, which
+must be the one asked, the record signed by its subject, a payload of at most
+16 KiB bound to the query's hash, with a result. Then the result must pass
+`CheckResult`/`CheckContextResult` measured on its bytes as received (field 3
+of the answer payload), which must be its minimal encoding (fields the
+adapter does not know count, as Go's `proto.Size` counts them). Failures are
+the adapter's own `route_not_authorized` or `invalid_signature`, as for
+directory answers, and `invalid_message` for a result out of bounds. The
+relay's refusal passes its code on (`home_offline` when it has none), a
+closed or absent relay stream is `relay_unavailable`, and the deadline
+passing is `find_timeout`. BBS gets every result under its own query ID.
+
 **Streams.** The relay stream sends its hello, pages trust from the relay
 (the configured trust source, by Hub's design), claims the route with a
 signed `RouteClaim`, and heartbeats every 15 seconds, ahead of anything

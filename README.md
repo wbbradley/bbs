@@ -808,7 +808,13 @@ for BBS's namespace are answered by BBS and signed by the adapter; while BBS is
 away the signed answer says the home is offline. BBS's own queries about other
 namespaces (`bbs directory`) are signed by the adapter and sent to the relay,
 and the answer is used only once the adapter has verified that a host of that
-namespace signed it for exactly that query. `status` shows the relay
+namespace signed it for exactly that query. Find (D130) works the same way
+both ways when BBS and the relay list `find.v1` in their hellos: Hub's
+verified find queries are answered by BBS and signed by the adapter, and
+BBS's finds of other namespaces are signed, sent and their answers verified,
+including their size and page bounds. A relay or BBS without `find.v1` is
+never sent a find frame; Hub's asker then hears `find_unsupported`, as it
+hears `home_offline` while BBS is away. `status` shows the relay
 session, trusted namespaces, the catalog revision and the handoffs by state.
 
 `backup` copies the store named by the configuration to `--out` through
