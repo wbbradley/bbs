@@ -61,12 +61,19 @@ fn queries_are_checked_against_hubs_bounds() {
 }
 
 #[test]
-fn any_term_matches_literally_and_every_found_term_is_listed() {
-    let m = Matcher::any_of(&["a.b*".into(), "IdleInTxn".into(), "absent".into()]).unwrap();
-    let (terms, at) = m.find_any("x idleintxn then A.B* here").unwrap();
+fn every_term_must_match_literally_and_all_are_listed() {
+    let m = Matcher::all_of(&["a.b*".into(), "IdleInTxn".into()]).unwrap();
+    let (terms, at) = m.find_all("x idleintxn then A.B* here").unwrap();
     assert_eq!(terms, [0, 1]);
     assert_eq!(at, 2..11);
-    assert!(m.find_any("aXbb").is_none(), "a term is never a pattern");
+    assert!(
+        m.find_all("only idleintxn here").is_none(),
+        "D131: a missing term means no match"
+    );
+    assert!(
+        m.find_all("aXbb idleintxn").is_none(),
+        "a term is never a pattern"
+    );
 }
 
 #[test]

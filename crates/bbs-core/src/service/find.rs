@@ -15,11 +15,12 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use prost::Message as _;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension as _};
 
 use super::integration::InvalidRequest;
 use super::{Caller, with_ctx};
 use crate::db;
+use crate::entity::EntityKind;
 use crate::find::{self, Search};
 use crate::hub_proto::msgproto_v1 as mp;
 use crate::proto;
@@ -164,6 +165,204 @@ fn requester(ctx: &super::Ctx) -> Result<Option<mp::Requester>> {
     )
 }
 
+/// The participants as entities (D131). One with a namespace is that
+/// entity. One without is as the caller wrote it, a leading `@` dropped,
+/// and resolved here in this order:
+///
+/// 0. `@NAME`: the groups of that name (archived ones included), or refused.
+/// 1. `NAME@OWNER` where OWNER is a human here: that human's agent NAME
+///    (retired ones included), or refused when there is none.
+/// 2. `ENTITY@NAMESPACE` for another namespace: passed on untouched. For
+///    this namespace, ENTITY is resolved as a bare name.
+/// 3. A bare name: an entity ID here, a human or a group (archived ones
+///    included, every group of that name), or else an agent of that name
+///    (the caller's owner's, when it has one; otherwise every one, retired
+///    included). A name that is both a human or group and an agent of the
+///    caller's owner is refused as ambiguous.
+///
+/// An unknown local name is refused rather than matching nothing, and so
+/// is a list that names more than 16 entities once expanded.
+fn participants(
+    ctx: &super::Ctx,
+    local: &str,
+    given: &[proto::FindEntity],
+) -> Result<Vec<mp::EntityRef>> {
+    let here = |entity_id: String| mp::EntityRef {
+        namespace: local.to_string(),
+        entity_id,
+    };
+    let mut out = Vec::new();
+    let mut expanded = Vec::new();
+    for p in given {
+        if !p.namespace.is_empty() {
+            out.push(mp::EntityRef {
+                namespace: p.namespace.clone(),
+                entity_id: p.entity_id.clone(),
+            });
+            continue;
+        }
+        let raw = p.entity_id.trim();
+        let group = raw.starts_with('@');
+        let raw = raw.strip_prefix('@').unwrap_or(raw);
+        if raw.is_empty() {
+            return Err(bad("a participant is empty"));
+        }
+        let named = match raw.rsplit_once('@') {
+            _ if group => {
+                let named = groups_named(ctx.conn, raw)?;
+                if named.is_empty() {
+                    return Err(bad(format!("no group named @{raw}")));
+                }
+                named
+            }
+            Some((agent, owner)) if db::find_human(ctx.conn, owner)?.is_some() => {
+                let named = owned_agents_named(ctx, agent, owner)?;
+                if named.is_empty() {
+                    return Err(bad(format!("no agent named {agent:?} of {owner}")));
+                }
+                named
+            }
+            Some((entity_id, namespace)) if namespace != local => {
+                if entity_id.is_empty() {
+                    return Err(bad(format!("participant {raw:?} has no entity")));
+                }
+                out.push(mp::EntityRef {
+                    namespace: namespace.to_string(),
+                    entity_id: entity_id.to_string(),
+                });
+                continue;
+            }
+            Some((name, _)) => local_named(ctx, name)?,
+            None => local_named(ctx, raw)?,
+        };
+        if named.is_empty() {
+            return Err(bad(format!(
+                "no agent, human or group named {raw:?} here; name another \
+                 namespace's entity as ENTITY@NAMESPACE or id:ENTITY@NAMESPACE"
+            )));
+        }
+        if named.len() > 1 {
+            expanded.push(format!("{raw} names {}", named.len()));
+        }
+        out.extend(named.into_iter().map(here));
+    }
+    if out.len() > find::MAX_PARTICIPANTS {
+        return Err(bad(format!(
+            "at most {} participants, and these name {} entities{}",
+            find::MAX_PARTICIPANTS,
+            out.len(),
+            if expanded.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", expanded.join(", "))
+            }
+        )));
+    }
+    Ok(out)
+}
+
+/// Agents of the human `owner` named `name`, retired ones included, as
+/// entity IDs.
+fn owned_agents_named(ctx: &super::Ctx, name: &str, owner: &str) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for (id, _) in agents_named(ctx.conn, name, Some(owner))? {
+        out.extend(db::native_entity_id(ctx.conn, EntityKind::Agent, id)?);
+    }
+    Ok(out)
+}
+
+/// Agents named `name` (of the human `owner`, if given), retired ones
+/// included: their IDs and owners.
+fn agents_named(
+    conn: &Connection,
+    name: &str,
+    owner: Option<&str>,
+) -> Result<Vec<(i64, Option<i64>)>> {
+    Ok(conn
+        .prepare(
+            "SELECT a.id, o.human_id FROM agents a
+             LEFT JOIN agent_owners o ON o.agent_id = a.id
+             LEFT JOIN humans h ON h.id = o.human_id
+             WHERE lower(a.name) = lower(?1) AND (?2 IS NULL OR lower(h.name) = lower(?2))
+             ORDER BY a.id",
+        )?
+        .query_map(rusqlite::params![name, owner], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?)
+}
+
+/// The groups named `name`, archived ones included, as entity IDs.
+fn groups_named(conn: &Connection, name: &str) -> Result<Vec<String>> {
+    let ids: Vec<i64> = conn
+        .prepare("SELECT id FROM bbs_groups WHERE lower(name) = lower(?1) ORDER BY id")?
+        .query_map([name], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut out = Vec::new();
+    for id in ids {
+        out.extend(db::native_entity_id(conn, EntityKind::Group, id)?);
+    }
+    Ok(out)
+}
+
+/// The entity IDs a bare `name` names here: an entity ID, a human or the
+/// groups of that name, else agents of that name, the caller's owner's
+/// first. Empty when none; refused when it is both a human or group and an
+/// agent of the caller's owner.
+fn local_named(ctx: &super::Ctx, name: &str) -> Result<Vec<String>> {
+    let conn = ctx.conn;
+    let entity = |kind: EntityKind, id: i64| db::native_entity_id(conn, kind, id);
+    let mut top: Vec<String> = conn
+        .query_row(
+            "SELECT entity_id FROM entities WHERE namespace = ?1 AND lower(entity_id) = lower(?2)
+             LIMIT 1",
+            rusqlite::params![db::namespace(conn)?, name],
+            |r| r.get(0),
+        )
+        .optional()?
+        .into_iter()
+        .collect();
+    if top.is_empty()
+        && let Some(h) = db::find_human(conn, name)?
+    {
+        top.extend(entity(EntityKind::Human, h.id)?);
+    }
+    if top.is_empty() {
+        top = groups_named(conn, name)?;
+    }
+    let agents = agents_named(conn, name, None)?;
+    let owner = match ctx.actor() {
+        Ok(me) if me.kind == db::Kind::Human => Some(me.id),
+        Ok(me) => db::agent_owner_id(conn, me.id)?,
+        Err(_) => None,
+    };
+    let mine: Vec<i64> = agents
+        .iter()
+        .filter(|(_, o)| owner.is_some() && *o == owner)
+        .map(|(id, _)| *id)
+        .collect();
+    if !top.is_empty() {
+        if !mine.is_empty() {
+            return Err(bad(format!(
+                "{name:?} names both {} and an agent of your owner; use @{name} for a \
+                 group, NAME@OWNER for the agent, or id:ENTITY@NAMESPACE",
+                top.join(", ")
+            )));
+        }
+        return Ok(top);
+    }
+    let chosen: Vec<i64> = if mine.is_empty() {
+        agents.iter().map(|(id, _)| *id).collect()
+    } else {
+        mine
+    };
+    let mut out = Vec::new();
+    for id in chosen {
+        out.extend(entity(EntityKind::Agent, id)?);
+    }
+    Ok(out)
+}
+
 /// Code and detail for another namespace asked by a caller with no address.
 pub const SCOPE_DENIED: &str = "scope_denied";
 const NO_ADDRESS: &str =
@@ -286,19 +485,7 @@ pub fn plan(
             query_id: db::new_message_id(),
             requester: requester.clone(),
             terms: req.terms.clone(),
-            // A participant with no namespace is in this one.
-            participants: req
-                .participants
-                .iter()
-                .map(|p| mp::EntityRef {
-                    namespace: if p.namespace.is_empty() {
-                        local.clone()
-                    } else {
-                        p.namespace.clone()
-                    },
-                    entity_id: p.entity_id.clone(),
-                })
-                .collect(),
+            participants: participants(ctx, &local, &req.participants)?,
             since_unix_micros: req.since_unix_micros,
             until_unix_micros: req.until_unix_micros,
             page_size: req.page_size,
@@ -629,6 +816,148 @@ mod tests {
         assert_eq!(
             texts(&context_result_of(&c).records),
             ["before", "the #7749 hit", "after"]
+        );
+    }
+
+    /// Participant names resolve as D131 documents: the caller's owner's
+    /// agent first, every agent otherwise, retired agents and archived
+    /// groups included, NAME@OWNER, other namespaces untouched, and the
+    /// refusals.
+    #[test]
+    fn participant_names_resolve_here() {
+        let (mut conn, _scout) = board();
+        let human = |name: &str| Caller {
+            human: Some(name.into()),
+            ..Default::default()
+        };
+        let (will, ada, bob) = (human("will"), human("ada"), human("bob"));
+        for name in ["ada", "bob"] {
+            service::ensure_human(&mut conn, proto::EnsureHumanRequest { name: name.into() })
+                .unwrap();
+        }
+        let register = |conn: &mut Connection, owner: &Caller, name: &str| {
+            service::register(
+                conn,
+                owner,
+                proto::RegisterRequest {
+                    name: Some(name.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        };
+        let retire = |conn: &mut Connection, owner: &Caller, name: &str| {
+            service::retire_agent(conn, owner, proto::RetireRequest { agent: name.into() })
+                .unwrap();
+        };
+        // will's kit is retired; ada's kit is live. Both are named kit.
+        register(&mut conn, &will, "kit");
+        retire(&mut conn, &will, "kit");
+        register(&mut conn, &ada, "kit");
+        // An archived group.
+        service::group_register(
+            &mut conn,
+            &will,
+            proto::GroupRegisterRequest {
+                group: "crew".into(),
+                description: None,
+            },
+        )
+        .unwrap();
+        service::group_delete(
+            &mut conn,
+            &will,
+            proto::GroupRequest {
+                group: "crew".into(),
+            },
+        )
+        .unwrap();
+        // will's retired agent zed, then a group zed.
+        register(&mut conn, &will, "zed");
+        retire(&mut conn, &will, "zed");
+        service::group_register(
+            &mut conn,
+            &will,
+            proto::GroupRegisterRequest {
+                group: "zed".into(),
+                description: None,
+            },
+        )
+        .unwrap();
+
+        let resolve = |conn: &mut Connection, caller: &Caller, given: &[&str]| {
+            let given: Vec<_> = given
+                .iter()
+                .map(|g| proto::FindEntity {
+                    namespace: String::new(),
+                    entity_id: g.to_string(),
+                })
+                .collect();
+            super::super::with_ctx(conn, caller, |ctx| {
+                let local = db::namespace(ctx.conn)?;
+                participants(ctx, &local, &given)
+            })
+            .map(|refs| {
+                refs.into_iter()
+                    .map(|r| format!("{}@{}", r.entity_id, r.namespace))
+                    .collect::<Vec<_>>()
+            })
+            .map_err(|e| e.to_string())
+        };
+        let ok = |conn: &mut Connection, caller: &Caller, given: &[&str]| {
+            resolve(conn, caller, given).unwrap()
+        };
+        let err = |conn: &mut Connection, caller: &Caller, given: &[&str]| {
+            resolve(conn, caller, given).unwrap_err()
+        };
+
+        // The caller's owner's agent first, retired or not.
+        assert_eq!(ok(&mut conn, &will, &["kit"]), ["will/kit@bbs"]);
+        assert_eq!(ok(&mut conn, &ada, &["KIT"]), ["ada/kit@bbs"]);
+        // A caller whose owner has none: every agent of that name.
+        assert_eq!(
+            ok(&mut conn, &bob, &["kit"]),
+            ["will/kit@bbs", "ada/kit@bbs"]
+        );
+        // NAME@OWNER, an entity ID, a human, and an archived group.
+        assert_eq!(ok(&mut conn, &bob, &["kit@ada"]), ["ada/kit@bbs"]);
+        assert_eq!(ok(&mut conn, &bob, &["kit@will"]), ["will/kit@bbs"]);
+        assert_eq!(ok(&mut conn, &bob, &["will/scout"]), ["will/scout@bbs"]);
+        assert_eq!(ok(&mut conn, &bob, &["will"]), ["will@bbs"]);
+        let crew = ok(&mut conn, &bob, &["@crew"]);
+        assert_eq!(crew, ok(&mut conn, &bob, &["crew"]));
+        assert_eq!(crew.len(), 1);
+        // Another namespace's entity is passed on untouched, and so is X@Y
+        // when Y is not a human here; this namespace's is resolved.
+        assert_eq!(ok(&mut conn, &bob, &["will/scout@hub"]), ["will/scout@hub"]);
+        assert_eq!(ok(&mut conn, &bob, &["kit@hub"]), ["kit@hub"]);
+        assert_eq!(ok(&mut conn, &bob, &["scout@will"]), ["will/scout@bbs"]);
+        assert_eq!(ok(&mut conn, &bob, &["will/scout@bbs"]), ["will/scout@bbs"]);
+
+        // Refusals.
+        let e = err(&mut conn, &bob, &["nobody"]);
+        assert!(e.contains("no agent, human or group named"), "{e}");
+        let e = err(&mut conn, &bob, &["@nobody"]);
+        assert!(e.contains("no group named @nobody"), "{e}");
+        // OWNER is a human here with no such agent: refused, not sent away.
+        let e = err(&mut conn, &bob, &["kit@bob"]);
+        assert!(e.contains(r#"no agent named "kit" of bob"#), "{e}");
+        // Both a group and an agent of the caller's owner.
+        let e = err(&mut conn, &will, &["zed"]);
+        assert!(e.contains("ambiguous") || e.contains("names both"), "{e}");
+        assert!(e.contains("@zed") && e.contains("NAME@OWNER"), "{e}");
+        assert_eq!(ok(&mut conn, &will, &["@zed"]).len(), 1);
+        assert_eq!(ok(&mut conn, &will, &["zed@will"]), ["will/zed@bbs"]);
+        // Another owner's caller sees only the group.
+        assert_eq!(ok(&mut conn, &bob, &["zed"]).len(), 1);
+        // Names that expand past 16 entities say so.
+        let mut many: Vec<String> = (0..15).map(|i| format!("x{i}@hub")).collect();
+        many.push("kit".into());
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let e = err(&mut conn, &bob, &many);
+        assert!(
+            e.contains("17 entities") && e.contains("kit names 2"),
+            "{e}"
         );
     }
 

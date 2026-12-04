@@ -191,8 +191,8 @@ message FindQuery {
   string query_id = 1;
   Requester requester = 2;
   string namespace = 3;
-  // 1 to 16, each 1 to 256 bytes; a record matches if any term occurs in its
-  // text (the text its excerpt comes from). IDs, labels, notes and types are
+  // 1 to 16, each 1 to 256 bytes; a record matches only if every term occurs
+  // in its text (the text its excerpt comes from), ignoring case (D131). IDs, labels, notes and types are
   // not searched.
   // An encoded FindQuery is at most 12 KiB.
   repeated string terms = 4;
@@ -262,7 +262,8 @@ message FindRecord {
 }
 
 message FindHit {
-  repeated uint32 matched_terms = 1; // Distinct indexes into terms.
+  // Distinct indexes into terms; since D131 every hit lists every term.
+  repeated uint32 matched_terms = 1;
   FindRecord record = 2;
 }
 

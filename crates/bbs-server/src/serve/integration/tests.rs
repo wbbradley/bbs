@@ -2990,19 +2990,51 @@ async fn find_returns_the_reports_and_pages_through_them() {
     let mut q = find_query(&terms);
     q.since_unix_micros = Some(us("2026-12-01T00:00:00Z"));
     q.until_unix_micros = Some(us("2026-12-01T17:21:06Z"));
-    let r = find(&mut adapter, q.clone()).await;
+    // D131: one query's terms must all match, so the acceptance case asks
+    // for each term in turn; together they find both reports.
+    let mut found = std::collections::BTreeSet::new();
+    for term in terms {
+        let mut t = q.clone();
+        t.terms = vec![term.into()];
+        let r = find(&mut adapter, t).await;
+        assert_eq!(r.error_code, "", "{r:?}");
+        assert!(r.next_page_token.is_empty());
+        assert_eq!(r.searched_since_unix_micros, us("2026-12-01T00:00:00Z"));
+        found.extend(
+            r.hits
+                .iter()
+                .map(|h| h.record.as_ref().unwrap().native_id.clone()),
+        );
+    }
+    assert_eq!(
+        found,
+        [r1.to_string(), r2.to_string()].into_iter().collect(),
+        "the per-term searches find both reports and nothing else in the window"
+    );
+    // Every term: only the 17:00 report holds all three, and its hit lists
+    // every term.
+    let mut every = q.clone();
+    every.terms = vec![
+        "#7749".into(),
+        "customer row".into(),
+        "billing failures".into(),
+    ];
+    let r = find(&mut adapter, every).await;
     assert_eq!(r.error_code, "", "{r:?}");
     let ids: Vec<_> = r
         .hits
         .iter()
         .map(|h| h.record.as_ref().unwrap().native_id.clone())
         .collect();
-    assert_eq!(ids, [r2.to_string(), r1.to_string()]);
-    assert!(r.next_page_token.is_empty());
-    assert_eq!(r.searched_since_unix_micros, us("2026-12-01T00:00:00Z"));
-    let first = &r.hits[1];
-    assert_eq!(first.matched_terms, [0, 2, 3]);
-    assert_eq!(r.hits[0].matched_terms, [1]);
+    assert_eq!(ids, [r1.to_string()]);
+    let first = &r.hits[0];
+    assert_eq!(first.matched_terms, [0, 1, 2]);
+    // Terms that occur only in different messages match nothing.
+    let mut apart = q.clone();
+    apart.terms = vec!["#7749".into(), "IdleInTxn".into()];
+    let r = find(&mut adapter, apart).await;
+    assert_eq!(r.error_code, "", "{r:?}");
+    assert!(r.hits.is_empty(), "{r:?}");
     let record = first.record.as_ref().unwrap();
     assert_eq!(record.r#type, "bbs.message");
     let author = record.author.as_ref().unwrap();
@@ -3059,7 +3091,7 @@ async fn find_returns_the_reports_and_pages_through_them() {
 
     // Paging: one hit a page, newest first, each once, across the default
     // window's sources (here the 14 days before a later until).
-    let mut q = find_query(&terms);
+    let mut q = find_query(&["#7749"]);
     q.until_unix_micros = Some(us("2026-12-02T00:00:00Z"));
     q.page_size = 1;
     let mut seen = Vec::new();
@@ -3077,11 +3109,11 @@ async fn find_returns_the_reports_and_pages_through_them() {
         }
         q.page_token = r.next_page_token;
     }
-    assert_eq!(seen, [late, r2, r1, early].map(|i| i.to_string()));
-    let _ = lunch;
+    assert_eq!(seen, [late, r1, early].map(|i| i.to_string()));
+    let _ = (lunch, r2);
 
     // A token with another search is refused, not restarted.
-    let mut q = find_query(&terms);
+    let mut q = find_query(&["#7749"]);
     q.page_size = 1;
     q.until_unix_micros = Some(us("2026-12-02T00:00:00Z"));
     let token = find(&mut adapter, q.clone()).await.next_page_token;
@@ -3091,12 +3123,12 @@ async fn find_returns_the_reports_and_pages_through_them() {
 
     // Participants: an entity covers those under it.
     for (who, n) in [
-        ("will", 4),
-        ("will/conchita", 4),
+        ("will", 3),
+        ("will/conchita", 3),
         ("will/scout", 0),
         ("ada", 0),
     ] {
-        let mut q = find_query(&terms);
+        let mut q = find_query(&["#7749"]);
         q.until_unix_micros = Some(us("2026-12-02T00:00:00Z"));
         q.participants = vec![mp::EntityRef {
             namespace: "bbs".into(),

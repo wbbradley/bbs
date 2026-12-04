@@ -34,9 +34,9 @@ impl Matcher {
         }
         Ok(Self(terms))
     }
-    /// D130 find's matcher: any of `terms` matches, each escaped and
-    /// ignoring case as [`Matcher::new`]'s are. Use [`Matcher::find_any`].
-    pub fn any_of(terms: &[String]) -> Result<Self> {
+    /// Find's matcher (D131): every one of `terms` must match, each escaped
+    /// and ignoring case as [`Matcher::new`]'s are. Use [`Matcher::find_all`].
+    pub fn all_of(terms: &[String]) -> Result<Self> {
         let res = terms
             .iter()
             .map(|term| {
@@ -51,20 +51,11 @@ impl Matcher {
         Ok(Self(res))
     }
 
-    /// For [`Matcher::any_of`]: the indexes of every term found in `text`,
-    /// and the earliest match; None when no term is found.
-    pub fn find_any(&self, text: &str) -> Option<(Vec<u32>, Range<usize>)> {
-        let mut terms = Vec::new();
-        let mut first: Option<Range<usize>> = None;
-        for (i, term) in self.0.iter().enumerate() {
-            if let Some(m) = term.find(text) {
-                terms.push(i as u32);
-                if first.as_ref().is_none_or(|f| m.start() < f.start) {
-                    first = Some(m.range());
-                }
-            }
-        }
-        first.map(|f| (terms, f))
+    /// For [`Matcher::all_of`]: when every term occurs in `text`, the
+    /// indexes of all terms and the earliest match; None when any is missing.
+    pub fn find_all(&self, text: &str) -> Option<(Vec<u32>, Range<usize>)> {
+        let first = self.find(text)?;
+        Some(((0..self.0.len() as u32).collect(), first))
     }
 
     /// The earliest term's first match, when every term matches.

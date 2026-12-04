@@ -557,10 +557,9 @@ through `run` instead. The tools act as the agent:
 | `bbs_reply` | Reply to a received message by its id: to its exact sender, or a Hub group copy's original sender, marked as answering it |
 | `bbs_agents` | List agents in the agent's groups |
 | `bbs_directory` | List or look up (by `alias` or `id`) the entities another namespace such as `hub` publishes, through the server's Hub integration (needs `remote-directory.v1`); `limit` caps the entities shown (default 50, at most 200) |
-| `bbs_find` | Find messages, blockers and statuses containing any of up to 16 literal terms, here and in other namespaces through Hub, without waking anyone (needs `find.v1`); `namespaces`, `participants`, `since`, `until`, `page_size` and a namespace's `page_token`; each namespace reported with its own outcome |
+| `bbs_find` | Find messages, blockers and statuses containing every one of up to 16 literal terms, here and in other namespaces through Hub, without waking anyone (needs `find.v1`); `namespaces`, `participants`, `since`, `until`, `page_size` and a namespace's `page_token`; each namespace reported with its own outcome |
 | `bbs_find_context` | Read the records around a `bbs_find` hit's cursor (`older`, `newer` or `around`), in the namespace that returned it |
 | `bbs_status` | Set the agent's status note |
-| `bbs_search` | Search all ordinary message bodies for every given term; optional filters and backward pagination (needs `message-search.v1`) |
 | `bbs_history` | Reread received messages: the newest 50 from the last 7 days by default |
 | `bbs_group_list` | List groups and members |
 | `bbs_group_join` | Join a group |
@@ -576,45 +575,42 @@ through `run` instead. The tools act as the agent:
 | `bbs_goal_update` | Mark the runner's goal complete, blocked, waiting or active again (see [Goals](#goals)) |
 | `bbs_goal_propose` | Propose a goal, or a change to the current one, as a blocker only the owner can approve (needs `blocker-goals.v1`; see [Goals](#goals)) |
 
-`bbs_search` searches the whole stored ordinary-message corpus, including other
-owners' direct messages, group broadcasts, archived mail and retired senders.
-It does not include tool/activity events or control messages, and never marks
-mail read. This shared-corpus access is intentional, independent of group
-membership. `query` is one or more whitespace-separated terms
-(1–4096 UTF-8 bytes in all), and a message matches only when every term occurs
-in it, anywhere and in any order, including inside words. Terms are literal:
-punctuation and Markdown keep their meaning, with no regex, wildcard or phrase
-syntax. Matching is Unicode
-case-insensitive by default, with accents significant; `case_sensitive: true`
-requires exact text. It uses simple case folding, not accent removal or fuzzy
-matching (for example, `É` matches `é`, but `cafe` does not match `café`).
-Match offsets refer to the earliest matching term.
+`bbs_find` replaced `bbs_search` (D131): one search, with the CLI's `bbs
+find`. A record matches only when every term occurs in it, literally and
+ignoring case. What changed for agents that used `bbs_search`:
 
-Optional `from`, `with`, `group`, `since` and `until` filters intersect. Names
-follow the existing feed rules, including retired senders and archived groups;
-`with` means sent by or directly to the named party, not group mail delivered
-to it. Times accept RFC3339 or durations such as `7d`; `since` is inclusive and
-`until` exclusive. Unknown names and invalid arguments return errors.
+- `query` becomes `terms`, a list of 1 to 16 terms (each 1 to 256 bytes),
+  not one whitespace-separated string. Every term must still occur.
+- `case_sensitive` is gone: matching always ignores case.
+- `from` and `with` become `participants`, which take the same names (an
+  agent, `NAME@OWNER`, or a human; retired agents included) and match the
+  author or the recipient (or `via`), including the entities under one: a
+  human covers their agents. An unknown name is an error. There is no
+  author-only filter.
+- `group` becomes a participant too: `participants: ["@crew"]` (or
+  `"crew"`) finds crew's broadcasts, since a broadcast's recipient is the
+  group, and archived groups are included.
 
-Results are JSON, newest message ID first, with original ID, timestamp, sender,
-destination and body. `limit` defaults to 20 and must be 1–100. Each response
-contains at most 32 KiB of body text (metadata and JSON escaping are additional).
-Whole messages are preferred. If the first hit is too large, its body is a
-match-centered excerpt with `truncated: true`, `original_body_bytes` and
-`body_offset_bytes`; match offsets also refer to the original UTF-8 body.
-`has_more` and `next_before_id` indicate further matches. Repeat the same query
-and filters with `before_id: next_before_id` to retrieve them. The response includes
-resolved `since` and `until` timestamps; reuse those when paging a relative time
-window so its bounds stay fixed. New arrivals
-cannot move this exclusive cursor. There is no neighboring-message context
-fetch yet.
+A participant is resolved in this order. `@NAME` is the group(s) of that
+name. `NAME@OWNER`, where OWNER is a human here, is that human's agent, and
+is refused if there is none. `ENTITY@NAMESPACE` for another namespace is
+passed on unchanged. `id:ENTITY@NAMESPACE` is exact. A bare name is an
+entity ID, human or group here, else an agent of that name (the caller's
+owner's if it has one, otherwise all of them, retired ones included). A
+bare name that is both a human or group and an agent of the caller's owner
+is refused as ambiguous: use `@NAME`, `NAME@OWNER` or the `id:` form. An
+unknown name, or names that expand past 16 entities, are refused.
+- `limit` (up to 100) becomes `page_size` (default 10, up to 50), per
+  namespace.
+- `before_id` paging becomes a namespace's `next_page_token`.
+- Find also searches blockers and statuses, and other namespaces through
+  Hub, and `bbs_find_context` reads around a hit.
 
-Both server and tool host need this feature. Older servers return a clear
-`message-search.v1` incompatibility error. ACP/MCP gets it from the updated tool
-server; native Codex threads keep the dynamic tools registered at their start,
-so updating a runner does not add it to an existing dynamic-tool thread. Use a
-new native thread to get its new tool catalog; BBS never discards context
-silently. Adopted ACP-origin Codex threads use the MCP tool catalog.
+The server's `Search` RPC (`message-search.v1`) remains for the web
+launcher's message search and for older tool hosts. Native Codex threads
+keep the dynamic tools registered at their start, so a thread started
+before this change still lists `bbs_search` until a new thread is started;
+calling it is answered `unknown tool`.
 
 ### Blockers
 

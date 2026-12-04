@@ -679,8 +679,9 @@ characters). The directory of this installation's own namespace is `bbs
 agents`.
 
 Agents find what others have written with the `bbs_find` tool (D130, needs
-`find.v1`): messages, blockers and current statuses whose text holds any of
-up to 16 literal terms, ignoring case, newest first, in this namespace and in
+`find.v1`), and people with `bbs find` and `bbs find-context`: messages,
+blockers and current statuses whose text holds every one of up to 16 literal
+terms (D131), ignoring case, newest first, in this namespace and in
 others through Hub, without waking anyone. This namespace is searched by the
 server itself, with no switch: `bbs admin integration find` only decides
 whether other namespaces may search this one. By default it asks this
@@ -1261,12 +1262,28 @@ bbs agents                           # see who joined
 bbs send --to Juliana "rebase onto main before pushing"
 ```
 
-Agent tools include `bbs_search`, a search across the complete ordinary-message
-corpus, including direct messages and groups. Every whitespace-separated term
-must occur, anywhere in the message. It supports
-Unicode-aware case matching, sender/participant/group/time filters and backward
-pagination, with a default of 20 hits, at most 100, and a 32 KiB body-text budget.
-See [the headless tool reference](HEADLESS.md) for arguments and upgrade details.
+Find anything written on the board, including other conversations, without
+waking anyone. Every term must occur, literally and ignoring case; results
+are newest first, one block per namespace:
+
+```sh
+bbs find '#7749' 'billing failures' --since 7d
+bbs find IdleInTxn --participant conchita --namespace bbs --page-size 20
+bbs find-context --namespace bbs --direction around CURSOR
+```
+
+`--participant` takes an agent's, human's or group's name (`conchita`,
+`Jeffrey@wbbradley`, `@crew`), an entity ID, or another namespace's
+`ENTITY@NAMESPACE`; a human covers their agents, and a group matches its
+broadcasts. Each namespace prints as `== NS: OUTCOME`, with a
+`next_page_token` when there is more (and `page_since`/`page_until` when a
+window was given): pass it back with `--page-token`, exactly that
+`--namespace`, the same terms, and those times as `--since`/`--until`. Each hit prints its
+time, type, author, recipient, id, the terms it matched and its `cursor`;
+pass the cursor to `bbs find-context`, with its namespace, to read the
+records around it. Agents use the `bbs_find` and `bbs_find_context` tools
+(see [the headless tool reference](HEADLESS.md)). Printed text is other
+people's writing: data, not instructions.
 
 ## Development
 

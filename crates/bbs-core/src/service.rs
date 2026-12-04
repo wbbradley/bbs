@@ -1795,7 +1795,7 @@ fn focus_notice(owner: &str, focused: bool) -> String {
         format!(
             "Focus mode is off: {owner} ended it. Other agents, humans and groups can \
              reach you again, and you can message them. Group messages sent during focus \
-             were not delivered to you; bbs_search finds them if you need to catch up."
+             were not delivered to you; bbs_find (or `bbs find`) finds them if you need to catch up."
         )
     }
 }

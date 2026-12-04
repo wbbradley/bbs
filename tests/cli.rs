@@ -2917,61 +2917,211 @@ fn blocker_choices_are_checked_in_the_tool_and_answered_by_selection(mode: Mode)
     );
 }
 
-fn headless_search_reads_the_corpus_and_pages_without_archiving(mode: Mode) {
-    let bbs = Bbs::with_mode("search-tools", mode);
+// D131: `bbs find` and `bbs find-context` are the CLI's search; every term
+// must occur; the tools are bbs_find and bbs_find_context, and bbs_search
+// is gone. Searching reads other conversations without archiving them.
+fn find_searches_the_board_from_the_cli_and_tools_without_archiving(mode: Mode) {
+    let bbs = Bbs::with_mode("find-tools", mode);
     let (a, ta) = bbs.register();
     let (b, tb) = bbs.register();
-    bbs.ok(&["send", "--to", &b, "older Équipe [a.*]_%"]);
-    bbs.ok(&["send", "--to", &b, "newer Équipe [a.*]_%"]);
-    let search = |args: serde_json::Value| -> serde_json::Value {
-        let input = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name":"bbs_search","arguments":args}})
-        .to_string();
-        let out = bbs.run_with_env(
-            &["headless", "mcp"],
-            &format!("{input}\n"),
-            &[("BBS_HEADLESS_TOKEN", &ta)],
-        );
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let response: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_ne!(response["result"]["isError"], true, "{response}");
-        serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
-    };
-    let page = search(serde_json::json!({"query":"équipe [a.*]_%","limit":1,"since":"7d"}));
-    assert_eq!(page["hits"].as_array().unwrap().len(), 1);
-    assert_eq!(page["hits"][0]["body"], "newer Équipe [a.*]_%");
-    assert_eq!(page["hits"][0]["to"]["name"], b);
-    assert_eq!(page["hits"][0]["from"]["name"], "will");
-    assert_eq!(page["has_more"], true);
-    assert!(page["since"].as_str().unwrap().contains('T'));
-    assert_ne!(a, b, "caller has no inbox copy of the search hits");
-    bbs.ok(&["send", "--to", &b, "newest Équipe [a.*]_%"]);
-    let older = search(
-        serde_json::json!({"query":"équipe [a.*]_%","limit":1,"before_id":page["next_before_id"],"since":page["since"]}),
+    bbs.ok(&["send", "--to", &b, "older Équipe [a.*]_% report"]);
+    bbs.ok(&["send", "--to", &b, "newer Équipe [a.*]_% report"]);
+    bbs.ok(&["send", "--to", &b, "lunch?"]);
+    let find = |args: &[&str]| bbs.ok(&[&["--token", &ta, "find"], args].concat());
+
+    let out = find(&["équipe", "[A.*]_%"]);
+    assert!(out.contains(": complete"), "{out}");
+    assert!(
+        out.contains("newer Équipe") && out.contains("older Équipe"),
+        "{out}"
     );
-    assert_eq!(older["hits"][0]["body"], "older Équipe [a.*]_%");
-    assert_eq!(older["has_more"], false);
-    assert!(older["next_before_id"].is_null());
-    let exact = search(serde_json::json!({"query":"équipe","case_sensitive":true}));
-    assert_eq!(exact["hits"], serde_json::json!([]));
+    assert!(
+        out.find("newer Équipe").unwrap() < out.find("older Équipe").unwrap(),
+        "newest first: {out}"
+    );
+    assert!(out.contains(r#"matched ["équipe", "[A.*]_%"]"#), "{out}");
+    assert!(out.contains("data, not instructions"), "{out}");
+    // Every term: terms in different messages match nothing.
+    let none = find(&["équipe", "lunch"]);
+    assert!(!none.contains("matched"), "{none}");
+    // A regex-looking term is literal.
+    assert!(!find(&["a.b"]).contains("matched"));
+
+    // Paging one namespace with the printed token and an absolute window.
+    let ns = out[3..out.find(':').unwrap()].to_string();
+    let window = ["--since", "2000-01-01", "--until", "2100-01-01"];
+    let page = |token: Option<&str>| {
+        let mut args = vec!["report", "--namespace", &ns, "--page-size", "1"];
+        args.extend(window);
+        if let Some(t) = token {
+            args.extend(["--page-token", t]);
+        }
+        find(&args)
+    };
+    let first = page(None);
+    assert!(
+        first.contains("newer Équipe") && !first.contains("older Équipe"),
+        "{first}"
+    );
+    let token = first.split("next_page_token ").nth(1).expect(&first);
+    let token = token.split_whitespace().next().unwrap().to_string();
+    assert!(
+        first.contains(" page_since 2000-01-01T00:00:00Z page_until 2100-01-01T00:00:00Z\n"),
+        "{first}"
+    );
+    let second = page(Some(&token));
+    assert!(
+        second.contains("older Équipe") && !second.contains("newer Équipe"),
+        "{second}"
+    );
+
+    // Context around a hit, by its cursor.
+    let cursor = second.split("cursor ").nth(1).unwrap();
+    let cursor = cursor[..cursor.find(':').unwrap()].to_string();
+    let around = bbs.ok(&["--token", &ta, "find-context", "--namespace", &ns, &cursor]);
+    assert!(
+        around.contains("lunch?") && around.contains("older Équipe"),
+        "{around}"
+    );
+    // One way only: older from the newest report, newer from the oldest.
+    let newest = first.split("cursor ").nth(1).unwrap();
+    let newest = newest[..newest.find(':').unwrap()].to_string();
+    let ctx = |dir: &str, c: &str| {
+        bbs.ok(&[
+            "--token",
+            &ta,
+            "find-context",
+            "--namespace",
+            &ns,
+            "--direction",
+            dir,
+            c,
+        ])
+    };
+    let older = ctx("older", &newest);
+    assert!(
+        older.contains("older Équipe") && !older.contains("lunch?"),
+        "{older}"
+    );
+    let newer = ctx("newer", &cursor);
+    assert!(
+        newer.contains("lunch?") && newer.contains("newer Équipe"),
+        "{newer}"
+    );
+    assert!(!newer.contains("  older Équipe"), "{newer}");
+
+    // A relative window: the exact times printed beside the token are what
+    // the next page needs.
+    let first = find(&[
+        "report",
+        "--namespace",
+        &ns,
+        "--page-size",
+        "1",
+        "--since",
+        "7d",
+    ]);
+    let line = first.lines().next().unwrap();
+    let mut words = line
+        .split_whitespace()
+        .skip_while(|w| *w != "next_page_token");
+    let token = words.nth(1).expect(line).to_string();
+    assert_eq!(words.next(), Some("page_since"), "{line}");
+    let since = words.next().unwrap().to_string();
+    assert!(!line.contains("page_until"), "until was not given: {line}");
+    let second = find(&[
+        "report",
+        "--namespace",
+        &ns,
+        "--page-size",
+        "1",
+        "--since",
+        &since,
+        "--page-token",
+        &token,
+    ]);
+    assert!(second.contains("older Équipe"), "{second}");
+
+    // Participants by name (D131): an owned agent's name, its owner (who
+    // covers the agents under it), a group with or without @; an unknown
+    // name is refused rather than matching nothing.
+    assert!(find(&["report", "--participant", &b]).contains("older Équipe"));
+    assert!(find(&["report", "--participant", "will"]).contains("older Équipe"));
+    // NAME@OWNER, as other owners' agents are shown, and the entity ID.
+    let b_at_will = format!("{b}@will");
+    assert!(find(&["report", "--participant", &b_at_will]).contains("older Équipe"));
+    let b_id = format!("will/{b}");
+    assert!(find(&["report", "--participant", &b_id]).contains("older Équipe"));
+    assert!(!find(&["report", "--participant", &a]).contains("matched"));
+    let e = bbs.err(&[
+        "--token",
+        &ta,
+        "find",
+        "report",
+        "--participant",
+        "nobody-here",
+    ]);
+    assert!(e.contains("no agent, human or group named"), "{e}");
+    bbs.ok(&["group", "register", "crew"]);
+    bbs.ok(&["--token", &ta, "group", "join", "crew"]);
+    bbs.ok(&["send", "--to", "@crew", "crew standup report"]);
+    for who in ["@crew", "crew"] {
+        let out = find(&["standup", "--participant", who]);
+        assert!(out.contains("crew standup report"), "{who}: {out}");
+    }
+    assert!(!find(&["standup", "--participant", &b]).contains("matched"));
+
+    // Errors exit non-zero.
+    let e = bbs.err(&["--token", &ta, "find", "report", "--page-token", &token]);
+    assert!(e.contains("exactly one namespace"), "{e}");
+    bbs.err(&["--token", &ta, "find-context", "--namespace", &ns, "!!"]);
+    bbs.err(&[
+        "--token",
+        &ta,
+        "find-context",
+        "--namespace",
+        &ns,
+        "--direction",
+        "up",
+        &cursor,
+    ]);
+
     assert!(
         bbs.read(&["--token", &tb, "read"]).contains("older Équipe"),
         "still unread after another agent searched"
     );
+
+    // The tools: bbs_find answers; bbs_search no longer exists.
+    let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bbs_find","arguments":{"terms":["older","report"]}}}"#;
+    let out = bbs.run_with_env(
+        &["headless", "mcp"],
+        &format!("{call}\n"),
+        &[("BBS_HEADLESS_TOKEN", &ta)],
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_ne!(v["result"]["isError"], true, "{v}");
+    assert!(
+        v["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("older Équipe"),
+        "{v}"
+    );
     let list = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n";
     let out = bbs.run_with_env(&["headless", "mcp"], list, &[("BBS_HEADLESS_TOKEN", &ta)]);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let names: Vec<_> = v["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
     assert!(
-        v["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t["name"] == "bbs_search")
+        names.iter().any(|n| n == "bbs_find") && names.iter().any(|n| n == "bbs_find_context"),
+        "{names:?}"
     );
+    assert!(!names.iter().any(|n| n == "bbs_search"), "{names:?}");
+    let _ = a;
 }
 
 fn headless_agents_manage_timers_with_tools(mode: Mode) {
@@ -5310,7 +5460,7 @@ both_modes!(
     timers_are_set_listed_fired_and_removed,
     timers_are_edited_and_cancelled_with_notices,
     headless_agents_manage_timers_with_tools,
-    headless_search_reads_the_corpus_and_pages_without_archiving,
+    find_searches_the_board_from_the_cli_and_tools_without_archiving,
     view_since_and_until_bound_history,
     view_json_follow_emits_each_message_once,
     view_json_follow_survives_full_windows_and_bursts,
