@@ -221,8 +221,9 @@ message NamespaceFind {
 
 message FindResponse {
   repeated NamespaceFind namespaces = 1;
-  // Connected, usable integrations whose adapters have sent no enrolled
-  // list (no namespaces.v1, or the first list has not arrived): the
+  // Connected, usable integrations with no enrolled list in effect (the
+  // adapter lacks namespaces.v1, the first list has not arrived, or the
+  // last list was dropped for over_limit or a rejection): the
   // namespaces enrolled with their relays are unknown, so a default find
   // may have missed some. Empty when every list is known.
   repeated string enrolled_unknown = 2;

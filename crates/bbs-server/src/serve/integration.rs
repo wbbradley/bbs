@@ -101,7 +101,9 @@ pub(super) struct Link {
     /// enrolled list will come.
     namespaces: bool,
     /// The namespaces the adapter last listed as enrolled with its relay
-    /// (namespaces.v1), sorted; none until it sends a list.
+    /// (namespaces.v1), sorted. None deliberately covers both a list never
+    /// sent and one dropped (over_limit or rejected): either way the
+    /// enrolled namespaces are unknown.
     enrolled: Mutex<Option<Vec<String>>>,
 }
 
@@ -145,9 +147,9 @@ impl Drop for Waiter<'_> {
 
 /// The namespaces connected adapters list as enrolled, each with the
 /// integration that listed it; the first integration by ID wins a
-/// namespace two list. A connected integration that has sent no list
-/// (its adapter lacks namespaces.v1, or the list has not arrived) is
-/// unlisted.
+/// namespace two list. A connected integration with no list in effect
+/// (its adapter lacks namespaces.v1, the first list has not arrived, or
+/// the last list was dropped for over_limit or a rejection) is unlisted.
 pub(super) fn enrolled(state: &State) -> bbs_core::service::find::Enrolled {
     let sessions = state
         .integrations

@@ -89,8 +89,9 @@ enum Route {
 pub struct Enrolled {
     /// Each namespace listed, with the integration that listed it.
     pub listed: std::collections::BTreeMap<String, String>,
-    /// Connected integrations that have sent no list: their adapters lack
-    /// namespaces.v1, or the first list has not arrived.
+    /// Connected integrations with no list in effect: the adapter lacks
+    /// namespaces.v1, the first list has not arrived, or the last list was
+    /// dropped for over_limit or a rejection.
     pub unlisted: Vec<String>,
 }
 

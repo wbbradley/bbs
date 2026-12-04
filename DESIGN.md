@@ -570,8 +570,9 @@ whenever its trust changes the list: the trusted, enabled bindings, as Hub's
 that stream's link (sorted, repeats and BBS's own namespace dropped, at most
 4096); `over_limit`, or one BBS rejects (malformed, or over 4,096 names),
 clears it, so the list is unknown rather than stale; the list goes with the stream, and a list from an adapter whose hello lacked `namespaces.v1` is not
-used. While a connected, usable integration has no list (its adapter lacks
-`namespaces.v1`, or the first list has not arrived), the response's
+used. While a connected, usable integration has no list in effect (its
+adapter lacks `namespaces.v1`, the first list has not arrived, or the last
+list was dropped for `over_limit` or a rejection), the response's
 `enrolled_unknown` names it and the tool says the enrolled namespaces are
 unknown, rather than report this namespace alone as if it were everything. Two
 integrations listing a namespace: the first by ID wins. A namespace is

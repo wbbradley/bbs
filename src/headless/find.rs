@@ -306,9 +306,9 @@ pub fn format(req: &proto::FindRequest, resp: &proto::FindResponse) -> Result<St
     let mut text = serde_json::to_string_pretty(&Value::Object(all))?;
     if !resp.enrolled_unknown.is_empty() {
         text.push_str(&format!(
-            "\nThe enrolled namespaces are unknown: integration {} has sent no list of the \
-             namespaces enrolled with its relay (its adapter does not support it, or the list \
-             has not arrived yet), so the namespaces above may not be all of them. Name others \
+            "\nThe enrolled namespaces are unknown: integration {} has no list in effect of \
+             the namespaces enrolled with its relay (its adapter does not support it, the list \
+             has not arrived yet, or it was dropped as over the limit or malformed), so the namespaces above may not be all of them. Name others \
              in namespaces to ask them.",
             resp.enrolled_unknown.join(", ")
         ));
