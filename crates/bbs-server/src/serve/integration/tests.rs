@@ -3031,6 +3031,20 @@ async fn find_returns_the_reports_and_pages_through_them() {
     status.until_unix_micros = q.until_unix_micros;
     let s = find(&mut adapter, status).await;
     assert_eq!(s.hits.len(), 1);
+    // A status has no neighbors: no records past it, and no cursor either way.
+    let own = s.hits[0].record.as_ref().unwrap().cursor.clone();
+    for dir in [
+        mp::FindDirection::Around,
+        mp::FindDirection::Newer,
+        mp::FindDirection::Older,
+    ] {
+        let c = context(&mut adapter, &own, dir, 10).await;
+        assert_eq!(c.error_code, "", "{c:?}");
+        assert!(
+            c.older_cursor.is_empty() && c.newer_cursor.is_empty(),
+            "{dir:?}: {c:?}"
+        );
+    }
     assert_eq!(s.hits[0].record.as_ref().unwrap().r#type, "bbs.status");
     assert_eq!(
         s.hits[0]
@@ -3192,6 +3206,16 @@ async fn find_context_reads_the_conversation_around_a_hit() {
     let start = context(&mut adapter, &one, mp::FindDirection::Older, 10).await;
     assert!(start.records.is_empty() && start.older_cursor.is_empty());
     assert_eq!(start.newer_cursor, one);
+    // The way back is freshly encoded: a cursor padded with unknown fields
+    // is not echoed, and the empty answer keeps within a tiny cap.
+    let mut padded = four.clone();
+    for _ in 0..100 {
+        padded.extend_from_slice(&[0x78, 0x01]); // field 15, varint 1
+    }
+    let end = context_capped(&mut adapter, &padded, mp::FindDirection::Newer, 10, 64).await;
+    assert_eq!(end.error_code, "", "{end:?}");
+    assert_eq!(end.older_cursor, four);
+    assert!(end.encoded_len() <= 64, "{} bytes", end.encoded_len());
     let two = context(&mut adapter, &cursor, mp::FindDirection::Around, 2).await;
     assert_eq!(texts(&two.records), ["one", "two #7749"]);
     assert!(!two.newer_cursor.is_empty(), "the newer side is probed");

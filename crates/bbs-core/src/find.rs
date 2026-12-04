@@ -1006,11 +1006,13 @@ pub fn context(
     if more_newer && let Some(last) = records.last() {
         result.newer_cursor = last.cursor.clone();
     }
-    // Nothing read past the end one way: the way back starts at the cursor.
-    if records.is_empty() {
+    // Nothing read past the end one way: the way back starts at the record
+    // the cursor names, freshly encoded. A record with no neighbors (a
+    // status) has no way back.
+    if records.is_empty() && !scopes.is_empty() {
         match dir {
-            mp::FindDirection::Newer => result.older_cursor = q.cursor.clone(),
-            mp::FindDirection::Older => result.newer_cursor = q.cursor.clone(),
+            mp::FindDirection::Newer => result.older_cursor = cursor(kind, c.id),
+            mp::FindDirection::Older => result.newer_cursor = cursor(kind, c.id),
             _ => {}
         }
     }
