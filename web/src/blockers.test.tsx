@@ -119,6 +119,15 @@ describe("blockers", () => {
     expect(api.pending("cancel_blocker")).toHaveLength(0);
   });
 
+  it("focuses the answer after a code block is copied, for pasting the command's output", async () => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: () => Promise.resolve() }, configurable: true });
+    await page([row(1, 1, "Run this:\n\n```sh\nbbs version\n```")]);
+    const copy = screen.getByRole("button", { name: "Copy" });
+    copy.focus();
+    await act(async () => fireEvent.click(copy));
+    expect(document.activeElement).toBe(answerBox());
+  });
+
   it("focuses each selected answer, including a second click on the same row", async () => {
     await page([row(1), row(2)]);
     expect(document.activeElement).toBe(answerBox());

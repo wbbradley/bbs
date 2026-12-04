@@ -19,7 +19,8 @@ export function BlockerCreatorLink({ b }: { b: Blocker }) {
   );
 }
 
-export function BlockerBody({ b }: { b: Blocker }) {
+/** A blocker's header and body; `onCopied` runs after a code block is copied. */
+export function BlockerBody({ b, onCopied }: { b: Blocker; onCopied?: () => void }) {
   return (
     <>
       <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
@@ -27,7 +28,7 @@ export function BlockerBody({ b }: { b: Blocker }) {
         <span title={fullTime(b.created_at)}>{new Date(b.created_at).toLocaleString()}</span>
         {b.replaces && <span> · replaces #{b.replaces}</span>}
       </div>
-      <Markdown text={b.goal ? goalDetails(b.body, b.goal) : b.body} copyCode />
+      <Markdown text={b.goal ? goalDetails(b.body, b.goal) : b.body} copyCode onCopied={onCopied} />
       {b.goal && (
         <div className="blocker-goal" aria-label="Proposed goal">
           <div className="blocker-goal-label">

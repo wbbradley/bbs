@@ -44,6 +44,18 @@ describe("code block copy", () => {
     expect(screen.getByRole("button", { name: "Copy failed" })).toBeTruthy();
   });
 
+  it("calls onCopied once the text is on the clipboard, and not when the copy fails", async () => {
+    const onCopied = vi.fn();
+    render(<Markdown text={fenced} copyCode onCopied={onCopied} />);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Copy" })));
+    expect(onCopied).toHaveBeenCalledTimes(1);
+    cleanup();
+    writeText.mockImplementationOnce(() => Promise.reject(new Error("denied")));
+    render(<Markdown text={fenced} copyCode onCopied={onCopied} />);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Copy" })));
+    expect(onCopied).toHaveBeenCalledTimes(1);
+  });
+
   it("adds no button unless asked, as in messages", () => {
     render(<Markdown text={fenced} />);
     expect(screen.queryByRole("button")).toBeNull();

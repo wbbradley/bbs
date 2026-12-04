@@ -358,7 +358,9 @@ empty placeholders to one row, and refit their height when their width changes,
 preserving the text you type.
 
 Selecting a blocker focuses its editable answer box. Refreshes keep focus where
-it is, and open dialogs or the launcher keep their focus.
+it is, and open dialogs or the launcher keep their focus. Each code block in a
+blocker has a Copy button; a successful copy focuses the answer box and scrolls
+it into view, ready for the command's output.
 
 A short pop plays when a new blocker for you opens while a BBS tab is open, in
 each open tab. Blockers already open when the page loads, and new versions of

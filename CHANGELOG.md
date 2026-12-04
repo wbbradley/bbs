@@ -25,6 +25,11 @@ under the new package version and its publication date.
   blocker events, applied on first open. Earlier releases refuse schema 31,
   so back up first: rolling back means restoring that backup.
 
+### Changed
+
+- In the web UI, copying a code block in a blocker focuses the answer box and
+  scrolls it into view, so the command's output can be pasted straight back.
+
 ## 0.35.0 - 2026-12-03
 
 ### Added
