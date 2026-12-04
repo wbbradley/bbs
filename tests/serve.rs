@@ -2185,6 +2185,7 @@ async fn the_integration_stream_follows_local_administration() {
     let (tx, rx) = tokio::sync::mpsc::channel(4);
     tx.send(pb::AdapterFrame {
         payload: Some(In::Hello(pb::AdapterHello {
+            capabilities: Vec::new(),
             integration_id: "hub".into(),
             protocol_major: 1,
             build: "test".into(),
@@ -2225,8 +2226,8 @@ async fn the_integration_stream_follows_local_administration() {
     assert_eq!(
         admin(&["integration", "list"]),
         format!(
-            "hub: enabled, publication on (revision {}), credential issued; handoffs: none; \
-             namespaces: none",
+            "hub: enabled, publication on (revision {}), find off, credential issued; \
+             handoffs: none; namespaces: none",
             on.revision
         )
     );
@@ -2240,8 +2241,8 @@ async fn the_integration_stream_follows_local_administration() {
     assert_eq!(
         admin(&["integration", "list"]),
         format!(
-            "hub: disabled, publication on (revision {}), credential none; handoffs: none; \
-             namespaces: none",
+            "hub: disabled, publication on (revision {}), find off, credential none; \
+             handoffs: none; namespaces: none",
             on.revision
         )
     );

@@ -134,6 +134,7 @@ pub fn hello(conn: &Connection, integration: &str) -> Result<pb::BbsHello> {
         protocol_major: PROTOCOL_MAJOR,
         namespace: db::namespace(conn)?,
         build: format!("bbs-server {}", crate::release::VERSION),
+        capabilities: vec![crate::find::CAPABILITY.to_string()],
     })
 }
 
@@ -190,6 +191,7 @@ fn descriptor(namespace: &str, p: store::Published, allowed: bool) -> mp::Entity
         aliases: default_alias(&p.entity_id).into_iter().collect(),
         description: String::new(),
         lifecycle: mp::Lifecycle::Active as i32,
+        successor: None,
         addresses: vec![mp::AddressDescriptor {
             address: Some(address_ref(namespace, &p.entity_id, NATIVE_ADDRESS, None)),
             label: "BBS".to_string(),
@@ -1389,6 +1391,83 @@ pub fn admin_publish(conn: &mut Connection, id: &str, on: bool) -> Result<bool> 
     })
 }
 
+/// Turn find (D130) for remote requesters on or off; returns whether it
+/// changed.
+pub fn admin_find(conn: &mut Connection, id: &str, on: bool) -> Result<bool> {
+    with_ctx(conn, &NO_CALLER, |ctx| {
+        require_integration(ctx, id)?;
+        store::set_find(ctx.conn, id, on)
+    })
+}
+
 pub fn admin_list(conn: &mut Connection) -> Result<Vec<store::IntegrationRow>> {
     with_ctx(conn, &NO_CALLER, |ctx| store::list(ctx.conn))
+}
+
+// ---- find (D130) -----------------------------------------------------------
+
+/// Start a remote requester's find for this namespace: a search to step, or
+/// the finished answer when it cannot run (find not exposed, an invalid
+/// query or token). Checked on every page.
+pub fn local_find_start(
+    conn: &mut Connection,
+    integration: &str,
+    q: &mp::FindQuery,
+) -> Result<std::result::Result<crate::find::Search, mp::FindResult>> {
+    use crate::find::{self, Failure};
+    let failed = |f: Failure| Ok(Err(find::failed(&q.query_id, f, q.max_text_bytes)));
+    with_ctx(conn, &NO_CALLER, |ctx| {
+        // Exposure first: a board that does not answer find says only that.
+        if !store::exposes_find(ctx.conn, integration)? {
+            return failed(Failure {
+                code: find::NOT_EXPOSED,
+                detail: "this board does not answer find from other namespaces".into(),
+            });
+        }
+        if q.namespace != db::namespace(ctx.conn)? {
+            return failed(Failure {
+                code: find::NAMESPACE_UNKNOWN,
+                detail: "this installation's namespace differs".into(),
+            });
+        }
+        if let Err(f) = find::check_query(q) {
+            return failed(f);
+        }
+        match find::Search::new(q, chrono::Utc::now()) {
+            Ok(s) => Ok(Ok(s)),
+            Err(f) => failed(f),
+        }
+    })
+}
+
+/// Answer a remote requester's context query for this namespace.
+pub fn local_find_context(
+    conn: &mut Connection,
+    integration: &str,
+    q: &mp::FindContextQuery,
+) -> Result<mp::FindContextResult> {
+    use crate::find::{self, Failure};
+    let failed = |f: Failure| Ok(find::failed_context(&q.query_id, f, q.max_text_bytes));
+    with_ctx(conn, &NO_CALLER, |ctx| {
+        // Exposure first: a board that does not answer find says only that.
+        if !store::exposes_find(ctx.conn, integration)? {
+            return failed(Failure {
+                code: find::NOT_EXPOSED,
+                detail: "this board does not answer find from other namespaces".into(),
+            });
+        }
+        if q.namespace != db::namespace(ctx.conn)? {
+            return failed(Failure {
+                code: find::NAMESPACE_UNKNOWN,
+                detail: "this installation's namespace differs".into(),
+            });
+        }
+        if let Err(f) = find::check_context_query(q) {
+            return failed(f);
+        }
+        match find::context(ctx.conn, q) {
+            Ok(r) => Ok(r),
+            Err(f) => failed(f),
+        }
+    })
 }

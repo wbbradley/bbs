@@ -27,6 +27,10 @@ pub fn label(kind: i32) -> Option<&'static str> {
         K::RouteClaim => "route-claim",
         K::DirectoryQuery => "directory-query",
         K::DirectoryAnswer => "directory-answer",
+        K::FindQuery => "find-query",
+        K::FindAnswer => "find-answer",
+        K::FindContextQuery => "find-context-query",
+        K::FindContextAnswer => "find-context-answer",
         K::Unspecified => return None,
     })
 }

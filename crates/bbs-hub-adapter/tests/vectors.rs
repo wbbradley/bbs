@@ -57,6 +57,10 @@ fn record_kind(label: &str) -> mp::RecordKind {
         K::RouteClaim,
         K::DirectoryQuery,
         K::DirectoryAnswer,
+        K::FindQuery,
+        K::FindAnswer,
+        K::FindContextQuery,
+        K::FindContextAnswer,
     ]
     .into_iter()
     .find(|k| sign::label(*k as i32) == Some(label))
@@ -78,6 +82,10 @@ fn decodes_as_kind(kind: mp::RecordKind, payload: &[u8]) -> bool {
         K::RouteClaim => wire::decode::<mp::RouteClaim>(payload, max).is_ok(),
         K::DirectoryQuery => wire::decode::<mp::DirectoryQuery>(payload, max).is_ok(),
         K::DirectoryAnswer => wire::decode::<mp::DirectoryAnswer>(payload, max).is_ok(),
+        K::FindQuery => wire::decode::<mp::FindQuery>(payload, max).is_ok(),
+        K::FindAnswer => wire::decode::<mp::FindAnswer>(payload, max).is_ok(),
+        K::FindContextQuery => wire::decode::<mp::FindContextQuery>(payload, max).is_ok(),
+        K::FindContextAnswer => wire::decode::<mp::FindContextAnswer>(payload, max).is_ok(),
         K::Unspecified => false,
     }
 }
@@ -86,7 +94,7 @@ fn decodes_as_kind(kind: mp::RecordKind, payload: &[u8]) -> bool {
 fn every_signing_vector() {
     let vectors: Vec<SigningVector> =
         serde_json::from_slice(&data("signing-vectors.json")).unwrap();
-    assert_eq!(vectors.len(), 6, "one fixture for each record kind");
+    assert_eq!(vectors.len(), 10, "one fixture for each record kind");
     let mut kinds = Vec::new();
     for v in &vectors {
         let kind = record_kind(&v.kind);

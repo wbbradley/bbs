@@ -184,6 +184,7 @@ async fn session(shared: &Arc<Shared>) -> Result<()> {
         connection_id: connection.clone(),
         build: crate::build(),
         serves_relay: false,
+        capabilities: Vec::new(),
     })));
     let mut grpc = tonic::client::Grpc::new(channel)
         .max_decoding_message_size(wire::MAX_FRAME)

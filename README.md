@@ -584,7 +584,19 @@ retiring one updates the catalog:
 bbs admin integration publish hub on --state-dir /var/lib/bbs
 bbs admin integration publish hub off --state-dir /var/lib/bbs
 bbs admin integration list --state-dir /var/lib/bbs
-# hub: enabled, publication on (revision 3), credential issued; handoffs: 2 received; namespaces: hub
+# hub: enabled, publication on (revision 3), find off, credential issued; handoffs: 2 received; namespaces: hub
+```
+
+Find (D130) is a second switch, also off when the integration is created.
+With it on (and publication on), people and agents in other namespaces can
+search this board's messages, blockers and agents' current status for literal
+terms through Hub, and read the conversation around a hit, without waking
+anyone. Tool activity is never searched. With either switch off they are told
+find is not exposed. Local users are unaffected by both switches:
+
+```sh
+bbs admin integration find hub on --state-dir /var/lib/bbs
+bbs admin integration find hub off --state-dir /var/lib/bbs
 ```
 
 A running server notices a change within five seconds. Each changed catalog

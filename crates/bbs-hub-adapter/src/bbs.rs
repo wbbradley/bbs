@@ -139,6 +139,8 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
         integration_id: shared.s.integration_id.clone(),
         protocol_major: PROTOCOL_MAJOR,
         build: crate::build(),
+        // find.v1 comes with the adapter's find support (D130 step 5).
+        capabilities: Vec::new(),
     })));
     let mut client = IntegrationClient::new(channel)
         .max_decoding_message_size(wire::MAX_FRAME)
@@ -294,6 +296,17 @@ async fn read(
                         tracing::info!(query, "BBS's stream ended before the result went");
                     }
                 });
+                None
+            }
+            // Find frames come only after the adapter's hello lists find.v1,
+            // which it does not yet (D130 step 5).
+            Some(
+                In::LocalFindResult(_)
+                | In::LocalFindContextResult(_)
+                | In::RemoteFindQuery(_)
+                | In::RemoteFindContextQuery(_),
+            ) => {
+                tracing::debug!("ignoring a find frame from BBS");
                 None
             }
             Some(In::Ping(p)) => Some(Out::Pong(pb::Pong { nonce: p.nonce })),

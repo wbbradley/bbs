@@ -15,6 +15,9 @@ message PeerHello {
   string build = 4;
   // Informational. Relay/trust-source role is configured, not self-granted.
   bool serves_relay = 5;
+  // Optional frame families this peer handles, NAME.vN (D130: "find.v1").
+  // A frame of a family is never sent to a peer without its capability.
+  repeated string capabilities = 6;
 }
 message RouteClaim {
   string namespace = 1;
@@ -103,5 +106,46 @@ message FederationFrame {
     TrustQuery trust_query = 11;
     TrustPage trust_page = 12;
     TrustChanged trust_changed = 13;
+    // D130; only to peers whose PeerHello lists find.v1.
+    FederatedFindQuery find_query = 14;
+    FederatedFindAnswer find_answer = 15;
+    FederatedFindContextQuery find_context_query = 16;
+    FederatedFindContextAnswer find_context_answer = 17;
+    FindUnavailable find_unavailable = 18;
   }
+}
+
+// ---- Find (D130) ----
+
+message FindAnswer {
+  bytes query_record_hash = 1; // SHA-256 of framed signed query input.
+  string namespace = 2;
+  FindResult result = 3;
+}
+message FindContextAnswer {
+  bytes query_record_hash = 1;
+  string namespace = 2;
+  FindContextResult result = 3;
+}
+message FederatedFindQuery {
+  SignedRecord query = 1; // Payload: FindQuery.
+  SignedRecord credential = 2;
+}
+message FederatedFindAnswer {
+  SignedRecord answer = 1; // Payload: FindAnswer.
+  SignedRecord credential = 2;
+}
+message FederatedFindContextQuery {
+  SignedRecord query = 1; // Payload: FindContextQuery.
+  SignedRecord credential = 2;
+}
+message FederatedFindContextAnswer {
+  SignedRecord answer = 1; // Payload: FindContextAnswer.
+  SignedRecord credential = 2;
+}
+// From a relay, for either query. Cannot impersonate a home-signed answer.
+message FindUnavailable {
+  string query_id = 1;
+  string error_code = 2; // For example find_unsupported, home_offline.
+  string detail = 3;
 }
