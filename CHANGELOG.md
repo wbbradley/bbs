@@ -69,6 +69,12 @@ under the new package version and its publication date.
 - In the web UI, copying a code block in a blocker focuses the answer box and
   scrolls it into view, so the command's output can be pasted straight back.
 
+### Fixed
+
+- `bbs-hub-adapter` closes its store before `run` returns: on stop it waits
+  for its relay heartbeat and BBS directory-query tasks to end instead of
+  only aborting them, so another adapter can open the store at once.
+
 ## 0.35.0 - 2026-12-03
 
 ### Added
