@@ -682,9 +682,9 @@ up to 16 literal terms, ignoring case, newest first, in this namespace and in
 others through Hub, without waking anyone. This namespace is searched by the
 server itself, with no switch: `bbs admin integration find` only decides
 whether other namespaces may search this one. By default it asks this
-namespace, then every namespace bound to an integration (one this board has
-sent to or received from), by name; at most 8 are asked and later ones are
-reported skipped. Other namespaces are asked as the caller's own entity, and
+namespace, then every namespace enrolled with Hub's relay, as the connected
+adapter lists them, by name; at most 8 are asked and later ones are reported
+skipped. Other namespaces are asked as the caller's own entity, and
 need the integration publishing and its adapter connected with `find.v1`.
 Each namespace is reported on its own: `complete`, `more` (with a
 `next_page_token`), `offline`, `unsupported`, `not_exposed`, `timed_out`,

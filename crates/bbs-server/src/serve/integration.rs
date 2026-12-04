@@ -97,6 +97,9 @@ pub(super) struct Link {
     /// Whether the adapter's hello lists find.v1 (D130): find frames are
     /// never sent to one without it.
     find: bool,
+    /// The namespaces the adapter last listed as enrolled with its relay
+    /// (namespaces.v1), sorted; none until it sends a list.
+    enrolled: Mutex<Option<Vec<String>>>,
 }
 
 impl Link {
@@ -135,6 +138,31 @@ impl Drop for Waiter<'_> {
             q.remove(&self.id);
         }
     }
+}
+
+/// The namespaces connected adapters list as enrolled, each with the
+/// integration that listed it; the first integration by ID wins a
+/// namespace two list.
+pub(super) fn enrolled(state: &State) -> bbs_core::service::find::Enrolled {
+    let sessions = state
+        .integrations
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let mut ids: Vec<_> = sessions.keys().collect();
+    ids.sort();
+    let mut out = bbs_core::service::find::Enrolled::new();
+    for id in ids {
+        let listed = sessions[id]
+            .enrolled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .unwrap_or_default();
+        for n in listed {
+            out.entry(n).or_insert_with(|| id.clone());
+        }
+    }
+    out
 }
 
 /// Ask `integration`'s adapter a remote directory query, and wait up to
@@ -686,6 +714,7 @@ impl Integration {
             tx: tx.downgrade(),
             queries: Mutex::new(Some(HashMap::new())),
             find,
+            enrolled: Mutex::new(None),
         });
         let mut sessions = self
             .state
@@ -788,6 +817,7 @@ impl IntegrationRpc for Integration {
         })?;
         let i = id.clone();
         let bbs_hello = call(&state, move |conn| integration::hello(conn, &i)).await?;
+        let namespace = bbs_hello.namespace.clone();
         drop(handshake);
         let (tx, rx) = mpsc::channel(OUTBOUND_FRAMES);
         // Room for the hello is certain: the channel is new, and nothing
@@ -820,6 +850,7 @@ impl IntegrationRpc for Integration {
                 queue: session_queue.clone(),
                 link: link.clone(),
                 finds: Arc::new(Semaphore::new(MAX_FINDS)),
+                namespace,
             };
             // Every way the stream ends is here, so each can cut short the
             // others, including a handoff waiting for room on the stream.
@@ -970,6 +1001,8 @@ struct Session {
     link: Arc<Link>,
     /// Finds in progress (D130), each beside the reader.
     finds: Arc<Semaphore>,
+    /// This installation's namespace.
+    namespace: String,
 }
 
 impl Session {
@@ -1124,6 +1157,27 @@ impl Session {
                             integration = id,
                             "a remote find context result has an invalid query_id"
                         );
+                    }
+                    None
+                }
+                // The adapter's enrolled namespaces (namespaces.v1): each list
+                // replaces the last. A malformed one is dropped, keeping the
+                // last; the stream carries on.
+                Some(In::Enrolled(e)) => {
+                    match integration::check_enrolled(&e, &self.namespace) {
+                        Ok(list) => {
+                            tracing::debug!(
+                                integration = id,
+                                namespaces = list.len(),
+                                "enrolled namespaces"
+                            );
+                            *self
+                                .link
+                                .enrolled
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner) = Some(list);
+                        }
+                        Err(why) => tracing::warn!(integration = id, "{why}"),
                     }
                     None
                 }

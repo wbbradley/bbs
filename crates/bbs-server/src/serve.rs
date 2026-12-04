@@ -1786,9 +1786,10 @@ impl Bbs for Server {
             self.0.enforce_auth_rate(peer, &caller).await?;
             let req = req.into_inner();
             let c = caller.clone();
+            let enrolled = integration::enrolled(&self.0);
             let plan = match self
                 .0
-                .call(move |conn| service::find::plan(conn, &c, &req))
+                .call(move |conn| service::find::plan(conn, &c, &req, &enrolled))
                 .await
             {
                 Ok(plan) => plan,
@@ -1847,9 +1848,10 @@ impl Bbs for Server {
             self.0.enforce_auth_rate(peer, &caller).await?;
             let req = req.into_inner();
             let c = caller.clone();
+            let enrolled = integration::enrolled(&self.0);
             let plan = match self
                 .0
-                .call(move |conn| service::find::context_plan(conn, &c, &req))
+                .call(move |conn| service::find::context_plan(conn, &c, &req, &enrolled))
                 .await
             {
                 Ok(plan) => plan,

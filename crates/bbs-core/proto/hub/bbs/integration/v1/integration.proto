@@ -30,6 +30,14 @@ message BbsHello {
   repeated string capabilities = 5; // As in AdapterHello.
 }
 
+// D130, namespaces.v1: the namespaces enrolled with the relay, as Hub's
+// Namespaces lists them (trusted, enabled bindings), without BBS's own.
+// The adapter sends the whole list once after BbsHello and again whenever
+// it changes; each list replaces the last. BBS's find asks these by default.
+message EnrolledNamespaces {
+  repeated string namespaces = 1;
+}
+
 message Ping {
   uint64 nonce = 1;
 }
@@ -98,6 +106,8 @@ message AdapterFrame {
     msgproto.v1.FindContextQuery local_find_context_query = 10;
     msgproto.v1.FindResult remote_find_result = 11;
     msgproto.v1.FindContextResult remote_find_context_result = 12;
+    // Only to a BBS whose hello lists namespaces.v1.
+    EnrolledNamespaces enrolled = 13;
   }
 }
 

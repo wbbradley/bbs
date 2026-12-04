@@ -195,8 +195,8 @@ message FindEntity {
 }
 
 message FindRequest {
-  // Empty: this installation's namespace, then every namespace bound to an
-  // integration (one it has sent to or received from), by name. Otherwise
+  // Empty: this installation's namespace, then every namespace the
+  // connected adapters list as enrolled with Hub's relay, by name. Otherwise
   // the namespaces in the order given. At most 8 are asked; later known
   // ones are SKIPPED. An invalid or repeated name is INVALID_ARGUMENT; a
   // valid one no integration reaches is ERROR, namespace_unknown, and takes

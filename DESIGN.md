@@ -562,11 +562,18 @@ find, as Hub's `Find` is. The request is checked first (12 KiB encoded,
 Hub's query bounds, valid and distinct namespace names, a page token only
 with exactly one namespace): any failure is `INVALID_ARGUMENT` and nothing
 is asked. The namespaces are those named, in order, or else this one and
-then every namespace in `integration_namespaces`, by name. BBS cannot list
-Hub's enrolled namespaces, so a valid name that is not bound is asked
-through the only usable integration, and the relay or home answers for it;
-with none, or several, it is `error` with `namespace_unknown` and takes no
-place among the 8. With publication off it is `error`
+then every namespace a connected adapter lists as enrolled, by name. BBS's
+hello lists `namespaces.v1`, and the adapter sends `enrolled`
+(`EnrolledNamespaces`) once after the hellos and again whenever its trust
+changes the list: the trusted, enabled bindings, as Hub's `Namespaces` lists
+them, without BBS's own. Each list replaces the last on that stream's link
+(sorted, repeats and BBS's own namespace dropped, at most 4096); a malformed
+one is dropped and the last kept; the list goes with the stream. Two
+integrations listing a namespace: the first by ID wins. A namespace is
+asked through the integration it is bound to, else the one that lists it,
+else the only usable one, so a valid name nobody lists is still asked and
+the relay or home answers for it; with no way to choose, it is `error` with
+`namespace_unknown` and takes no place among the 8. With publication off it is `error`
 (`permission_denied`), and with its integration disabled `offline`
 (`relay_unavailable`), as remote sends and directories are refused; neither
 is asked, but each takes a place. Later known namespaces past 8 are
@@ -847,6 +854,12 @@ closed relay stream is `relay_unavailable`, as is having none, and the
 deadline passing is `directory_timeout`. The destination's own signed
 `error_code` passes through, and BBS gets every result under its own query
 ID.
+
+**Enrolled namespaces (D130).** To a BBS whose hello lists `namespaces.v1`,
+the adapter sends `enrolled`: its trust store's enabled bindings, without
+BBS's own namespace, by name. It sends the list once BBS's stream is up,
+from the store, so a restart need not wait for the relay, and again after
+any trust page changes it, on the control queue.
 
 **Find (D130).** Both of the adapter's hellos, to BBS and to the relay,
 list `find.v1`. It records whether BBS's hello and the relay's list it, and

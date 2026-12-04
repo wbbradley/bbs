@@ -25,7 +25,10 @@ under the new package version and its publication date.
   and current statuses by literal terms in this board's namespace and, through
   Hub, in others, each namespace reported with its own outcome, and read the
   records around a hit. This board's own namespace needs no switch. Servers
-  list `find.v1` for the new `Find` and `FindContext` RPCs.
+  list `find.v1` for the new `Find` and `FindContext` RPCs. By default it
+  asks every namespace enrolled with Hub's relay: `bbs-hub-adapter` now sends
+  BBS that list (`namespaces.v1`) and its changes. Vendored Hub protocol
+  updated to hub ae05aaa.
 - Database schema 31 adds the find switch and indexes for group copies and
   blocker events, applied on first open. Earlier releases refuse schema 31,
   so back up first: rolling back means restoring that backup.

@@ -179,6 +179,10 @@ pub(crate) struct Shared {
     /// the relay, by the query ID the relay was given (Hub keeps both kinds
     /// in one table, and bounds them together).
     pub remote: Mutex<HashMap<String, RemoteQuery>>,
+    /// The namespaces enrolled with the relay, as Hub's `Namespaces` lists
+    /// them (trusted, enabled bindings), without BBS's own, sorted: sent to a
+    /// BBS whose hello lists namespaces.v1, again whenever it changes.
+    pub enrolled: watch::Sender<Vec<String>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -254,6 +258,30 @@ pub(crate) fn relay_code(reason: &str) -> String {
 }
 
 impl Shared {
+    /// Recompute the enrolled namespaces from the trust store, telling BBS
+    /// if they changed. A store failure keeps the last list.
+    pub fn refresh_enrolled(&self) {
+        let bindings = match self.store().bindings() {
+            Ok(b) => b,
+            Err(err) => {
+                tracing::warn!("listing enrolled namespaces: {err:#}");
+                return;
+            }
+        };
+        let list: Vec<String> = bindings
+            .into_iter()
+            .filter(|b| !b.disabled && b.namespace != self.s.namespace)
+            .map(|b| b.namespace)
+            .collect();
+        self.enrolled.send_if_modified(|old| {
+            let changed = *old != list;
+            if changed {
+                *old = list;
+            }
+            changed
+        });
+    }
+
     pub fn store(&self) -> MutexGuard<'_, Store> {
         debug_assert!(
             !link::holding_queue(),
@@ -656,8 +684,10 @@ impl Adapter {
                 bbs_find: AtomicBool::new(false),
                 finds: Mutex::new(HashMap::new()),
                 remote: Mutex::new(HashMap::new()),
+                enrolled: watch::Sender::new(Vec::new()),
             }),
         })
+        .inspect(|a: &Adapter| a.shared.refresh_enrolled())
     }
 
     /// Ask the relay a directory query as BBS's stream would, bypassing

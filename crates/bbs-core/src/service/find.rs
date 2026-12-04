@@ -5,10 +5,12 @@
 //! remote directory queries are, with the caller's own entity as the
 //! requester. Each namespace is reported separately, as Hub's `Find` does.
 //!
-//! Which namespaces BBS knows: its own, and those bound to an integration
-//! (the first it sent to or received from). BBS cannot list Hub's enrolled
-//! namespaces, so a valid name that is not bound is still asked when exactly
-//! one integration is usable, and the relay or home answers for it.
+//! Which namespaces BBS knows: its own, and those each connected
+//! integration's adapter lists as enrolled with its relay (`namespaces.v1`),
+//! as Hub's `Namespaces` lists them. A listed namespace is asked through the
+//! integration that listed it, unless it is bound to another. A valid name
+//! nobody lists is still asked when it is bound or exactly one integration
+//! is usable, and the relay or home answers for it.
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -80,11 +82,16 @@ enum Route {
     No(proto::FindOutcome, &'static str, String),
 }
 
-fn route(conn: &Connection, local: &str, namespace: &str) -> Result<Route> {
+/// The namespaces adapters list as enrolled, each with the integration
+/// that listed it, by namespace.
+pub type Enrolled = std::collections::BTreeMap<String, String>;
+
+fn route(conn: &Connection, local: &str, namespace: &str, enrolled: &Enrolled) -> Result<Route> {
     use super::integration::{Reach, reach};
     if namespace == local {
         return Ok(Route::Ask(Target::Local));
     }
+    let listed = enrolled.get(namespace).map(String::as_str);
     let unknown = |why: &str| {
         Route::No(
             proto::FindOutcome::Error,
@@ -92,7 +99,7 @@ fn route(conn: &Connection, local: &str, namespace: &str) -> Result<Route> {
             format!("namespace {namespace} is not this installation's, and {why}"),
         )
     };
-    Ok(match reach(conn, namespace)? {
+    Ok(match reach(conn, namespace, listed)? {
         Reach::Via(integration) => Route::Ask(Target::Remote(integration)),
         Reach::NoIntegration => unknown("no integration is enabled to reach it"),
         Reach::Several => unknown("several integrations are enabled and none reaches it yet"),
@@ -116,14 +123,6 @@ fn route(conn: &Connection, local: &str, namespace: &str) -> Result<Route> {
             ),
         ),
     })
-}
-
-/// Namespaces bound to an integration, by name.
-fn bound_namespaces(conn: &Connection) -> Result<Vec<String>> {
-    Ok(conn
-        .prepare("SELECT namespace FROM integration_namespaces ORDER BY namespace")?
-        .query_map([], |r| r.get(0))?
-        .collect::<Result<_, _>>()?)
 }
 
 fn check_names(names: &[String]) -> Result<()> {
@@ -254,7 +253,12 @@ pub fn error_outcome(code: &str) -> proto::FindOutcome {
 /// Check the caller's find and plan it: which namespaces, in which order,
 /// each with its own query and an even share of the 8 KiB of text. Writes
 /// nothing.
-pub fn plan(conn: &mut Connection, caller: &Caller, req: &proto::FindRequest) -> Result<Plan> {
+pub fn plan(
+    conn: &mut Connection,
+    caller: &Caller,
+    req: &proto::FindRequest,
+    enrolled: &Enrolled,
+) -> Result<Plan> {
     if req.encoded_len() > MAX_REQUEST_BYTES {
         return Err(bad(format!(
             "an encoded request is at most {MAX_REQUEST_BYTES} bytes"
@@ -296,11 +300,7 @@ pub fn plan(conn: &mut Connection, caller: &Caller, req: &proto::FindRequest) ->
         check(&base, &local)?;
         let names = if req.namespaces.is_empty() {
             let mut names = vec![local.clone()];
-            names.extend(
-                bound_namespaces(ctx.conn)?
-                    .into_iter()
-                    .filter(|n| *n != local),
-            );
+            names.extend(enrolled.keys().filter(|n| **n != local).cloned());
             names
         } else {
             req.namespaces.clone()
@@ -322,7 +322,7 @@ pub fn plan(conn: &mut Connection, caller: &Caller, req: &proto::FindRequest) ->
                 slot.set_outcome(outcome);
                 slot.result = not_asked(code, detail).encode_to_vec();
             };
-            match route(ctx.conn, &local, n)? {
+            match route(ctx.conn, &local, n, enrolled)? {
                 Route::No(outcome, code @ find::NAMESPACE_UNKNOWN, detail) => {
                     refuse(&mut slot, outcome, code, detail);
                 }
@@ -370,6 +370,7 @@ pub fn context_plan(
     conn: &mut Connection,
     caller: &Caller,
     req: &proto::FindContextRequest,
+    enrolled: &Enrolled,
 ) -> Result<ContextPlan> {
     if req.encoded_len() > MAX_REQUEST_BYTES {
         return Err(bad(format!(
@@ -409,7 +410,7 @@ pub fn context_plan(
             r.set_outcome(outcome);
             ContextPlan::Done(r)
         };
-        Ok(match route(ctx.conn, &local, &req.namespace)? {
+        Ok(match route(ctx.conn, &local, &req.namespace, enrolled)? {
             Route::Ask(Target::Remote(_)) if requester.is_none() => {
                 done(proto::FindOutcome::Error, SCOPE_DENIED, NO_ADDRESS.into())
             }
@@ -479,7 +480,7 @@ pub fn find_here(
     caller: &Caller,
     req: &proto::FindRequest,
 ) -> Result<proto::FindResponse> {
-    let Plan { mut slots, asks } = plan(conn, caller, req)?;
+    let Plan { mut slots, asks } = plan(conn, caller, req, &Enrolled::new())?;
     for a in asks {
         let result = match a.target {
             Target::Local => search_local(conn, &a.query),
@@ -496,7 +497,7 @@ pub fn find_context_here(
     caller: &Caller,
     req: &proto::FindContextRequest,
 ) -> Result<proto::FindContextResponse> {
-    let result = match context_plan(conn, caller, req)? {
+    let result = match context_plan(conn, caller, req, &Enrolled::new())? {
         ContextPlan::Done(r) => return Ok(r),
         ContextPlan::Ask(Target::Local, q) => context_local(conn, &q),
         ContextPlan::Ask(Target::Remote(_), _) => mp::FindContextResult {

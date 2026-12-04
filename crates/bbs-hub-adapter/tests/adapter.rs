@@ -3101,3 +3101,95 @@ async fn remote_finds_time_out_and_are_checked_first() {
     assert_eq!((adapter.waiting)(), 0, "nothing left waiting");
     adapter.stop().await.unwrap();
 }
+
+impl Bbs {
+    /// The namespaces agent scout's default find asks, in order.
+    async fn find_names(&self) -> Vec<String> {
+        let remote = backend::Remote::connect(
+            &self.main.to_string(),
+            service::Caller {
+                token: Some(self.agent.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        backend::Backend::Remote(remote)
+            .find(proto::FindRequest {
+                terms: vec!["x".into()],
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .namespaces
+            .into_iter()
+            .map(|n| n.namespace)
+            .collect()
+    }
+
+    /// Wait until the default find asks `want`.
+    async fn finds_in(&self, want: &[&str]) {
+        let start = tokio::time::Instant::now();
+        loop {
+            let names = self.find_names().await;
+            if names == want {
+                return;
+            }
+            assert!(start.elapsed() < WAIT, "find asks {names:?}, not {want:?}");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+}
+
+/// D130: BBS hears the namespaces enrolled with the relay (namespaces.v1),
+/// trusted and enabled, without its own, after the hello and again whenever
+/// trust changes them; its find asks them by default.
+#[tokio::test(flavor = "multi_thread")]
+async fn bbs_hears_the_enrolled_namespaces_and_their_changes() {
+    let mut w = World::new().await;
+    let adapter = w.adapter();
+    let mut peer = w.relay.accept(&adapter).await;
+    // The relay's first trust page: hub and BBS's own bbs.
+    w.bbs.finds_in(&["bbs", "hub"]).await;
+    // A new namespace is enrolled.
+    peer.send(F::TrustChanged(mp::TrustChanged {
+        namespace: "lab".into(),
+    }))
+    .await;
+    let F::TrustQuery(q) = peer.next().await else {
+        panic!("a trust query");
+    };
+    peer.send(F::TrustPage(mp::TrustPage {
+        query_id: q.query_id,
+        bindings: vec![binding("lab", 9)],
+        ..Default::default()
+    }))
+    .await;
+    w.bbs.finds_in(&["bbs", "hub", "lab"]).await;
+    // A disabled binding is not enrolled.
+    peer.send(F::TrustChanged(mp::TrustChanged {
+        namespace: "lab".into(),
+    }))
+    .await;
+    let F::TrustQuery(q) = peer.next().await else {
+        panic!("a trust query");
+    };
+    peer.send(F::TrustPage(mp::TrustPage {
+        query_id: q.query_id,
+        bindings: vec![mp::NamespaceBinding {
+            revision: 2,
+            disabled: true,
+            ..binding("lab", 9)
+        }],
+        ..Default::default()
+    }))
+    .await;
+    w.bbs.finds_in(&["bbs", "hub"]).await;
+    // A new BBS stream hears the list at once, from the store, before the
+    // relay is asked again.
+    adapter.stop().await.unwrap();
+    let adapter = w.adapter();
+    w.bbs.finds_in(&["bbs", "hub"]).await;
+    drop(peer);
+    adapter.stop().await.unwrap();
+}

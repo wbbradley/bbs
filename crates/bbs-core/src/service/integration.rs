@@ -21,6 +21,32 @@ use crate::entity::{self, NATIVE_ADDRESS};
 use crate::hub_proto::integration as pb;
 use crate::hub_proto::msgproto_v1 as mp;
 
+/// The adapter's list of enrolled namespaces (D130): BBS takes
+/// `EnrolledNamespaces` frames.
+pub const NAMESPACES_CAPABILITY: &str = "namespaces.v1";
+/// The most namespaces one `EnrolledNamespaces` may list.
+pub const MAX_ENROLLED: usize = 4096;
+
+/// Check the adapter's list of enrolled namespaces: the list to keep,
+/// sorted, without duplicates or this installation's `own`, or why it is
+/// malformed.
+pub fn check_enrolled(e: &pb::EnrolledNamespaces, own: &str) -> Result<Vec<String>, String> {
+    if e.namespaces.len() > MAX_ENROLLED {
+        return Err(format!("enrolled lists over {MAX_ENROLLED} namespaces"));
+    }
+    if let Some(bad) = e
+        .namespaces
+        .iter()
+        .find(|n| db::validate_namespace(n).is_err())
+    {
+        return Err(format!("enrolled lists an invalid namespace {bad:?}"));
+    }
+    let mut list: Vec<String> = e.namespaces.iter().filter(|n| *n != own).cloned().collect();
+    list.sort();
+    list.dedup();
+    Ok(list)
+}
+
 /// The integration protocol major this server speaks.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The gRPC metadata carrying the integration credential.
@@ -134,7 +160,10 @@ pub fn hello(conn: &Connection, integration: &str) -> Result<pb::BbsHello> {
         protocol_major: PROTOCOL_MAJOR,
         namespace: db::namespace(conn)?,
         build: format!("bbs-server {}", crate::release::VERSION),
-        capabilities: vec![crate::find::CAPABILITY.to_string()],
+        capabilities: vec![
+            crate::find::CAPABILITY.to_string(),
+            NAMESPACES_CAPABILITY.to_string(),
+        ],
     })
 }
 
@@ -533,12 +562,14 @@ pub(super) enum Reach {
 }
 
 /// The integration that reaches another installation's `namespace`: the one
-/// bound to it, else the only usable one, if it publishes this
-/// installation's entities.
-pub(super) fn reach(conn: &Connection, namespace: &str) -> Result<Reach> {
+/// bound to it, else `listed` (an integration whose adapter lists it as
+/// enrolled), else the only usable one, if it publishes this installation's
+/// entities.
+pub(super) fn reach(conn: &Connection, namespace: &str, listed: Option<&str>) -> Result<Reach> {
     let usable = store::usable(conn)?;
-    let integration = match store::namespace_integration(conn, namespace)? {
-        Some(bound) => bound,
+    let bound = store::namespace_integration(conn, namespace)?;
+    let integration = match bound.or_else(|| listed.map(str::to_string)) {
+        Some(integration) => integration,
         None => match usable.as_slice() {
             [] => return Ok(Reach::NoIntegration),
             [(id, _)] => id.clone(),
@@ -554,7 +585,7 @@ pub(super) fn reach(conn: &Connection, namespace: &str) -> Result<Reach> {
 
 /// [`reach`] as an error for whatever `what` acts for, unless reachable.
 fn route(ctx: &Ctx, namespace: &str, what: &str) -> Result<String> {
-    match reach(ctx.conn, namespace)? {
+    match reach(ctx.conn, namespace, None)? {
         Reach::Via(integration) => Ok(integration),
         Reach::NoIntegration => bail!(
             "{what} are off: no integration is enabled; an administrator adds \

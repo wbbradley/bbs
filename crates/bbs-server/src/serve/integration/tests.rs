@@ -253,7 +253,7 @@ impl Rig {
         assert_eq!(hello.integration_id, id);
         assert_eq!(hello.protocol_major, 1);
         assert_eq!(hello.namespace, "bbs");
-        assert_eq!(hello.capabilities, ["find.v1"]);
+        assert_eq!(hello.capabilities, ["find.v1", "namespaces.v1"]);
         let Out::Published(catalog) = adapter.next().await.unwrap() else {
             panic!("expected the catalog");
         };
@@ -3550,6 +3550,24 @@ impl Rig {
     }
 }
 
+impl Adapter {
+    /// List `namespaces` as enrolled, and wait until BBS has taken the list.
+    async fn enroll(&mut self, namespaces: &[&str]) {
+        self.send(In::Enrolled(pb::EnrolledNamespaces {
+            namespaces: namespaces.iter().map(|n| n.to_string()).collect(),
+        }))
+        .await;
+        self.send(In::Ping(pb::Ping { nonce: 42 })).await;
+        loop {
+            match self.next().await.unwrap() {
+                Out::Pong(p) if p.nonce == 42 => return,
+                Out::Published(_) => {}
+                other => panic!("expected a pong, got {other:?}"),
+            }
+        }
+    }
+}
+
 fn terms(terms: &[&str]) -> proto::FindRequest {
     proto::FindRequest {
         terms: terms.iter().map(|t| t.to_string()).collect(),
@@ -3615,6 +3633,14 @@ fn remote_hit(text: &str) -> mp::FindHit {
     }
 }
 
+/// This namespace and hub, by name.
+fn both() -> proto::FindRequest {
+    proto::FindRequest {
+        namespaces: vec!["bbs".into(), "hub".into()],
+        ..terms(&["#7749"])
+    }
+}
+
 /// Local find needs neither switch nor an integration: a board's own
 /// users already read its history.
 #[tokio::test]
@@ -3643,10 +3669,9 @@ async fn bbs_find_searches_this_namespace_with_no_switch() {
 async fn bbs_find_asks_other_namespaces_through_the_adapter() {
     let rig = Rig::new().await;
     rig.publish(true);
-    rig.bind("thmtz");
-    rig.bind("hub");
     rig.send_at(&rig.agent, "will", "about #7749 here", None);
     let mut adapter = rig.connect_find().await;
+    adapter.enroll(&["thmtz", "hub", "bbs"]).await;
     let asked = ask_find(
         client(&rig, agent(&rig)).await,
         proto::FindRequest {
@@ -3720,33 +3745,21 @@ async fn bbs_find_reports_each_failure_as_its_namespace_outcome() {
     rig.bind("hub");
     rig.send_at(&rig.agent, "will", "#7749", None);
     // Publication off: not asked.
-    let r = client(&rig, agent(&rig))
-        .await
-        .find(terms(&["#7749"]))
-        .await
-        .unwrap();
+    let r = client(&rig, agent(&rig)).await.find(both()).await.unwrap();
     assert_eq!(
         outcomes(&r),
         ["bbs=Complete", "hub=Error(permission_denied)"]
     );
     rig.publish(true);
     // No adapter connected.
-    let r = client(&rig, agent(&rig))
-        .await
-        .find(terms(&["#7749"]))
-        .await
-        .unwrap();
+    let r = client(&rig, agent(&rig)).await.find(both()).await.unwrap();
     assert_eq!(
         outcomes(&r),
         ["bbs=Complete", "hub=Offline(relay_unavailable)"]
     );
     // An adapter without find.v1 is sent nothing.
     let (mut old, _) = rig.connect().await;
-    let r = client(&rig, agent(&rig))
-        .await
-        .find(terms(&["#7749"]))
-        .await
-        .unwrap();
+    let r = client(&rig, agent(&rig)).await.find(both()).await.unwrap();
     assert_eq!(
         outcomes(&r),
         ["bbs=Complete", "hub=Unsupported(find_unsupported)"]
@@ -3785,7 +3798,7 @@ async fn bbs_find_reports_each_failure_as_its_namespace_outcome() {
         assert_eq!(result_of(&r.namespaces[0]).detail, "said the relay");
     }
     // No answer in time from one namespace does not hold up another's.
-    rig.bind("thmtz");
+    adapter.enroll(&["hub", "thmtz"]).await;
     let asked = ask_find(client(&rig, agent(&rig)).await, terms(&["#7749"]));
     let (a, b) = (
         remote_find_query(&mut adapter).await,
@@ -3859,6 +3872,8 @@ async fn bbs_find_asks_at_most_eight_namespaces() {
         rig.bind(n);
     }
     let mut adapter = rig.connect_find().await;
+    let listed: Vec<&str> = names.iter().map(String::as_str).collect();
+    adapter.enroll(&listed).await;
     let asked = ask_find(client(&rig, agent(&rig)).await, terms(&["x"]));
     let mut asked_names = Vec::new();
     for _ in 0..7 {
@@ -4217,6 +4232,9 @@ async fn bbs_find_orders_and_places_namespaces_as_hub_does() {
         rig.bind(n);
     }
     let mut adapter = rig.connect_find().await;
+    let mut listed: Vec<&str> = names.iter().map(String::as_str).collect();
+    listed.push("acme");
+    adapter.enroll(&listed).await;
     let asked = ask_find(client(&rig, agent(&rig)).await, terms(&["x"]));
     for _ in 0..6 {
         let q = remote_find_query(&mut adapter).await;
@@ -4244,9 +4262,8 @@ async fn bbs_find_orders_and_places_namespaces_as_hub_does() {
 async fn bbs_find_counts_against_the_callers_waiting_queries() {
     let rig = Rig::new().await;
     rig.publish(true);
-    rig.bind("hub");
-    rig.bind("thmtz");
     let mut adapter = rig.connect_find().await;
+    adapter.enroll(&["hub", "thmtz"]).await;
     let held = occupy(&rig, "will/scout", MAX_REMOTE_QUERIES_PER_CALLER - 1);
     let asked = ask_find(client(&rig, agent(&rig)).await, terms(&["x"]));
     let q = remote_find_query(&mut adapter).await;
@@ -4276,8 +4293,8 @@ async fn bbs_find_counts_against_the_callers_waiting_queries() {
 async fn a_dropped_bbs_find_gives_up_its_waiting_queries() {
     let rig = Rig::new().await;
     rig.publish(true);
-    rig.bind("hub");
     let mut adapter = rig.connect_find().await;
+    adapter.enroll(&["hub"]).await;
     let asked = ask_find(client(&rig, agent(&rig)).await, terms(&["x"]));
     remote_find_query(&mut adapter).await;
     assert_eq!(waiting(&rig), 1);
@@ -4290,4 +4307,108 @@ async fn a_dropped_bbs_find_gives_up_its_waiting_queries() {
     timeout(Duration::from_secs(3), gone)
         .await
         .expect("the waiter left well before the deadline");
+}
+
+/// The adapter's enrolled list (namespaces.v1) is bbs_find's default, after
+/// this namespace; a listed namespace goes through the integration that
+/// listed it, even when several integrations leave it otherwise unknown.
+/// Each list replaces the last; a malformed one is dropped and the last
+/// kept; the list goes with the stream.
+#[tokio::test]
+async fn the_enrolled_list_is_the_default_and_routes_through_its_lister() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    integration::admin_add(&mut rig.conn(), "other").unwrap();
+    integration::admin_publish(&mut rig.conn(), "other", true).unwrap();
+    let mut adapter = rig.connect_find().await;
+    let mut b = client(&rig, agent(&rig)).await;
+    // Before any list: only this namespace.
+    assert_eq!(
+        outcomes(&b.find(terms(&["x"])).await.unwrap()),
+        ["bbs=Complete"]
+    );
+    // Its own namespace and repeats are dropped; order is by name.
+    adapter.enroll(&["thmtz", "bbs", "acme", "thmtz"]).await;
+    let asked = ask_find(client(&rig, agent(&rig)).await, terms(&["x"]));
+    let mut names = Vec::new();
+    for _ in 0..2 {
+        let q = remote_find_query(&mut adapter).await;
+        names.push(q.namespace.clone());
+        adapter
+            .send(In::RemoteFindResult(mp::FindResult {
+                query_id: q.query_id,
+                ..Default::default()
+            }))
+            .await;
+    }
+    names.sort();
+    assert_eq!(names, ["acme", "thmtz"]);
+    assert_eq!(
+        outcomes(&asked.await.unwrap().unwrap()),
+        ["bbs=Complete", "acme=Complete", "thmtz=Complete"]
+    );
+    // A name nobody lists, with two integrations, is unknown.
+    let r = b
+        .find(proto::FindRequest {
+            namespaces: vec!["zed".into()],
+            ..terms(&["x"])
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcomes(&r), ["zed=Error(namespace_unknown)"]);
+    // A malformed list is dropped; the last one stays.
+    adapter.enroll(&["Not A Namespace"]).await;
+    adapter.enroll(&["thmtz"]).await;
+    adapter.enroll(&["thmtz", "Bad!"]).await;
+    let asked = ask_find(client(&rig, agent(&rig)).await, terms(&["x"]));
+    let q = remote_find_query(&mut adapter).await;
+    assert_eq!(q.namespace, "thmtz");
+    adapter
+        .send(In::RemoteFindResult(mp::FindResult {
+            query_id: q.query_id,
+            ..Default::default()
+        }))
+        .await;
+    assert_eq!(
+        outcomes(&asked.await.unwrap().unwrap()),
+        ["bbs=Complete", "thmtz=Complete"]
+    );
+    // Context routes the same way.
+    let asked = tokio::spawn({
+        let mut b = client(&rig, agent(&rig)).await;
+        async move {
+            b.find_context(proto::FindContextRequest {
+                namespace: "thmtz".into(),
+                cursor: b"c".to_vec(),
+                ..Default::default()
+            })
+            .await
+        }
+    });
+    let q = loop {
+        match adapter.next().await.unwrap() {
+            Out::RemoteFindContextQuery(q) => break q,
+            Out::Published(_) => {}
+            other => panic!("expected a context query, got {other:?}"),
+        }
+    };
+    adapter
+        .send(In::RemoteFindContextResult(mp::FindContextResult {
+            query_id: q.query_id,
+            ..Default::default()
+        }))
+        .await;
+    assert_eq!(asked.await.unwrap().unwrap().outcome(), O::Complete);
+    // The list goes with the stream.
+    drop(adapter);
+    let gone = async {
+        while rig.state.integrations.lock().unwrap().contains_key("hub") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(Duration::from_secs(3), gone).await.unwrap();
+    assert_eq!(
+        outcomes(&b.find(terms(&["x"])).await.unwrap()),
+        ["bbs=Complete"]
+    );
 }

@@ -582,6 +582,8 @@ impl Session {
                 tracing::warn!("credential: {r}");
             }
         }
+        drop(store);
+        self.shared.refresh_enrolled();
         Ok(())
     }
 

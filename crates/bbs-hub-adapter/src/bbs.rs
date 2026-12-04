@@ -171,6 +171,7 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
         };
         check_hello(shared, &hello)?;
         let finds = hello.capabilities.iter().any(|c| c == find::CAPABILITY);
+        let namespaces = hello.capabilities.iter().any(|c| c == NAMESPACES);
         tracing::info!(
             namespace = hello.namespace,
             build = hello.build,
@@ -189,6 +190,7 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
             r = read(shared, &tx, inbound, &mut queries, finds) => r,
             r = dispatch(shared, &tx) => r,
             r = report(shared, &tx) => r,
+            r = enrolled(shared, &tx), if namespaces => r,
         };
         // Each holds the adapter's state, and so the store: wait for them
         // to go, so the store is closed when the adapter stops.
@@ -212,6 +214,31 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
         shared.bbs_gone();
     }
     result
+}
+
+/// BBS's capability for `EnrolledNamespaces` frames (D130).
+pub const NAMESPACES: &str = "namespaces.v1";
+
+/// Send BBS the enrolled namespaces now and again whenever they change, on
+/// the control queue, waiting for room; ends only with the stream.
+async fn enrolled(shared: &Arc<Shared>, tx: &link::Sender<pb::AdapterFrame>) -> Result<()> {
+    let mut changes = shared.enrolled.subscribe();
+    loop {
+        let namespaces = changes.borrow_and_update().clone();
+        let Some(permit) = tx.reserve_control().await else {
+            return Ok(());
+        };
+        let item = Item {
+            frame: frame(Out::Enrolled(pb::EnrolledNamespaces { namespaces })),
+            claim: None,
+        };
+        if permit.send(item).is_err() {
+            return Ok(());
+        }
+        if changes.changed().await.is_err() {
+            return std::future::pending().await;
+        }
+    }
 }
 
 /// Offer again the imports whose results were lost with an earlier stream.

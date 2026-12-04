@@ -491,7 +491,7 @@ async fn messages_and_directory_round_trip_with_go_hub() {
     assert_eq!(
         names,
         ["bbs", "hub"],
-        "this namespace, then the one it exchanged mail with"
+        "this namespace, then those enrolled with the relay"
     );
     assert_eq!(found.namespaces[0].outcome(), proto::FindOutcome::Complete);
     let here = service::find::result_of(&found.namespaces[0]);
