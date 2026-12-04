@@ -1,4 +1,4 @@
-import { memo, useEffect, useState, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -19,7 +19,11 @@ const components: Components = {
 type Node = { type: string; value?: string; children?: Node[] };
 const rawText = (n: Node): string => (n.type === "text" ? (n.value ?? "") : (n.children ?? []).map(rawText).join(""));
 
+// Called once a code block's text is on the clipboard.
+const Copied = createContext<(() => void) | undefined>(undefined);
+
 function CodeBlock({ node, children }: { children?: ReactNode } & ExtraProps) {
+  const onCopied = useContext(Copied);
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   useEffect(() => {
     if (state === "idle") return;
@@ -33,7 +37,10 @@ function CodeBlock({ node, children }: { children?: ReactNode } & ExtraProps) {
     Promise.resolve()
       .then(() => navigator.clipboard.writeText(raw))
       .then(
-        () => setState("copied"),
+        () => {
+          setState("copied");
+          onCopied?.();
+        },
         () => setState("failed"),
       );
   };
@@ -52,13 +59,23 @@ const withCopy: Components = { ...components, pre: CodeBlock };
 const safe = (url: string) => (/^(https?:|mailto:|#|\/)/i.test(url) ? url : "");
 
 /** Renders untrusted Markdown. With copyCode, each code block gets a Copy
- * button that puts its raw text on the clipboard. */
-export const Markdown = memo(function Markdown({ text, copyCode = false }: { text: string; copyCode?: boolean }) {
+ * button that puts its raw text on the clipboard, then calls onCopied. */
+export const Markdown = memo(function Markdown({
+  text,
+  copyCode = false,
+  onCopied,
+}: {
+  text: string;
+  copyCode?: boolean;
+  onCopied?: () => void;
+}) {
   return (
     <div className="md">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={copyCode ? withCopy : components} urlTransform={safe}>
-        {text}
-      </ReactMarkdown>
+      <Copied.Provider value={onCopied}>
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={copyCode ? withCopy : components} urlTransform={safe}>
+          {text}
+        </ReactMarkdown>
+      </Copied.Provider>
     </div>
   );
 });

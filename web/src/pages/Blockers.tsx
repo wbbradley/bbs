@@ -143,11 +143,17 @@ function OpenBlockers({ active }: { active: boolean }) {
   const target = nearest(selected, order.current, roots);
   const current = rows.find((b) => b.root_id === target) ?? null;
   const answerInput = useRef<HTMLTextAreaElement>(null);
-  const focusAnswer = useCallback(() => {
-    if (!active || isCovered()) return;
-    const input = answerInput.current;
-    if (input && !input.readOnly && !input.disabled) input.focus({ preventScroll: true });
-  }, [active]);
+  // Only a copy scrolls the box into view: the copied command's output is
+  // pasted there next.
+  const focusAnswer = useCallback(
+    (scroll = false) => {
+      if (!active || isCovered()) return;
+      const input = answerInput.current;
+      if (input && !input.readOnly && !input.disabled) input.focus({ preventScroll: !scroll });
+    },
+    [active],
+  );
+  const focusAfterCopy = useCallback(() => focusAnswer(true), [focusAnswer]);
   useEffect(() => {
     focusAnswer();
   }, [target, focusAnswer]);
@@ -265,6 +271,7 @@ function OpenBlockers({ active }: { active: boolean }) {
               <BlockerCard
                 key={current.id}
                 answerInput={answerInput}
+                onCopied={focusAfterCopy}
                 b={current}
                 held={!listedRoots.has(current.root_id)}
                 kept={kept[current.root_id]}
@@ -282,6 +289,7 @@ function OpenBlockers({ active }: { active: boolean }) {
 
 function BlockerCard({
   answerInput,
+  onCopied,
   b,
   held,
   kept,
@@ -290,6 +298,8 @@ function BlockerCard({
   onDismiss,
 }: {
   answerInput: RefObject<HTMLTextAreaElement | null>;
+  /** After a code block in the body is copied: focus the answer box. */
+  onCopied: () => void;
   b: Blocker;
   /** Listed only for its write's outcome: read only until dismissed. */
   held: boolean;
@@ -340,7 +350,7 @@ function BlockerCard({
 
   return (
     <div>
-      <BlockerBody b={b} />
+      <BlockerBody b={b} onCopied={onCopied} />
       <div style={{ marginTop: 18 }}>
         {!open && <div className="notice warning">No longer open.</div>}
         {open && reason && <div className="notice info">{reason}</div>}
