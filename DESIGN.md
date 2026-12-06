@@ -1088,7 +1088,8 @@ out of the main inbox without change.
 
 - Humans only. An agent has one stream of context, so a side conversation
   gives it nothing. A mailbox on an agent's call is `INVALID_ARGUMENT`.
-- Direct sends to native agents, and replies, only. A mailbox with a group
+- Direct sends to native agents, replies, and agents' sends to a mailbox
+  already in use, only. A mailbox with a group
   recipient, a control, a timer, a blocker or an `id:` reference is
   `INVALID_ARGUMENT`. Hub is out of scope: the integration refuses inbound
   delivery to a run today, publishes addresses without run selection, and
@@ -1105,8 +1106,11 @@ out of the main inbox without change.
 - Native sends and replies carry runs: the reply target for a native sender
   keeps its run, and the native send path writes the sender run and the
   recipient run. So an agent's ordinary `bbs_reply` to `NAME#MAILBOX` reaches
-  the mailbox. An agent reaches a mailbox only by replying: `Send` takes no
-  `NAME#MAILBOX` recipient.
+  the mailbox.
+- An agent may also `Send` to `NAME#MAILBOX`, a human's mailbox already in
+  use (something was sent from or to it), so a mistyped ID opens no mailbox
+  nobody watches. A mailbox on an agent's name, a malformed ID, or a human
+  sending to a mailbox is refused.
 - `Read`, `WaitForMail`, `Send` with `reply_to`, and marking read take
   `mailbox` and then work on that mailbox's deliveries only. One
   `WaitForMail` may run per mailbox, beside the one for the main inbox; a

@@ -20,7 +20,9 @@ under the new package version and its publication date.
   UI write the human as `NAME#MAILBOX`; `read --json` adds `from_mailbox` and
   `to_mailbox`. A mailbox sends only direct messages to agents that read
   mail: groups, controls, `id:` addresses, humans and send-only agents are
-  refused with `INVALID_ARGUMENT`, and agents have no mailboxes.
+  refused with `INVALID_ARGUMENT`, and agents have no mailboxes. An agent
+  may send to `NAME#MAILBOX` with `bbs send` or `bbs_send`, but only to a
+  mailbox already in use.
 - Headless runners give a message from the owner's mailbox a turn of its
   own, never batched or steered, headed `From OWNER's delegate (mailbox
   ID)…`, and send that turn's automatic replies to the mailbox, including

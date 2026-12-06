@@ -1751,6 +1751,9 @@ pub fn send(
             });
         }
 
+        if let Some((name, mailbox)) = to.split_once('#') {
+            return send_to_mailbox(ctx, &me, name, mailbox, body);
+        }
         let target = match db::find_human(ctx.conn, to)? {
             Some(h) => h,
             None => match db::live_agent_by_name(ctx.conn, to)? {
@@ -1766,6 +1769,39 @@ pub fn send(
         }
         send_direct(ctx, (&me, &run), (target, ""), body, None)
     })
+}
+
+/// An agent's send to a human's existing reply mailbox, `NAME#MAILBOX`: one
+/// that has sent or been sent mail, so a mistyped ID opens no new mailbox.
+fn send_to_mailbox(
+    ctx: &Ctx,
+    me: &db::Principal,
+    name: &str,
+    mailbox: &str,
+    body: &str,
+) -> Result<proto::SendResponse> {
+    if me.kind != db::Kind::Agent {
+        return Err(integration::InvalidRequest(
+            "a human sends from a reply mailbox with `mailbox`, not to one".into(),
+        )
+        .into());
+    }
+    if !is_mailbox_id(mailbox) {
+        return Err(integration::InvalidRequest(format!(
+            "invalid mailbox {mailbox:?}: use 1-128 letters, digits, '_' or '-'"
+        ))
+        .into());
+    }
+    let Some(human) = db::find_human(ctx.conn, name)? else {
+        bail!("no such human: {name}; only humans have reply mailboxes");
+    };
+    if !db::mailbox_used(ctx.conn, human.id, mailbox)? {
+        bail!(
+            "{}#{mailbox} has no mail; send only to a mailbox already in use",
+            human.name
+        );
+    }
+    send_direct(ctx, (me, ""), (human, mailbox), body, None)
 }
 
 /// Send to `id:{reference}`, parsed as `address`, which names an entity of
@@ -7231,6 +7267,51 @@ mod tests {
         assert_eq!(names, [&to, &from, &from, &to, &from].map(String::clone));
         // Each reply was read where it was delivered.
         assert!(feed.iter().all(|m| m.read_at.is_some()));
+    }
+
+    #[test]
+    fn an_agent_sends_only_to_a_humans_mailbox_already_in_use() {
+        let (mut conn, will, [mateo, zed, _]) = board();
+        let mb = mailbox_send(&mut conn, &will, "Zed", None)
+            .unwrap()
+            .mailbox
+            .unwrap();
+        // Any agent may write to it, and it lands in the mailbox only.
+        let r = say_to(&mut conn, &mateo, &format!("will#{mb}")).unwrap();
+        assert_eq!(r.to, format!("will#{mb}"));
+        let got = mailbox_read(&mut conn, &will, &mb);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].from_name, "Mateo");
+        assert!(inbox(&mut conn, &will).iter().all(|m| m.body != "hello"));
+
+        let err = |conn: &mut Connection, from: &Caller, to: &str| {
+            format!("{:#}", say_to(conn, from, to).unwrap_err())
+        };
+        assert_eq!(
+            err(&mut conn, &zed, "will#mb-typo"),
+            "will#mb-typo has no mail; send only to a mailbox already in use"
+        );
+        assert_eq!(
+            err(&mut conn, &zed, "Mateo#mb-x"),
+            "no such human: Mateo; only humans have reply mailboxes"
+        );
+        assert_eq!(
+            invalid(say_to(&mut conn, &zed, "will#no/slash").unwrap_err()),
+            "invalid mailbox \"no/slash\": use 1-128 letters, digits, '_' or '-'"
+        );
+        assert_eq!(
+            invalid(say_to(&mut conn, &will, &format!("will#{mb}")).unwrap_err()),
+            "a human sends from a reply mailbox with `mailbox`, not to one"
+        );
+    }
+
+    fn say_to(conn: &mut Connection, from: &Caller, to: &str) -> Result<proto::SendResponse> {
+        let req = proto::SendRequest {
+            to: to.into(),
+            body: "hello".into(),
+            ..Default::default()
+        };
+        send(conn, from, req)
     }
 
     #[test]

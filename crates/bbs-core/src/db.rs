@@ -602,7 +602,7 @@ pub fn new_mailbox_id(conn: &Connection, human_id: i64) -> Result<String> {
 }
 
 /// Whether human `human_id` has sent from, or been sent mail at, mailbox `run`.
-fn mailbox_used(conn: &Connection, human_id: i64, run: &str) -> Result<bool> {
+pub fn mailbox_used(conn: &Connection, human_id: i64, run: &str) -> Result<bool> {
     Ok(conn.query_row(
         &format!(
             "SELECT EXISTS (SELECT 1 FROM messages
