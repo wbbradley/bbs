@@ -365,7 +365,9 @@ goes to the delegate, not to will's main chat.`, and that turn's automatic
 replies go to the mailbox. Each outbox part records the message it answers,
 so parts left by a restart still go there. If the turn fails, the mailbox gets
 a short notice. Mail from another human's mailbox keeps the usual heading,
-with the sender written `NAME#MAILBOX`, and `bbs_reply` answers it there.
+with the sender written `NAME#MAILBOX`. The agent's automatic replies still
+go to its own owner, so that mailbox hears back only when the agent answers
+with `bbs_reply`.
 The runner identifies these from the server's sender kind and owner name;
 agent messages, other humans' mail, group posts and timers retain the BBS
 heading, time, sender and recipient context. Consecutive such messages are
