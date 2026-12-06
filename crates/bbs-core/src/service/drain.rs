@@ -433,7 +433,7 @@ mod tests {
             id: b.id,
             name: "worker".into(),
         };
-        assert!(!db::has_unread(&b.conn, &principal).unwrap());
+        assert!(!db::has_unread(&b.conn, (&principal, "")).unwrap());
         b.complete(old); // stale completion cannot acknowledge the notice
         assert_eq!(b.drain("").status, "draining");
         b.complete(drain.watermark);
@@ -540,6 +540,7 @@ mod tests {
             &b.agent,
             proto::MarkReadRequest {
                 from: "will".into(),
+                mailbox: None,
             },
         )
         .unwrap();

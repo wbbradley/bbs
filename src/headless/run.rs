@@ -961,6 +961,7 @@ async fn check_blocker(
                 archived: true,
                 since: Some(outcome.created_at),
                 limit: None,
+                mailbox: None,
             })
             .await?
             .messages
@@ -1394,7 +1395,7 @@ async fn wait_for_mail(
                 }
             }
         }
-        match backend.as_mut().unwrap().wait_for_mail(None).await {
+        match backend.as_mut().unwrap().wait_for_mail(None, None).await {
             Ok(batch) if batch.is_empty() => slot_retries = 0,
             Ok(batch) => {
                 slot_retries = 0;

@@ -48,6 +48,7 @@ pub const CAPABILITIES: &[&str] = &[
     "agent-drain-watch.v1",
     "agent-send-only.v1",
     "find.v1",
+    "reply-mailboxes.v1",
 ];
 /// The most bytes of capability names a ServerInfo may list, together.
 const MAX_CAPABILITY_BYTES: usize = 8192;

@@ -576,7 +576,14 @@ message SendRequest {
   optional int64 reply_to = 4;
   // With reply_to, from an agent whose ordinary output already reaches its
   // owner (a headless agent): refuse a reply that would go to that owner.
+  // A reply to one of the owner's mailboxes is not refused.
   bool not_to_owner = 5;
+  // Humans only (reply-mailboxes.v1): send from a new reply mailbox, whose ID
+  // the server chooses and returns in SendResponse.mailbox. Only direct sends
+  // to a native agent, and replies, may use a mailbox.
+  bool new_mailbox = 6;
+  // Humans only (reply-mailboxes.v1): send from this existing mailbox ID.
+  optional string mailbox = 7;
 }
 message SendResponse {
   string to = 1;                   // canonical recipient: "Juliana" or "@acme"
@@ -585,6 +592,8 @@ message SendResponse {
   // Broadcasts only (agent-focus.v1): members in focus mode, who were not sent
   // the message.
   repeated string skipped = 4;
+  // The mailbox the message was sent from, when one was used.
+  optional string mailbox = 5;
 }
 
 // Auto-replies to the owning human (auto-reply.v1). The destination is the
@@ -594,6 +603,9 @@ message AutoReplyRequest {
   // scoped to this registration. A retry after a lost reply must reuse it.
   string key = 1;
   string body = 2;
+  // reply-mailboxes.v1: a message delivered to the caller from one of its
+  // owner's mailboxes. The reply then goes to that mailbox, answering it.
+  optional int64 reply_to = 3;
 }
 message AutoReplyResponse {
   int64 id = 1;        // the message's id; the same on every retry of one send
@@ -791,6 +803,8 @@ message ReadRequest {
   optional string since = 3;    // RFC3339 UTC; with archived only
   reserved 4;
   reserved "from_kind";
+  // Humans only (reply-mailboxes.v1): read this mailbox's mail, not the inbox.
+  optional string mailbox = 5;
 }
 message ReadResponse { repeated Message messages = 1; }
 
@@ -826,9 +840,17 @@ message Message {
   // installation has it and the reader can see it, else its origin as
   // `NAMESPACE:MESSAGE_ID`.
   optional string in_reply_to = 18;
+  // reply-mailboxes.v1: the mailbox a human sent this from, and the mailbox
+  // it is delivered to. Clients write the human as `NAME#MAILBOX`.
+  optional string from_mailbox = 19;
+  optional string to_mailbox = 20;
 }
 
-message WaitRequest { optional uint32 limit = 1; }
+message WaitRequest {
+  optional uint32 limit = 1;
+  // Humans only (reply-mailboxes.v1): wait for this mailbox's mail.
+  optional string mailbox = 2;
+}
 
 message ListAgentsRequest { bool all = 1; }
 message ListAgentsResponse { repeated Human humans = 1; repeated Agent agents = 2; }
@@ -1072,7 +1094,11 @@ message Timer {
   optional string created_at = 7;  // RFC 3339 UTC; absent from older servers
 }
 
-message MarkReadRequest { string from = 1; }  // an agent or human name
+message MarkReadRequest {
+  string from = 1;  // an agent or human name
+  // Humans only (reply-mailboxes.v1): mark this mailbox's mail read.
+  optional string mailbox = 2;
+}
 message MarkReadResponse { uint32 count = 1; }  // newly marked read
 
 message BindSessionRequest { string harness = 1; string session_id = 2; string token = 3; }

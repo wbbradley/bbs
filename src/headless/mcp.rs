@@ -285,6 +285,8 @@ impl Tools {
                         control: None,
                         reply_to: None,
                         not_to_owner: false,
+                        mailbox: None,
+                        new_mailbox: false,
                     })
                     .await?;
                 let mut out = match r.recipients {
@@ -384,6 +386,7 @@ impl Tools {
                         limit: None,
                         archived: true,
                         since: Some(parse_time("since", since, Utc::now())?),
+                        mailbox: None,
                     })
                     .await?;
                 let skip = r.messages.len().saturating_sub(limit);

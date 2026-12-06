@@ -290,6 +290,7 @@ impl Sender {
                             .auto_reply(crate::proto::AutoReplyRequest {
                                 key: part.key.clone(),
                                 body: part.body.clone(),
+                                reply_to: None,
                             })
                             .await;
                         result.map_err(|err| {
@@ -435,6 +436,7 @@ mod tests {
             .auto_reply(proto::AutoReplyRequest {
                 key: part.key.clone(),
                 body: part.body.clone(),
+                reply_to: None,
             })
             .await
             .unwrap();

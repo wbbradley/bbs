@@ -211,7 +211,75 @@ fn message(m: db::MessageView, reader: Option<&str>) -> proto::Message {
         original_from: m.original_from,
         group_notice: m.group_notice.then_some(true),
         in_reply_to: m.in_reply_to,
+        from_mailbox: m.from_mailbox,
+        to_mailbox: m.to_mailbox,
     }
+}
+
+/// The caller's reply mailbox: `mailbox` checked, or `''` for none. Only
+/// humans have mailboxes.
+fn mailbox_run<'a>(me: &db::Principal, mailbox: Option<&'a str>) -> Result<&'a str> {
+    let Some(mailbox) = mailbox else {
+        return Ok("");
+    };
+    require_human_mailbox(me)?;
+    if !is_mailbox_id(mailbox) {
+        return Err(integration::InvalidRequest(format!(
+            "invalid mailbox {mailbox:?}: use 1-128 letters, digits, '_' or '-'"
+        ))
+        .into());
+    }
+    Ok(mailbox)
+}
+
+/// Refuse `mailbox` unless `me` is a human and it is a valid mailbox ID.
+pub fn check_mailbox(me: &proto::Principal, mailbox: Option<&str>) -> Result<()> {
+    let me = db::Principal {
+        kind: if me.kind() == proto::Kind::Agent {
+            db::Kind::Agent
+        } else {
+            db::Kind::Human
+        },
+        id: me.id,
+        name: me.name.clone(),
+    };
+    mailbox_run(&me, mailbox).map(drop)
+}
+
+/// A reply mailbox ID: 1 to 128 of `[A-Za-z0-9_-]`.
+pub fn is_mailbox_id(mailbox: &str) -> bool {
+    (1..=128).contains(&mailbox.len())
+        && mailbox
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
+}
+
+fn require_human_mailbox(me: &db::Principal) -> Result<()> {
+    if me.kind != db::Kind::Human {
+        return Err(integration::InvalidRequest(
+            "reply mailboxes are for humans; an agent has none".into(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// Refuse a mailbox send to anything but a live native agent that reads mail.
+fn check_mailbox_target(ctx: &Ctx, target: &db::Principal) -> Result<()> {
+    if target.kind != db::Kind::Agent {
+        return Err(integration::InvalidRequest(
+            "a reply mailbox sends to an agent, not to a human".into(),
+        )
+        .into());
+    }
+    if db::agent_is_send_only(ctx.conn, target.id)? {
+        return Err(integration::InvalidRequest(format!(
+            "{} is send-only and never reads mail, so it can't answer a mailbox",
+            target.name
+        ))
+        .into());
+    }
+    Ok(())
 }
 
 fn validate_principal_name(name: &str, kind: &str) -> Result<()> {
@@ -957,6 +1025,7 @@ fn send_control(
         recipients: None,
         id: Some(msg),
         skipped: Vec::new(),
+        mailbox: None,
     })
 }
 
@@ -1525,7 +1594,28 @@ pub fn auto_reply(
         }
         let owner = db::agent_owner_id(ctx.conn, me.id)?
             .ok_or_else(|| anyhow!("{} has no registered owner", me.name))?;
-        if let Some((message_id, body, recipient)) = db::find_auto_reply(ctx.conn, me.id, &req.key)?
+        // With `reply_to`, the reply goes to the owner's mailbox that sent it.
+        let (mailbox, answers) = match req.reply_to {
+            None => (String::new(), None),
+            Some(id) => match db::reply_source(ctx.conn, &me, "", id)? {
+                Some(db::ReplySource {
+                    mine: false,
+                    delivered: true,
+                    target: db::ReplyTarget::Native(p, run),
+                    answers,
+                }) if p.kind == db::Kind::Human && p.id == owner && !run.is_empty() => {
+                    (run, Some(answers))
+                }
+                _ => {
+                    return Err(integration::InvalidRequest(format!(
+                        "message {id} is not from one of your owner's mailboxes to you"
+                    ))
+                    .into());
+                }
+            },
+        };
+        if let Some((message_id, body, recipient, run)) =
+            db::find_auto_reply(ctx.conn, me.id, &req.key)?
         {
             if body != req.body {
                 bail!("delivery key reused with a different body");
@@ -1533,19 +1623,26 @@ pub fn auto_reply(
             if recipient != owner {
                 bail!("delivery key's owner no longer matches the registered owner");
             }
+            if run != mailbox {
+                bail!("delivery key reused for a different mailbox");
+            }
             // A retry after a lost reply: the same mail, sent exactly once.
             return Ok(proto::AutoReplyResponse {
                 id: message_id,
                 replayed: true,
             });
         }
-        let msg = db::insert_message(
+        let msg = db::insert_message_runs(
             ctx.conn,
-            &me,
+            (&me, ""),
             db::To::Direct(db::Kind::Human, owner),
+            &mailbox,
             &req.body,
             &ctx.now_s,
         )?;
+        if let Some((namespace, message_id)) = answers {
+            db::set_message_in_reply_to(ctx.conn, msg, &namespace, &message_id)?;
+        }
         db::set_message_auto_reply(ctx.conn, msg)?;
         db::record_human_conversation(ctx.conn, me.id, owner, &ctx.now_s)?;
         db::insert_auto_reply(ctx.conn, me.id, &req.key, msg)?;
@@ -1566,6 +1663,18 @@ pub fn send(
         let me = ctx.actor()?;
         let (to, body) = (req.to.as_str(), req.body.as_str());
         validate_body(body)?;
+        let mut run = mailbox_run(&me, req.mailbox.as_deref())?.to_string();
+        if req.new_mailbox {
+            if !run.is_empty() || req.reply_to.is_some() {
+                return Err(integration::InvalidRequest(
+                    "a new mailbox starts a conversation: send no `mailbox` or `reply_to` with it"
+                        .into(),
+                )
+                .into());
+            }
+            require_human_mailbox(&me)?;
+            run = db::new_mailbox_id(ctx.conn, me.id)?;
+        }
         if let Some(id) = req.reply_to {
             if !to.is_empty() || req.control.is_some() {
                 return Err(integration::InvalidRequest(
@@ -1575,7 +1684,17 @@ pub fn send(
                 )
                 .into());
             }
-            return reply(ctx, &me, id, body, req.not_to_owner);
+            return reply(ctx, (&me, &run), id, body, req.not_to_owner);
+        }
+        if !run.is_empty()
+            && (req.control.is_some() || to.starts_with('@') || to.starts_with("id:"))
+        {
+            return Err(integration::InvalidRequest(
+                "a reply mailbox sends direct messages to agents by name only: \
+                 no groups, controls or id: references"
+                    .into(),
+            )
+            .into());
         }
         if let Some(control) = req.control {
             return send_control(ctx, &me, to, body, control);
@@ -1591,6 +1710,7 @@ pub fn send(
                 recipients: None,
                 id: Some(id),
                 skipped: Vec::new(),
+                mailbox: None,
             });
         }
 
@@ -1627,6 +1747,7 @@ pub fn send(
                 recipients: Some(visible as u32),
                 id: None,
                 skipped,
+                mailbox: None,
             });
         }
 
@@ -1640,7 +1761,10 @@ pub fn send(
                 None => bail!("no such agent or human: {to}"),
             },
         };
-        send_direct(ctx, &me, target, body, None)
+        if !run.is_empty() {
+            check_mailbox_target(ctx, &target)?;
+        }
+        send_direct(ctx, (&me, &run), (target, ""), body, None)
     })
 }
 
@@ -1676,22 +1800,23 @@ fn send_local_id(
     );
     Ok(proto::SendResponse {
         to,
-        ..send_direct(ctx, me, principal, body, None)?
+        ..send_direct(ctx, (me, ""), (principal, ""), body, None)?
     })
 }
 
 /// Reply to message `id`, which must have been delivered to `me`: to its
 /// exact sender, or a group copy's original sender, with `in_reply_to` set
 /// to the answered message's origin (D092, D127). The server resolves both,
-/// so a caller cannot name an arbitrary correlation.
+/// so a caller cannot name an arbitrary correlation. A human replying from
+/// reply mailbox `me_run` answers only mail delivered there.
 fn reply(
     ctx: &Ctx,
-    me: &db::Principal,
+    (me, me_run): (&db::Principal, &str),
     id: i64,
     body: &str,
     not_to_owner: bool,
 ) -> Result<proto::SendResponse> {
-    let source = match db::reply_source(ctx.conn, me, id)? {
+    let source = match db::reply_source(ctx.conn, me, me_run, id)? {
         // Only a notice is delivered to its own sender: a timer the caller
         // set for itself, a delivery error, a restart-preparation report.
         Some(s) if s.mine && s.delivered => {
@@ -1699,12 +1824,21 @@ fn reply(
         }
         Some(s) if s.mine => bail!("you sent message {id}; send to its recipient instead"),
         Some(s) if s.delivered => s,
+        Some(_) if !me_run.is_empty() => {
+            bail!(
+                "message {id} was not delivered to mailbox {me_run}, so you can't reply to it from there"
+            )
+        }
         Some(_) => bail!("message {id} was not delivered to you, so you can't reply to it"),
         None => bail!("no message {id}"),
     };
     let answers = Some((source.answers.0.as_str(), source.answers.1.as_str()));
     match source.target {
         db::ReplyTarget::GroupNotice => bail!("a group notice has no sender to reply to"),
+        db::ReplyTarget::Remote(_) if !me_run.is_empty() => Err(integration::InvalidRequest(
+            "a reply mailbox answers agents of this installation only".into(),
+        )
+        .into()),
         db::ReplyTarget::Remote(reference) => {
             let reference = reference.strip_prefix("id:").unwrap_or(&reference);
             let (id, to) = integration::send_remote(ctx, me, reference, body, answers)?;
@@ -1713,10 +1847,14 @@ fn reply(
                 recipients: None,
                 id: Some(id),
                 skipped: Vec::new(),
+                mailbox: None,
             })
         }
-        db::ReplyTarget::Native(target) => {
+        db::ReplyTarget::Native(target, target_run) => {
+            // A reply to one of the owner's mailboxes reaches the delegate
+            // that sent it, which no automatic reply does.
             if not_to_owner
+                && target_run.is_empty()
                 && me.kind == db::Kind::Agent
                 && target.kind == db::Kind::Human
                 && db::agent_owner_id(ctx.conn, me.id)? == Some(target.id)
@@ -1731,17 +1869,21 @@ fn reply(
             if target.kind == db::Kind::Agent && !db::agent_is_live(ctx.conn, target.id)? {
                 bail!("{} is offline (retired)", target.name);
             }
-            send_direct(ctx, me, target, body, answers)
+            if !me_run.is_empty() {
+                check_mailbox_target(ctx, &target)?;
+            }
+            send_direct(ctx, (me, me_run), (target, &target_run), body, answers)
         }
     }
 }
 
 /// Send a direct message to a native human or agent, answering the message
-/// with origin `in_reply_to` when set.
+/// with origin `in_reply_to` when set. Each side has a run: a human's reply
+/// mailbox, or `''`.
 fn send_direct(
     ctx: &Ctx,
-    me: &db::Principal,
-    target: db::Principal,
+    (me, me_run): (&db::Principal, &str),
+    (target, target_run): (db::Principal, &str),
     body: &str,
     in_reply_to: Option<(&str, &str)>,
 ) -> Result<proto::SendResponse> {
@@ -1749,10 +1891,11 @@ fn send_direct(
         bail!("cannot send a message to yourself");
     }
     check_focus(ctx, me, Some(&target))?;
-    let msg = db::insert_message(
+    let msg = db::insert_message_runs(
         ctx.conn,
-        me,
+        (me, me_run),
         db::To::Direct(target.kind, target.id),
+        target_run,
         body,
         &ctx.now_s,
     )?;
@@ -1779,6 +1922,7 @@ fn send_direct(
         recipients: None,
         id: Some(msg),
         skipped: Vec::new(),
+        mailbox: (!me_run.is_empty()).then(|| me_run.to_string()),
     })
 }
 
@@ -1859,7 +2003,8 @@ pub fn mark_read(
             None => db::live_agent_by_name(ctx.conn, &req.from)?
                 .with_context(|| format!("no such agent or human: {}", req.from))?,
         };
-        let count = db::mark_read_from(ctx.conn, &me, &from, &ctx.now_s)?;
+        let run = mailbox_run(&me, req.mailbox.as_deref())?;
+        let count = db::mark_read_from(ctx.conn, (&me, run), &from, &ctx.now_s)?;
         Ok(proto::MarkReadResponse {
             count: count as u32,
         })
@@ -1873,15 +2018,16 @@ pub fn read(
 ) -> Result<proto::ReadResponse> {
     with_ctx(conn, caller, |ctx| {
         let me = ctx.actor()?;
+        let run = mailbox_run(&me, req.mailbox.as_deref())?;
         let msgs = if req.archived {
             let since = req
                 .since
                 .as_deref()
                 .map(|s| parse_time("since", s))
                 .transpose()?;
-            db::archived_since(ctx.conn, &me, since.as_deref(), req.limit)?
+            db::archived_since(ctx.conn, (&me, run), since.as_deref(), req.limit)?
         } else {
-            let msgs = db::take_unread(ctx.conn, &me, req.limit, &ctx.now_s)?;
+            let msgs = db::take_unread(ctx.conn, (&me, run), req.limit, &ctx.now_s)?;
             if !msgs.is_empty() {
                 tracing::info!(reader = me.name, count = msgs.len(), "archived messages");
             }
@@ -1889,7 +2035,10 @@ pub fn read(
         };
         let messages = msgs
             .into_iter()
-            .map(|m| message(m, Some(&me.name)))
+            .map(|m| proto::Message {
+                to_mailbox: (m.to_group.is_none() && !run.is_empty()).then(|| run.to_string()),
+                ..message(m, Some(&me.name))
+            })
             .collect();
         Ok(proto::ReadResponse { messages })
     })
@@ -3766,6 +3915,8 @@ mod tests {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         )
         .unwrap()
@@ -3801,6 +3952,8 @@ mod tests {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         )
         .unwrap()
@@ -3816,6 +3969,8 @@ mod tests {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         )
         .unwrap()
@@ -3838,6 +3993,8 @@ mod tests {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         )
         .unwrap();
@@ -3857,6 +4014,8 @@ mod tests {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         )
         .unwrap()
@@ -3969,6 +4128,8 @@ mod tests {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         )
         .unwrap();
@@ -4245,6 +4406,8 @@ mod tests {
                 control: Some(proto::Control::SetEffort.into()),
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         )
         .unwrap();
@@ -4358,6 +4521,8 @@ mod tests {
                     control: Some(proto::Control::SetEffort.into()),
                     reply_to: None,
                     not_to_owner: false,
+                    mailbox: None,
+                    new_mailbox: false,
                 },
             )
         };
@@ -4520,6 +4685,8 @@ mod tests {
                     control: Some(c.into()),
                     reply_to: None,
                     not_to_owner: false,
+                    mailbox: None,
+                    new_mailbox: false,
                 },
             )
         };
@@ -4671,6 +4838,8 @@ mod tests {
             control: Some(proto::Control::Cancel.into()),
             reply_to: None,
             not_to_owner: false,
+            mailbox: None,
+            new_mailbox: false,
         };
         send(&mut conn, &will, req).unwrap();
         let t = add(&mut conn, &will, "Lu", "in 1m").unwrap();
@@ -4749,6 +4918,7 @@ mod tests {
                 proto::AutoReplyRequest {
                     key: key.into(),
                     body: body.into(),
+                    reply_to: None,
                 },
             )
         };
@@ -4759,6 +4929,7 @@ mod tests {
             proto::AutoReplyRequest {
                 key: "k".into(),
                 body: "hi".into(),
+                reply_to: None,
             },
         );
         assert!(human.unwrap_err().to_string().contains("only agents"));
@@ -4771,6 +4942,7 @@ mod tests {
             proto::AutoReplyRequest {
                 key: "k".into(),
                 body: "hi".into(),
+                reply_to: None,
             },
         );
         assert!(
@@ -4929,6 +5101,7 @@ mod tests {
             proto::AutoReplyRequest {
                 key: "turn-1".into(),
                 body: "done".into(),
+                reply_to: None,
             },
         )
         .unwrap();
@@ -4942,6 +5115,7 @@ mod tests {
             proto::AutoReplyRequest {
                 key: "turn-2".into(),
                 body: "same".into(),
+                reply_to: None,
             },
         )
         .unwrap();
@@ -4959,6 +5133,7 @@ mod tests {
             proto::AutoReplyRequest {
                 key: "turn-2".into(),
                 body: "same".into(),
+                reply_to: None,
             },
         )
         .unwrap_err()
@@ -5879,6 +6054,8 @@ mod tests {
                     control: None,
                     reply_to: None,
                     not_to_owner: false,
+                    mailbox: None,
+                    new_mailbox: false,
                 },
             )
             .unwrap();
@@ -6085,6 +6262,8 @@ mod tests {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             };
             send(conn, from, req)
         };
@@ -6186,7 +6365,10 @@ mod tests {
         assert!(
             !db::has_unread(
                 &conn,
-                &db::live_agent_by_name(&conn, "Mateo").unwrap().unwrap()
+                (
+                    &db::live_agent_by_name(&conn, "Mateo").unwrap().unwrap(),
+                    ""
+                )
             )
             .unwrap()
         );
@@ -6204,6 +6386,7 @@ mod tests {
         let req = proto::AutoReplyRequest {
             key: "k1".into(),
             body: "auto".into(),
+            reply_to: None,
         };
         auto_reply(&mut conn, &mateo, req).unwrap();
 
@@ -6253,6 +6436,8 @@ mod tests {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             };
             send(&mut conn, agent, req).unwrap();
         }
@@ -6276,7 +6461,10 @@ mod tests {
         assert_eq!(thread[0].read_at, None);
 
         let mark = |conn: &mut Connection, from: &str| {
-            let req = proto::MarkReadRequest { from: from.into() };
+            let req = proto::MarkReadRequest {
+                from: from.into(),
+                mailbox: None,
+            };
             mark_read(conn, &will, req).unwrap().count
         };
         assert_eq!(mark(&mut conn, "lu"), 1);
@@ -6299,6 +6487,7 @@ mod tests {
         // An unknown sender is an error.
         let req = proto::MarkReadRequest {
             from: "nobody".into(),
+            mailbox: None,
         };
         let err = mark_read(&mut conn, &zed, req).unwrap_err();
         assert!(
@@ -6335,6 +6524,8 @@ mod tests {
             control: None,
             reply_to: None,
             not_to_owner: false,
+            mailbox: None,
+            new_mailbox: false,
         };
         send(&mut conn, &mateo, dm).unwrap();
         let shout = proto::SendRequest {
@@ -6343,6 +6534,8 @@ mod tests {
             control: None,
             reply_to: None,
             not_to_owner: false,
+            mailbox: None,
+            new_mailbox: false,
         };
         send(&mut conn, &will, shout).unwrap();
         let record = |n: usize| {
@@ -6389,6 +6582,7 @@ mod tests {
         // Reading clears unread mail; agents get no summary.
         let req = proto::MarkReadRequest {
             from: "Mateo".into(),
+            mailbox: None,
         };
         mark_read(&mut conn, &will, req).unwrap();
         let s = summary(&mut conn);
@@ -6444,6 +6638,8 @@ mod tests {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         )
         .unwrap();

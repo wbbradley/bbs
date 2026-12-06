@@ -135,6 +135,11 @@ pub enum Command {
         /// id:ENTITY@NAMESPACE, here or in another namespace.
         #[arg(long)]
         to: String,
+        /// Send from a reply mailbox (humans only): `new` starts one and
+        /// prints its ID, or name one you started. Its answers stay out of
+        /// your main inbox; read them with `bbs read --mailbox ID`.
+        #[arg(long, value_name = "new|ID")]
+        mailbox: Option<String>,
         /// Message body; read from stdin when omitted or "-".
         body: Option<String>,
     },
@@ -145,6 +150,9 @@ pub enum Command {
         /// The id of the message to reply to, the N in `(id N)`.
         #[arg(value_parser = parse_reply_id)]
         message_id: i64,
+        /// Reply from this reply mailbox, to a message delivered there.
+        #[arg(long, value_name = "ID")]
+        mailbox: Option<String>,
         /// Message body; read from stdin when omitted or "-".
         body: Option<String>,
     },
@@ -162,6 +170,10 @@ pub enum Command {
         /// Block until at least one unread message arrives, then print it.
         #[arg(long, conflicts_with = "archived")]
         wait: bool,
+        /// Read this reply mailbox (see `bbs send --mailbox`) instead of
+        /// your main inbox.
+        #[arg(long, value_name = "ID")]
+        mailbox: Option<String>,
         /// Print one JSON object per message (JSONL) instead of text.
         #[arg(long)]
         json: bool,

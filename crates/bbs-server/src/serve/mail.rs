@@ -29,8 +29,9 @@ const EVERYONE: &[&str] = &[
     "entity_local_bindings",
 ];
 
-/// A waiter's inbox, as (kind, id).
-pub(super) type Key = (i32, i64);
+/// A waiter's inbox, as (kind, id, run): the run is a human's reply mailbox,
+/// or `''` for the main inbox.
+pub(super) type Key = (i32, i64, String);
 
 /// What the hook saw since the last call finished.
 #[derive(Default)]
@@ -42,8 +43,9 @@ struct Changed {
 
 #[derive(Default)]
 struct Waiters {
-    /// Each waiter's native address, the `entity_addresses` row deliveries name.
-    by_address: HashMap<i64, Key>,
+    /// Each waiter's native address, the `entity_addresses` row deliveries
+    /// name, and its run.
+    by_address: HashMap<(i64, String), Key>,
     woken: HashSet<Key>,
     /// Bumped to wake every waiter.
     everyone: u64,
@@ -115,7 +117,7 @@ impl Mail {
         match recipients {
             Ok(addresses) => {
                 for address in addresses {
-                    if let Some(&key) = waiters.by_address.get(&address) {
+                    if let Some(key) = waiters.by_address.get(&address).cloned() {
                         waiters.woken.insert(key);
                     }
                 }
@@ -126,8 +128,8 @@ impl Mail {
             }
         }
         for id in changed.agents {
-            let key = (Kind::Agent as i32, id);
-            if waiters.by_address.values().any(|&k| k == key) {
+            let key = (Kind::Agent as i32, id, String::new());
+            if waiters.by_address.values().any(|k| *k == key) {
                 waiters.woken.insert(key);
             }
         }
@@ -142,13 +144,13 @@ impl Mail {
 
     pub(super) fn register(&self, key: Key, address: i64) {
         let mut waiters = self.waiters.lock().unwrap_or_else(PoisonError::into_inner);
-        waiters.by_address.insert(address, key);
+        waiters.by_address.insert((address, key.2.clone()), key);
     }
 
-    pub(super) fn unregister(&self, key: Key) {
+    pub(super) fn unregister(&self, key: &Key) {
         let mut waiters = self.waiters.lock().unwrap_or_else(PoisonError::into_inner);
-        waiters.by_address.retain(|_, k| *k != key);
-        waiters.woken.remove(&key);
+        waiters.by_address.retain(|_, k| k != key);
+        waiters.woken.remove(key);
     }
 
     pub(super) fn subscribe(&self) -> watch::Receiver<u64> {
@@ -164,9 +166,9 @@ impl Mail {
     }
 
     /// Whether `key` was woken since it last asked, clearing the wake.
-    pub(super) fn take(&self, key: Key, everyone: &mut u64) -> bool {
+    pub(super) fn take(&self, key: &Key, everyone: &mut u64) -> bool {
         let mut waiters = self.waiters.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut woken = waiters.woken.remove(&key);
+        let mut woken = waiters.woken.remove(key);
         if waiters.everyone != *everyone {
             *everyone = waiters.everyone;
             woken = true;
@@ -175,8 +177,9 @@ impl Mail {
     }
 }
 
-/// The distinct recipient addresses of the deliveries with these rowids.
-fn recipients(conn: &Connection, rowids: &[i64]) -> rusqlite::Result<Vec<i64>> {
+/// The distinct recipient addresses and runs of the deliveries with these
+/// rowids.
+fn recipients(conn: &Connection, rowids: &[i64]) -> rusqlite::Result<Vec<(i64, String)>> {
     let mut out = HashSet::new();
     for chunk in rowids.chunks(500) {
         let ids = chunk
@@ -185,9 +188,10 @@ fn recipients(conn: &Connection, rowids: &[i64]) -> rusqlite::Result<Vec<i64>> {
             .collect::<Vec<_>>()
             .join(",");
         let mut stmt = conn.prepare(&format!(
-            "SELECT DISTINCT recipient_address_id FROM deliveries WHERE rowid IN ({ids})"
+            "SELECT DISTINCT recipient_address_id, recipient_run_id FROM deliveries
+             WHERE rowid IN ({ids})"
         ))?;
-        for address in stmt.query_map([], |r| r.get::<_, i64>(0))? {
+        for address in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
             out.insert(address?);
         }
     }
@@ -255,15 +259,15 @@ mod tests {
         let (cy, _) = agent(&mut conn, &will, "Cy");
         let mail = Mail::default();
         mail.attach(&conn, || |_: &str, _| {});
-        let key = (Kind::Agent as i32, ana_id);
+        let key = (Kind::Agent as i32, ana_id, String::new());
         let address = db::native_address_row(&conn, EntityKind::Agent, ana_id).unwrap();
-        mail.register(key, address);
+        mail.register(key.clone(), address);
         let mut everyone = mail.everyone();
         let signal = mail.subscribe();
         let mut woke = |conn: &mut Connection, f: &dyn Fn(&mut Connection)| {
             f(conn);
             mail.after_call(conn);
-            mail.take(key, &mut everyone)
+            mail.take(&key, &mut everyone)
         };
 
         // Another agent's status, and mail between others, wake no one.
@@ -296,7 +300,7 @@ mod tests {
         assert!(!woke(&mut conn, &|_| {}));
 
         // Once it stops waiting, nothing wakes it.
-        mail.unregister(key);
+        mail.unregister(&key);
         assert!(!woke(&mut conn, &|c| send(c, &will, "Ana")));
     }
 }

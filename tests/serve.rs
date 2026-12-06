@@ -145,6 +145,8 @@ async fn incompatible_requests_do_not_touch_state_or_claim_stream_slots() {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         ))
         .await
@@ -201,9 +203,15 @@ async fn incompatible_requests_do_not_touch_state_or_claim_stream_slots() {
         .is_err()
     );
     assert!(
-        raw.wait_for_mail(as_agent(&agent.token, proto::WaitRequest { limit: None }))
-            .await
-            .is_err()
+        raw.wait_for_mail(as_agent(
+            &agent.token,
+            proto::WaitRequest {
+                limit: None,
+                mailbox: None,
+            }
+        ))
+        .await
+        .is_err()
     );
     assert!(
         raw.read(as_agent(&agent.token, proto::ReadRequest::default()))
@@ -235,7 +243,13 @@ async fn incompatible_requests_do_not_touch_state_or_claim_stream_slots() {
         assert_eq!(db.query_row(query, [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
     let response = client
-        .wait_for_mail(as_agent(&agent.token, proto::WaitRequest { limit: None }))
+        .wait_for_mail(as_agent(
+            &agent.token,
+            proto::WaitRequest {
+                limit: None,
+                mailbox: None,
+            },
+        ))
         .await
         .unwrap();
     assert_eq!(
@@ -247,7 +261,13 @@ async fn incompatible_requests_do_not_touch_state_or_claim_stream_slots() {
     assert!(stream.message().await.unwrap().is_none());
     // The server sends hints as soon as an idle stream opens, without waiting for mail.
     let idle = client
-        .wait_for_mail(as_agent(&agent.token, proto::WaitRequest { limit: None }))
+        .wait_for_mail(as_agent(
+            &agent.token,
+            proto::WaitRequest {
+                limit: None,
+                mailbox: None,
+            },
+        ))
         .await
         .unwrap();
     assert_eq!(idle.metadata().get("bbs-protocol-epoch").unwrap(), "3");
@@ -456,6 +476,8 @@ async fn serve_round_trip_and_wait_for_mail() {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         ))
         .await
@@ -467,12 +489,24 @@ async fn serve_round_trip_and_wait_for_mail() {
 
     // B waits; a second waiter on the same inbox is refused.
     let mut waiter = client
-        .wait_for_mail(as_agent(&b.token, proto::WaitRequest { limit: None }))
+        .wait_for_mail(as_agent(
+            &b.token,
+            proto::WaitRequest {
+                limit: None,
+                mailbox: None,
+            },
+        ))
         .await
         .unwrap()
         .into_inner();
     let err = client
-        .wait_for_mail(as_agent(&b.token, proto::WaitRequest { limit: None }))
+        .wait_for_mail(as_agent(
+            &b.token,
+            proto::WaitRequest {
+                limit: None,
+                mailbox: None,
+            },
+        ))
         .await
         .unwrap_err();
     assert!(err.message().contains("already running"), "{err}");
@@ -488,6 +522,8 @@ async fn serve_round_trip_and_wait_for_mail() {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         ))
         .await
@@ -519,7 +555,13 @@ async fn serve_round_trip_and_wait_for_mail() {
         .into_inner();
     assert!(unread.messages.is_empty());
     client
-        .wait_for_mail(as_agent(&b.token, proto::WaitRequest { limit: None }))
+        .wait_for_mail(as_agent(
+            &b.token,
+            proto::WaitRequest {
+                limit: None,
+                mailbox: None,
+            },
+        ))
         .await
         .unwrap();
 }
@@ -531,7 +573,13 @@ async fn waiter_slot_is_released_on_disconnect_and_retirement_ends_wait() {
     let a = register(&mut client).await;
 
     let waiter = client
-        .wait_for_mail(as_agent(&a.token, proto::WaitRequest { limit: None }))
+        .wait_for_mail(as_agent(
+            &a.token,
+            proto::WaitRequest {
+                limit: None,
+                mailbox: None,
+            },
+        ))
         .await
         .unwrap()
         .into_inner();
@@ -540,7 +588,13 @@ async fn waiter_slot_is_released_on_disconnect_and_retirement_ends_wait() {
     let mut waiter = None;
     for _ in 0..50 {
         match client
-            .wait_for_mail(as_agent(&a.token, proto::WaitRequest { limit: None }))
+            .wait_for_mail(as_agent(
+                &a.token,
+                proto::WaitRequest {
+                    limit: None,
+                    mailbox: None,
+                },
+            ))
             .await
         {
             Ok(w) => {
@@ -618,6 +672,8 @@ async fn watch_feed_snapshots_on_change_for_humans_only() {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         ))
         .await
@@ -673,6 +729,8 @@ async fn humans_mark_an_agents_mail_read_and_only_a_change_refreshes_feeds() {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         )
     };
@@ -686,6 +744,7 @@ async fn humans_mark_an_agents_mail_read_and_only_a_change_refreshes_feeds() {
             "will",
             proto::MarkReadRequest {
                 from: a.name.clone(),
+                mailbox: None,
             },
         )
     };
@@ -746,6 +805,8 @@ async fn agent_summaries_stream_what_a_human_has_yet_to_read_or_see() {
         control: None,
         reply_to: None,
         not_to_owner: false,
+        mailbox: None,
+        new_mailbox: false,
     };
     client.send(as_agent(&a.token, dm)).await.unwrap();
     let s = next().await;
@@ -787,6 +848,8 @@ async fn agent_summaries_stream_what_a_human_has_yet_to_read_or_see() {
         control: None,
         reply_to: None,
         not_to_owner: false,
+        mailbox: None,
+        new_mailbox: false,
     };
     client.send(as_human("will", reply)).await.unwrap();
     let s = next().await;
@@ -811,6 +874,7 @@ async fn auto_replies_are_advertised_deduped_and_owned() {
     let req = proto::AutoReplyRequest {
         key: "run-7".into(),
         body: "turn finished".into(),
+        reply_to: None,
     };
     let first = client
         .auto_reply(as_agent(&agent.token, req.clone()))
@@ -839,6 +903,7 @@ async fn auto_replies_are_advertised_deduped_and_owned() {
             proto::AutoReplyRequest {
                 key: "run-7".into(),
                 body: "different".into(),
+                reply_to: None,
             },
         ))
         .await
@@ -863,6 +928,7 @@ async fn auto_replies_are_advertised_deduped_and_owned() {
     let req = proto::AutoReplyRequest {
         key: "race-1".into(),
         body: "raced".into(),
+        reply_to: None,
     };
     let mut second = client.clone();
     let (a, b) = tokio::join!(
@@ -942,6 +1008,8 @@ async fn group_deliveries_opt_in_over_the_wire_and_follow_live() {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         ))
         .await
@@ -1100,6 +1168,8 @@ async fn feed_filters_are_advertised_and_applied_server_side() {
                     control: None,
                     reply_to: None,
                     not_to_owner: false,
+                    mailbox: None,
+                    new_mailbox: false,
                 },
             ))
             .await
@@ -1183,6 +1253,8 @@ async fn feed_filters_are_advertised_and_applied_server_side() {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         ))
         .await
@@ -1380,7 +1452,13 @@ async fn termination_closes_mail_and_feed_streams() {
             .unwrap();
         let agent = register(&mut client).await;
         let mut mail = client
-            .wait_for_mail(as_agent(&agent.token, proto::WaitRequest { limit: None }))
+            .wait_for_mail(as_agent(
+                &agent.token,
+                proto::WaitRequest {
+                    limit: None,
+                    mailbox: None,
+                },
+            ))
             .await
             .unwrap()
             .into_inner();
@@ -1686,7 +1764,13 @@ async fn live_rotation_and_revocation_end_idle_streams() {
         tonic::Code::Unauthenticated
     );
     let mut mail = client
-        .wait_for_mail(as_agent(&agent.token, proto::WaitRequest { limit: None }))
+        .wait_for_mail(as_agent(
+            &agent.token,
+            proto::WaitRequest {
+                limit: None,
+                mailbox: None,
+            },
+        ))
         .await
         .unwrap()
         .into_inner();
@@ -1939,7 +2023,13 @@ async fn rotation_is_owner_only_and_unbinds_sessions() {
     assert!(err.message().contains("not your agent"), "{err:?}");
     // A mail wait opened with the old token ends once the token is rotated.
     let mut mail = client
-        .wait_for_mail(as_agent(&a.token, proto::WaitRequest { limit: None }))
+        .wait_for_mail(as_agent(
+            &a.token,
+            proto::WaitRequest {
+                limit: None,
+                mailbox: None,
+            },
+        ))
         .await
         .unwrap()
         .into_inner();
@@ -2024,6 +2114,8 @@ async fn search_is_advertised_and_returns_bounded_hits_over_the_wire() {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         ))
         .await
