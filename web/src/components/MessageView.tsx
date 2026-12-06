@@ -2,7 +2,7 @@ import { memo, type ReactNode } from "react";
 import { Markdown } from "../Markdown";
 import { NameLink, paths } from "../router";
 import { Kind, type Message } from "../types";
-import { clock, fullTime, isRemoteName, same } from "../util";
+import { clock, fullTime, isRemoteName, same, withMailbox } from "../util";
 
 export type MessageMode =
   /** An agent conversation: mail with the viewer is unadorned. */
@@ -34,7 +34,7 @@ function Recipient({ m }: { m: Message }) {
   }
   if (!m.to_name) return null;
   const kind = isRemoteName(m.to_name) ? Kind.Remote : m.to_owner ? Kind.Agent : Kind.Human;
-  return <Name name={m.to_name} kind={kind} />;
+  return <Name name={withMailbox(m.to_name, m.to_mailbox)} kind={kind} />;
 }
 
 export const MessageView = memo(function MessageView({
@@ -52,7 +52,10 @@ export const MessageView = memo(function MessageView({
   const hl = highlight ? " highlight" : "";
   const id = `msg-${m.id}`;
 
-  if (mode.kind === "agent") {
+  // Mail of a reply mailbox shows as a card naming it, never as the
+  // viewer's own chat.
+  const mailbox = !!(m.from_mailbox || m.to_mailbox);
+  if (mode.kind === "agent" && !mailbox) {
     const toAgent = !m.to_group && same(m.to_name, mode.agent);
     const fromAgent = m.from_kind === Kind.Agent && same(m.from_name, mode.agent);
     if (fromMe && toAgent) {
@@ -101,7 +104,7 @@ export const MessageView = memo(function MessageView({
       <div className="msg-head">
         <span className="names">
           <span className="faint">• </span>
-          <Name name={m.from_name} kind={m.from_kind} />
+          <Name name={withMailbox(m.from_name, m.from_mailbox)} kind={m.from_kind} />
           {showTo && (
             <>
               <span className="faint"> → </span>

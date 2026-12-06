@@ -595,6 +595,20 @@ describe("feed cards", () => {
     expect(document.getElementById("msg-3")!.textContent).not.toContain("unread");
   });
 
+  it("show a reply mailbox's mail as cards naming it, even in its agent's conversation", () => {
+    render(
+      <>
+        <MessageView m={mail(1, "ada", "Mateo", { from_mailbox: "mb-4Kq8abcd" })} me={ADA.name} mode={{ kind: "agent", agent: "Mateo" }} />
+        <MessageView m={mail(2, "Mateo", "ada", { to_mailbox: "mb-4Kq8abcd" })} me={ADA.name} mode={{ kind: "agent", agent: "Mateo" }} />
+      </>,
+    );
+    const head = (id: string) => document.querySelector(`#${id} .msg-head`)!.textContent;
+    expect(head("msg-1")).toContain("ada#mb-4Kq8abcd");
+    expect(head("msg-2")).toContain("ada#mb-4Kq8abcd");
+    expect(document.querySelector(".msg.mine")).toBeNull();
+    expect(document.querySelector(".msg.reply")).toBeNull();
+  });
+
   it("link agents and groups, but not humans or the page shown", () => {
     go("/agents/mateo", true);
     render(

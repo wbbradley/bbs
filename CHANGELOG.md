@@ -8,6 +8,26 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- Human reply mailboxes (`reply-mailboxes.v1`): a human working through a
+  delegate, such as an interactive coding session, can talk to an agent from
+  a mailbox, `NAME#MAILBOX`, so the answers stay out of the main inbox and
+  unread count. `bbs send --to AGENT --mailbox new` starts one and prints its
+  ID; `bbs send --mailbox ID`, `bbs reply --mailbox ID` and
+  `bbs read --mailbox ID [--wait]` use it. An agent's `bbs_reply` to mailbox
+  mail goes back to the mailbox. The feed, `bbs view`, `bbs read` and the web
+  UI write the human as `NAME#MAILBOX`; `read --json` adds `from_mailbox` and
+  `to_mailbox`. A mailbox sends only direct messages to agents that read
+  mail: groups, controls, `id:` addresses, humans and send-only agents are
+  refused with `INVALID_ARGUMENT`, and agents have no mailboxes.
+- Headless runners give a message from the owner's mailbox a turn of its
+  own, never batched or steered, headed `From OWNER's delegate (mailbox
+  ID)…`, and send that turn's automatic replies to the mailbox, including
+  parts left by a restart. A failed turn sends the mailbox a short notice.
+  The first-turn preamble now says owner replies are automatic "unless a
+  message says otherwise".
+
 ## 0.36.0 - 2026-12-04
 
 ### Breaking

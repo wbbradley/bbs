@@ -1917,8 +1917,12 @@ fn send_direct(
         bytes = body.len(),
         "sent message"
     );
+    let to = match target_run {
+        "" => target.name,
+        run => format!("{}#{run}", target.name),
+    };
     Ok(proto::SendResponse {
-        to: target.name,
+        to,
         recipients: None,
         id: Some(msg),
         skipped: Vec::new(),
@@ -7047,6 +7051,272 @@ mod tests {
         assert_eq!(
             reply_err(&mut conn, &mateo, timer, false),
             format!("message {timer} is a notice to you; it can't be answered")
+        );
+    }
+
+    fn mailbox_send(
+        conn: &mut Connection,
+        from: &Caller,
+        to: &str,
+        mailbox: Option<&str>,
+    ) -> Result<proto::SendResponse> {
+        let req = proto::SendRequest {
+            to: to.into(),
+            body: format!("to {to}"),
+            new_mailbox: mailbox.is_none(),
+            mailbox: mailbox.map(str::to_string),
+            ..Default::default()
+        };
+        send(conn, from, req)
+    }
+
+    fn mailbox_read(conn: &mut Connection, caller: &Caller, mailbox: &str) -> Vec<proto::Message> {
+        let req = proto::ReadRequest {
+            mailbox: Some(mailbox.into()),
+            ..Default::default()
+        };
+        read(conn, caller, req).unwrap().messages
+    }
+
+    fn invalid(err: anyhow::Error) -> String {
+        err.downcast::<integration::InvalidRequest>()
+            .expect("INVALID_ARGUMENT")
+            .0
+    }
+
+    #[test]
+    fn a_reply_mailbox_keeps_a_conversation_out_of_the_main_inbox() {
+        let (mut conn, will, [mateo, _, _]) = board();
+        // The board's own setup mail.
+        inbox(&mut conn, &will);
+        let sent = mailbox_send(&mut conn, &will, "Mateo", None).unwrap();
+        let mb = sent.mailbox.clone().unwrap();
+        assert!(mb.starts_with("mb-") && mb.len() == 11, "{mb}");
+        assert!(is_mailbox_id(&mb));
+        assert_eq!(sent.to, "Mateo");
+
+        // The agent sees the sender's mailbox, and its reply goes there,
+        // even with the headless guard against replying to its owner.
+        let got: Vec<_> = inbox(&mut conn, &mateo)
+            .into_iter()
+            .filter(|m| Some(m.id) == sent.id)
+            .collect();
+        assert_eq!(got[0].from_name, "will");
+        assert_eq!(got[0].from_mailbox.as_deref(), Some(mb.as_str()));
+        assert_eq!(got[0].sender_display_name(), format!("will#{mb}"));
+        let r = reply_to(&mut conn, &mateo, got[0].id, true).unwrap();
+        assert_eq!(r.to, format!("will#{mb}"));
+
+        // An automatic reply answering the mailbox message goes there too,
+        // and a retry replays it.
+        let auto = |conn: &mut Connection, key: &str, reply_to| {
+            let req = proto::AutoReplyRequest {
+                key: key.into(),
+                body: "auto".into(),
+                reply_to,
+            };
+            auto_reply(conn, &mateo, req)
+        };
+        let first = auto(&mut conn, "k1", Some(got[0].id)).unwrap();
+        assert!(!first.replayed);
+        let again = auto(&mut conn, "k1", Some(got[0].id)).unwrap();
+        assert!(again.replayed && again.id == first.id);
+        assert_eq!(
+            format!("{:#}", auto(&mut conn, "k1", None).unwrap_err()),
+            "delivery key reused for a different mailbox"
+        );
+
+        // None of it is in will's main inbox or unread count.
+        assert!(inbox(&mut conn, &will).is_empty());
+        let will_id = db::find_human(&conn, "will").unwrap().unwrap();
+        assert!(!db::has_unread(&conn, (&will_id, "")).unwrap());
+        assert!(db::has_unread(&conn, (&will_id, &mb)).unwrap());
+        let mail = mailbox_read(&mut conn, &will, &mb);
+        assert_eq!(mail.len(), 2);
+        assert!(
+            mail.iter()
+                .all(|m| m.to_mailbox.as_deref() == Some(mb.as_str()))
+        );
+        assert_eq!(mail[0].in_reply_to, Some(got[0].id.to_string()));
+        assert_eq!(mail[1].in_reply_to, Some(got[0].id.to_string()));
+        assert_eq!(mail[1].auto_reply, Some(true));
+        assert!(mailbox_read(&mut conn, &will, &mb).is_empty());
+
+        // A second round: the human replies from the mailbox, and the
+        // agent's answer comes back to it, to be marked read there.
+        let r = send(
+            &mut conn,
+            &will,
+            proto::SendRequest {
+                body: "round two".into(),
+                reply_to: Some(mail[0].id),
+                mailbox: Some(mb.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (r.to.as_str(), r.mailbox.as_deref()),
+            ("Mateo", Some(mb.as_str()))
+        );
+        let second: Vec<_> = inbox(&mut conn, &mateo)
+            .into_iter()
+            .filter(|m| Some(m.id) == r.id)
+            .collect();
+        assert_eq!(second[0].from_mailbox.as_deref(), Some(mb.as_str()));
+        reply_to(&mut conn, &mateo, second[0].id, false).unwrap();
+        let mark = |conn: &mut Connection, mailbox: Option<&str>| {
+            let req = proto::MarkReadRequest {
+                from: "Mateo".into(),
+                mailbox: mailbox.map(str::to_string),
+            };
+            mark_read(conn, &will, req).unwrap().count
+        };
+        assert_eq!(mark(&mut conn, None), 0);
+        assert_eq!(mark(&mut conn, Some(&mb)), 1);
+        let req = proto::ReadRequest {
+            mailbox: Some(mb.clone()),
+            archived: true,
+            ..Default::default()
+        };
+        assert_eq!(read(&mut conn, &will, req).unwrap().messages.len(), 3);
+
+        // A reply from the main inbox, or another mailbox, to mailbox mail
+        // is refused: it was not delivered there.
+        let theirs = mail[0].id;
+        assert_eq!(
+            reply_err(&mut conn, &will, theirs, false),
+            format!("message {theirs} was not delivered to you, so you can't reply to it")
+        );
+        let req = proto::SendRequest {
+            body: "x".into(),
+            reply_to: Some(theirs),
+            mailbox: Some("mb-other".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            format!("{:#}", send(&mut conn, &will, req).unwrap_err()),
+            format!(
+                "message {theirs} was not delivered to mailbox mb-other, so you can't reply \
+                 to it from there"
+            )
+        );
+
+        // The feed shows it all in will's conversation with Mateo.
+        let req = proto::FeedRequest {
+            backlog: 50,
+            with: Some("Mateo".into()),
+            ..Default::default()
+        };
+        let feed: Vec<_> = feed(&mut conn, &will, req)
+            .unwrap()
+            .messages
+            .into_iter()
+            .filter(|m| Some(m.id) >= sent.id)
+            .collect();
+        let names: Vec<_> = feed
+            .iter()
+            .map(|m| {
+                format!(
+                    "{} -> {}",
+                    m.qualified_sender(),
+                    m.qualified_recipient().unwrap()
+                )
+            })
+            .collect();
+        let (to, from) = (
+            format!("will#{mb} -> Mateo@will"),
+            format!("Mateo@will -> will#{mb}"),
+        );
+        assert_eq!(names, [&to, &from, &from, &to, &from].map(String::clone));
+        // Each reply was read where it was delivered.
+        assert!(feed.iter().all(|m| m.read_at.is_some()));
+    }
+
+    #[test]
+    fn reply_mailboxes_are_for_humans_sending_to_agents_that_read() {
+        let (mut conn, will, [mateo, zed, _]) = board();
+        ensure_human(&mut conn, proto::EnsureHumanRequest { name: "ada".into() }).unwrap();
+        let req = proto::SetGroupWriterRequest {
+            group: "crew".into(),
+            agent: "Mateo".into(),
+            grant: true,
+        };
+        set_group_writer(&mut conn, &will, req).unwrap();
+        let human_only = "reply mailboxes are for humans; an agent has none";
+        assert_eq!(
+            invalid(mailbox_send(&mut conn, &mateo, "Zed", None).unwrap_err()),
+            human_only
+        );
+        assert_eq!(
+            invalid(mailbox_send(&mut conn, &mateo, "Zed", Some("mb-x")).unwrap_err()),
+            human_only
+        );
+        let req = proto::ReadRequest {
+            mailbox: Some("mb-x".into()),
+            ..Default::default()
+        };
+        assert_eq!(invalid(read(&mut conn, &zed, req).unwrap_err()), human_only);
+
+        let direct_only = "a reply mailbox sends direct messages to agents by name only: no \
+                           groups, controls or id: references";
+        for to in ["@crew", "id:will@local"] {
+            assert_eq!(
+                invalid(mailbox_send(&mut conn, &will, to, None).unwrap_err()),
+                direct_only
+            );
+        }
+        let req = proto::SendRequest {
+            to: "Mateo".into(),
+            body: "stop".into(),
+            control: Some(proto::Control::Cancel.into()),
+            new_mailbox: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            invalid(send(&mut conn, &will, req).unwrap_err()),
+            direct_only
+        );
+        assert_eq!(
+            invalid(mailbox_send(&mut conn, &will, "ada", None).unwrap_err()),
+            "a reply mailbox sends to an agent, not to a human"
+        );
+        assert_eq!(
+            invalid(mailbox_send(&mut conn, &will, "Mateo", Some("no/slash")).unwrap_err()),
+            "invalid mailbox \"no/slash\": use 1-128 letters, digits, '_' or '-'"
+        );
+
+        let req = proto::SetSendOnlyRequest {
+            agent: "Lu".into(),
+            send_only: true,
+        };
+        set_send_only(&mut conn, &will, req).unwrap();
+        assert_eq!(
+            invalid(mailbox_send(&mut conn, &will, "Lu", None).unwrap_err()),
+            "Lu is send-only and never reads mail, so it can't answer a mailbox"
+        );
+
+        // An automatic reply answers only the owner's mailbox mail to it.
+        let plain = say(&mut conn, &will, "Mateo", "plain");
+        let auto = |conn: &mut Connection, id| {
+            let req = proto::AutoReplyRequest {
+                key: format!("k{id}"),
+                body: "auto".into(),
+                reply_to: Some(id),
+            };
+            invalid(auto_reply(conn, &mateo, req).unwrap_err())
+        };
+        assert_eq!(
+            auto(&mut conn, plain),
+            format!("message {plain} is not from one of your owner's mailboxes to you")
+        );
+        let to_zed = mailbox_send(&mut conn, &will, "Zed", None)
+            .unwrap()
+            .id
+            .unwrap();
+        assert_eq!(
+            auto(&mut conn, to_zed),
+            format!("message {to_zed} is not from one of your owner's mailboxes to you")
         );
     }
 

@@ -303,4 +303,52 @@ mod tests {
         mail.unregister(&key);
         assert!(!woke(&mut conn, &|c| send(c, &will, "Ana")));
     }
+
+    #[test]
+    fn mailbox_mail_wakes_only_that_mailbox() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        db::migrate(&mut conn).unwrap();
+        let will = Caller {
+            human: Some("will".into()),
+            ..Default::default()
+        };
+        let req = proto::EnsureHumanRequest {
+            name: "will".into(),
+        };
+        service::ensure_human(&mut conn, req).unwrap();
+        let (ana, _) = agent(&mut conn, &will, "Ana");
+        let will_id = service::whoami(&mut conn, &will).unwrap().id;
+        let address = db::native_address_row(&conn, EntityKind::Human, will_id).unwrap();
+        let mail = Mail::default();
+        mail.attach(&conn, || |_: &str, _| {});
+        let req = proto::SendRequest {
+            to: "Ana".into(),
+            body: "hi".into(),
+            new_mailbox: true,
+            ..Default::default()
+        };
+        let sent = service::send(&mut conn, &will, req).unwrap();
+        let mailbox = sent.mailbox.unwrap();
+        let main = (Kind::Human as i32, will_id, String::new());
+        let side = (Kind::Human as i32, will_id, mailbox);
+        mail.register(main.clone(), address);
+        mail.register(side.clone(), address);
+        let (mut main_seen, mut side_seen) = (mail.everyone(), mail.everyone());
+        let ana_mail = service::read(&mut conn, &ana, proto::ReadRequest::default())
+            .unwrap()
+            .messages;
+        let req = proto::SendRequest {
+            body: "back".into(),
+            reply_to: ana_mail.iter().map(|m| m.id).max(),
+            ..Default::default()
+        };
+        service::send(&mut conn, &ana, req).unwrap();
+        mail.after_call(&conn);
+        assert!(mail.take(&side, &mut side_seen));
+        assert!(!mail.take(&main, &mut main_seen));
+        send(&mut conn, &ana, "will");
+        mail.after_call(&conn);
+        assert!(!mail.take(&side, &mut side_seen));
+        assert!(mail.take(&main, &mut main_seen));
+    }
 }

@@ -60,6 +60,10 @@ export interface Message {
   control: number | null;
   timer_id: number | null;
   auto_reply: boolean | null;
+  /** A human sender's reply mailbox, shown as `NAME#MAILBOX`. */
+  from_mailbox?: string | null;
+  /** A human recipient's reply mailbox. */
+  to_mailbox?: string | null;
 }
 
 export interface Timer {

@@ -1063,10 +1063,10 @@ database and its sidecars together, and placing the snapshot in a clean state
 directory with suitable ownership. Start one server using the same or a newer
 compatible version. The README contains the operational procedure.
 
-## Human reply mailboxes (proposed)
+## Human reply mailboxes
 
-Status: proposed, not implemented. No backward compatibility: upgrade the
-server, then runners and clients, before using mailboxes.
+Status: implemented (`reply-mailboxes.v1`). No backward compatibility: upgrade
+the server, then runners and clients, before using mailboxes.
 
 A human sometimes works through a delegate that is not a BBS agent, such as an
 interactive coding session running under the human's own credentials. The
@@ -1104,11 +1104,13 @@ out of the main inbox without change.
   expires or deletes it, and its messages are ordinary history.
 - Native sends and replies carry runs: the reply target for a native sender
   keeps its run, and the native send path writes the sender run and the
-  recipient run (today `address_target` keeps a run only for remote targets
-  and `insert_message`/`insert_delivery` write `''`). So an agent's ordinary
-  `bbs_reply` to `NAME#MAILBOX` reaches the mailbox.
+  recipient run. So an agent's ordinary `bbs_reply` to `NAME#MAILBOX` reaches
+  the mailbox. An agent reaches a mailbox only by replying: `Send` takes no
+  `NAME#MAILBOX` recipient.
 - `Read`, `WaitForMail`, `Send` with `reply_to`, and marking read take
-  `mailbox` and then work on that mailbox's deliveries only.
+  `mailbox` and then work on that mailbox's deliveries only. One
+  `WaitForMail` may run per mailbox, beside the one for the main inbox; a
+  delivery wakes only the waiter for its run.
 - `AutoReplyRequest` gains `reply_to` (a message ID). It must name a message
   delivered to the calling agent from one of its owner's mailboxes, or the call
   is `INVALID_ARGUMENT`; the reply then goes to that mailbox answering the
@@ -1123,17 +1125,21 @@ out of the main inbox without change.
 
 **Display.** The feed, find and the web UI show mailbox messages in the
 conversation between the human and the other party, with the human written
-`NAME#MAILBOX`, so the human sees everything sent in their name. This is new
-work: the feed's delivery join and the `DeliveredTo` filter select run `''`
-today, and a run renders through the remote display path. The web UI does not
-list mailboxes as conversations of their own.
+`NAME#MAILBOX`, so the human sees everything sent in their name. `Message`
+carries `from_mailbox` and `to_mailbox` for this, and the feed joins a direct
+message's delivery on its run, so a reply read in the mailbox shows as read.
+In an agent's conversation the web UI draws mailbox mail as cards naming the
+mailbox, never as the human's own chat, and does not mark it read. Find names
+the run as `ENTITY@NAMESPACE#RUN`. The web UI does not list mailboxes as
+conversations of their own.
 
-**CLI.** `bbs send --to Theo --mailbox new BODY` prints the mailbox ID; `bbs send
+**CLI.** `bbs send --to Theo --mailbox new BODY` prints the mailbox ID (`Sent to
+Theo from mailbox mb-…`); `bbs send
 --mailbox ID`, and the existing `bbs reply` with a new `--mailbox ID` option,
 send from it; `bbs read --mailbox ID`
 (with `--wait` to block) reads its mail.
 
-**Headless runners.** `proto::Message` gains the sender's run, so the runner can
+**Headless runners.** `proto::Message` carries the sender's run, so the runner can
 tell a mailbox message from plain owner input. A message from one of the
 owner's mailboxes:
 
