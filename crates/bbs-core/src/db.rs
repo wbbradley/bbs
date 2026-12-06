@@ -164,6 +164,10 @@ pub struct MessageView {
     /// The message this one answers: its ID here, or its origin
     /// `NAMESPACE:MESSAGE_ID` when this installation does not have it.
     pub in_reply_to: Option<String>,
+    /// The native human sender's reply mailbox.
+    pub from_mailbox: Option<String>,
+    /// Feed only: the native human recipient's reply mailbox.
+    pub to_mailbox: Option<String>,
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -573,6 +577,43 @@ pub fn agent_is_live(conn: &Connection, id: i64) -> Result<bool> {
         |r| r.get(0),
     )?;
     Ok(n > 0)
+}
+
+pub fn agent_is_send_only(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(
+        conn.query_row("SELECT send_only FROM agents WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
+/// A new reply mailbox ID for a human: `mb-` and 8 random base58 characters.
+pub fn new_mailbox_id(conn: &Connection, human_id: i64) -> Result<String> {
+    const BASE58: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    loop {
+        let id: String = (0..8)
+            .map(|_| BASE58[rand::random_range(0..BASE58.len())] as char)
+            .collect();
+        let id = format!("mb-{id}");
+        if !mailbox_used(conn, human_id, &id)? {
+            return Ok(id);
+        }
+    }
+}
+
+/// Whether human `human_id` has sent from, or been sent mail at, mailbox `run`.
+pub fn mailbox_used(conn: &Connection, human_id: i64, run: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM messages
+                 WHERE sender_address_id = {a} AND sender_run_id = ?2)
+             OR EXISTS (SELECT 1 FROM deliveries
+                 WHERE recipient_address_id = {a} AND recipient_run_id = ?2)",
+            a = address_sql(EntityKind::Human, "?1")
+        ),
+        params![human_id, run],
+        |r| r.get(0),
+    )?)
 }
 
 pub fn human_by_token_hash(conn: &Connection, hash: &str) -> Result<Option<Principal>> {
@@ -1172,6 +1213,7 @@ const COPY_JOINS: &str = "
     LEFT JOIN entities oe ON oe.id = oa.entity_id";
 
 /// Columns read by [`copy_view`], with [`SENDER_JOINS`] and [`COPY_JOINS`]: a
+/// native human sender's reply mailbox, then a
 /// copy's original sender, whether the group sent it itself (a notice),
 /// whether the original sender is in another namespace than the group, and
 /// what the message answers. A remote sender names what it answers, so the
@@ -1191,7 +1233,8 @@ fn copy_columns(reader: Option<&str>) -> String {
         "CASE WHEN oe.id IS NULL THEN NULL ELSE {} END, oe.id = se.id, oe.namespace != se.namespace,
          m.in_reply_to_namespace, m.in_reply_to_message_id,
          (SELECT r.id FROM messages r WHERE r.origin_namespace = m.in_reply_to_namespace
-            AND r.origin_message_id = m.in_reply_to_message_id {visible})",
+            AND r.origin_message_id = m.in_reply_to_message_id {visible}),
+         CASE WHEN sb.human_id IS NOT NULL AND m.sender_run_id != '' THEN m.sender_run_id END",
         remote_display_sql("oe", "oa", "coalesce(m.group_copy_sender_run_id, '')")
     )
 }
@@ -1216,6 +1259,7 @@ fn copy_view(mut view: MessageView, r: &rusqlite::Row, at: usize) -> rusqlite::R
         (None, Some(ns), Some(id)) => Some(format!("{ns}:{id}")),
         _ => None,
     };
+    view.from_mailbox = r.get(at + 6)?;
     Ok(view)
 }
 
@@ -1391,6 +1435,19 @@ pub fn insert_message(
     body: &str,
     now: &str,
 ) -> Result<i64> {
+    insert_message_runs(conn, (from, ""), to, "", body, now)
+}
+
+/// [`insert_message`] with the sender's run and a direct recipient's run: a
+/// human's reply mailbox, or `''` for none.
+pub fn insert_message_runs(
+    conn: &Connection,
+    (from, from_run): (&Principal, &str),
+    to: To,
+    to_run: &str,
+    body: &str,
+    now: &str,
+) -> Result<i64> {
     let (kind, to_id, group) = match to {
         To::Group(id) => (EntityKind::Group, id, Some(id)),
         To::Direct(kind, id) => (kind.into(), id, None),
@@ -1398,19 +1455,29 @@ pub fn insert_message(
     let inserted = conn.execute(
         &format!(
             "INSERT INTO messages (origin_namespace, origin_message_id, sender_address_id,
-                 recipient_address_id, to_group_id, body, created_at, authored_at)
-             SELECT namespace, ?1, {}, {}, ?4, ?5, ?6, ?6 FROM bbs_installation",
+                 sender_run_id, recipient_address_id, recipient_run_id, to_group_id, body,
+                 created_at, authored_at)
+             SELECT namespace, ?1, {}, ?7, {}, ?8, ?4, ?5, ?6, ?6 FROM bbs_installation",
             address_sql(from.kind.into(), "?2"),
             address_sql(kind, "?3"),
         ),
-        params![new_message_id(), from.id, to_id, group, body, now],
+        params![
+            new_message_id(),
+            from.id,
+            to_id,
+            group,
+            body,
+            now,
+            from_run,
+            to_run
+        ],
     )?;
     if inserted != 1 {
         bail!("this database has no installation namespace");
     }
     let id = conn.last_insert_rowid();
     if let To::Direct(kind, to_id) = to {
-        insert_delivery(conn, id, kind, to_id)?;
+        insert_delivery_run(conn, id, kind, to_id, to_run)?;
     }
     Ok(id)
 }
@@ -1437,13 +1504,23 @@ pub fn set_agent_token(conn: &Connection, agent_id: i64, token: &str) -> Result<
 
 /// Deliver a broadcast to one recipient.
 pub fn insert_delivery(conn: &Connection, message_id: i64, kind: Kind, id: i64) -> Result<()> {
+    insert_delivery_run(conn, message_id, kind, id, "")
+}
+
+fn insert_delivery_run(
+    conn: &Connection,
+    message_id: i64,
+    kind: Kind,
+    id: i64,
+    run: &str,
+) -> Result<()> {
     conn.execute(
         &format!(
-            "INSERT INTO deliveries (message_id, recipient_address_id, direct)
-             SELECT id, {}, to_group_id IS NULL FROM messages WHERE id = ?1",
+            "INSERT INTO deliveries (message_id, recipient_address_id, recipient_run_id, direct)
+             SELECT id, {}, ?3, to_group_id IS NULL FROM messages WHERE id = ?1",
             address_sql(kind.into(), "?2")
         ),
-        params![message_id, id],
+        params![message_id, id, run],
     )?;
     Ok(())
 }
@@ -1473,8 +1550,9 @@ pub fn set_message_in_reply_to(
 /// Who a reply goes to.
 #[derive(Debug)]
 pub enum ReplyTarget {
-    /// A native human or agent.
-    Native(Principal),
+    /// A native human or agent, and its run: a human's reply mailbox, or
+    /// `''`.
+    Native(Principal, String),
     /// Another installation's exact address, run included, as
     /// [`crate::entity::remote_display`] names it.
     Remote(String),
@@ -1500,15 +1578,20 @@ pub struct ReplySource {
 /// (`hubclient.ReplyTo`): a group copy's original sender, answering the
 /// original message, unless the group itself sent it (a notice); otherwise
 /// the message's exact sender, answering the message. None when there is no
-/// such message.
-pub fn reply_source(conn: &Connection, me: &Principal, id: i64) -> Result<Option<ReplySource>> {
+/// such message. `me_run` is the caller's reply mailbox, or `''`.
+pub fn reply_source(
+    conn: &Connection,
+    me: &Principal,
+    me_run: &str,
+    id: i64,
+) -> Result<Option<ReplySource>> {
     let me_address = address_sql(me.kind.into(), "?2");
     let row = conn
         .query_row(
             &format!(
                 "SELECT m.sender_address_id = {me_address},
                     EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.id
-                      AND d.recipient_address_id = {me_address} AND d.recipient_run_id = ''),
+                      AND d.recipient_address_id = {me_address} AND d.recipient_run_id = ?3),
                     m.origin_namespace, m.origin_message_id, m.sender_address_id, m.sender_run_id,
                     m.group_copy_namespace, m.group_copy_message_id, oa.id,
                     coalesce(m.group_copy_sender_run_id, ''), oa.entity_id = sa.entity_id
@@ -1518,7 +1601,7 @@ pub fn reply_source(conn: &Connection, me: &Principal, id: i64) -> Result<Option
                    AND oa.id = m.group_copy_sender_address_id
                  WHERE m.id = ?1"
             ),
-            params![id, me.id],
+            params![id, me.id, me_run],
             |r| {
                 Ok((
                     r.get::<_, bool>(0)?,
@@ -1572,7 +1655,7 @@ fn address_target(conn: &Connection, address: i64, run: &str) -> Result<ReplyTar
             };
             Ok(
                 match (principal(Kind::Agent, 3)?, principal(Kind::Human, 5)?) {
-                    (Some(p), _) | (_, Some(p)) => ReplyTarget::Native(p),
+                    (Some(p), _) | (_, Some(p)) => ReplyTarget::Native(p, run.to_string()),
                     _ => ReplyTarget::Remote(crate::entity::remote_display(
                         &r.get::<_, String>(0)?,
                         &r.get::<_, String>(1)?,
@@ -1587,15 +1670,15 @@ fn address_target(conn: &Connection, address: i64, run: &str) -> Result<ReplyTar
 }
 
 /// An accepted auto-reply for this (registration, key), if any: its message
-/// id, the body as stored, and the human it was delivered to.
+/// id, the body as stored, and the human and run it was delivered to.
 pub fn find_auto_reply(
     conn: &Connection,
     agent_id: i64,
     key: &str,
-) -> Result<Option<(i64, String, i64)>> {
+) -> Result<Option<(i64, String, i64, String)>> {
     Ok(conn
         .query_row(
-            "SELECT ar.message_id, m.body, rb.human_id
+            "SELECT ar.message_id, m.body, rb.human_id, d.recipient_run_id
              FROM auto_replies ar
              JOIN messages m ON m.id = ar.message_id
              JOIN deliveries d ON d.message_id = ar.message_id
@@ -1603,7 +1686,7 @@ pub fn find_auto_reply(
              JOIN entity_local_bindings rb ON rb.entity_id = ra.entity_id AND rb.human_id IS NOT NULL
              WHERE ar.agent_id = ?1 AND ar.key = ?2",
             params![agent_id, key],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?)
 }
@@ -1866,7 +1949,8 @@ pub fn record_human_conversation(
     Ok(())
 }
 
-/// The inbox of `me`, a principal of `kind` whose id is ?2 (?1 is the kind).
+/// The inbox of `me`, a principal of `kind` whose id is ?2 (?1 is the kind),
+/// in run ?3: a human's reply mailbox, or `''` for the main inbox.
 fn inbox_select(kind: Kind) -> String {
     format!(
         "SELECT m.id, m.created_at, {SENDER_KIND}, {},
@@ -1881,7 +1965,7 @@ fn inbox_select(kind: Kind) -> String {
          LEFT JOIN agent_owners reader ON ?1 = 'agent' AND reader.agent_id = ?2
          LEFT JOIN humans reader_owner ON reader_owner.id = reader.human_id
          LEFT JOIN bbs_groups g ON g.id = m.to_group_id
-         WHERE d.recipient_address_id = {} AND d.recipient_run_id = ''",
+         WHERE d.recipient_address_id = {} AND d.recipient_run_id = ?3",
         *SENDER_NAME,
         copy_columns(Some("d.recipient_address_id")),
         address_sql(kind.into(), "?2")
@@ -1914,29 +1998,32 @@ fn message_view(r: &rusqlite::Row) -> rusqlite::Result<MessageView> {
         group_notice: false,
         reported: false,
         in_reply_to: None,
+        from_mailbox: None,
+        to_mailbox: None,
     };
     copy_view(view, r, 11)
 }
 
-/// Mark read `me`'s unread mail from one sender; returns how many.
+/// Mark read unread mail from one sender in `me`'s inbox `run` (a reply
+/// mailbox, or `''`); returns how many.
 pub fn mark_read_from(
     conn: &Connection,
-    me: &Principal,
+    (me, run): (&Principal, &str),
     from: &Principal,
     now: &str,
 ) -> Result<usize> {
     Ok(conn.execute(
         &mark_read_from_sql(me.kind, from.kind),
-        params![now, me.kind.as_str(), me.id, from.id],
+        params![now, me.kind.as_str(), me.id, from.id, run],
     )?)
 }
 
 /// [`mark_read_from`]'s update: ?1 the time, ?2 and ?3 the reader's kind and
-/// id, ?4 the sender's id.
+/// id, ?4 the sender's id, ?5 the reader's run.
 fn mark_read_from_sql(me: Kind, from: Kind) -> String {
     format!(
             "UPDATE deliveries SET archived_at = ?1
-             WHERE recipient_address_id = {} AND recipient_run_id = '' AND archived_at IS NULL
+             WHERE recipient_address_id = {} AND recipient_run_id = ?5 AND archived_at IS NULL
                AND message_id IN (SELECT id FROM messages WHERE sender_address_id = {})
                AND (?2 != 'agent'
                  OR EXISTS (SELECT 1 FROM messages m
@@ -2091,17 +2178,18 @@ static FOCUS_ALLOWS: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-pub fn has_unread(conn: &Connection, me: &Principal) -> Result<bool> {
+/// Whether `me`'s inbox `run` (a reply mailbox, or `''`) has unread mail.
+pub fn has_unread(conn: &Connection, (me, run): (&Principal, &str)) -> Result<bool> {
     let sql = has_unread_sql(me.kind);
-    let n: i64 = conn.query_row(&sql, params![me.kind.as_str(), me.id], |r| r.get(0))?;
+    let n: i64 = conn.query_row(&sql, params![me.kind.as_str(), me.id, run], |r| r.get(0))?;
     Ok(n != 0)
 }
 
-/// [`has_unread`]'s query: ?1 and ?2 the reader's kind and id.
+/// [`has_unread`]'s query: ?1 and ?2 the reader's kind and id, ?3 its run.
 fn has_unread_sql(kind: Kind) -> String {
     format!(
         "SELECT EXISTS (SELECT 1 FROM deliveries
-         WHERE recipient_address_id = {} AND recipient_run_id = '' AND archived_at IS NULL
+         WHERE recipient_address_id = {} AND recipient_run_id = ?3 AND archived_at IS NULL
          AND EXISTS (SELECT 1 FROM messages m WHERE m.id = deliveries.message_id
            AND {})
          AND (?1 != 'agent'
@@ -2115,10 +2203,11 @@ fn has_unread_sql(kind: Kind) -> String {
     )
 }
 
-/// Fetch unread messages oldest-first and mark them archived.
+/// Fetch unread messages of `me`'s inbox `run` (a reply mailbox, or `''`)
+/// oldest-first and mark them archived.
 pub fn take_unread(
     conn: &Connection,
-    me: &Principal,
+    (me, run): (&Principal, &str),
     limit: Option<u32>,
     now: &str,
 ) -> Result<Vec<MessageView>> {
@@ -2126,20 +2215,21 @@ pub fn take_unread(
     let limit = limit.map_or(i64::MAX, i64::from);
     let msgs: Vec<MessageView> = conn
         .prepare(&sql)?
-        .query_map(params![me.kind.as_str(), me.id, limit], message_view)?
+        .query_map(params![me.kind.as_str(), me.id, run, limit], message_view)?
         .collect::<Result<_, _>>()?;
     let mut archive = conn.prepare(&format!(
         "UPDATE deliveries SET archived_at = ?1
-         WHERE message_id = ?2 AND recipient_address_id = {} AND recipient_run_id = ''",
+         WHERE message_id = ?2 AND recipient_address_id = {} AND recipient_run_id = ?4",
         address_sql(me.kind.into(), "?3")
     ))?;
     for m in &msgs {
-        archive.execute(params![now, m.id, me.id])?;
+        archive.execute(params![now, m.id, me.id, run])?;
     }
     Ok(msgs)
 }
 
-/// [`take_unread`]'s query: ?1 and ?2 the reader's kind and id, ?3 the limit.
+/// [`take_unread`]'s query: ?1 and ?2 the reader's kind and id, ?3 its run,
+/// ?4 the limit.
 fn take_unread_sql(kind: Kind) -> String {
     // A drain's final notice must follow older mail even if the wall clock
     // moved backwards. Later owner Cancel commands bypass the watermark;
@@ -2152,28 +2242,32 @@ fn take_unread_sql(kind: Kind) -> String {
            WHERE o.agent_id = ?2), 9223372036854775807))
          ORDER BY CASE WHEN ?1 = 'agent' AND EXISTS (
            SELECT 1 FROM agent_drains r JOIN agent_owners o ON o.human_id = r.human_id
-           WHERE o.agent_id = ?2) THEN m.id END, m.created_at, m.id LIMIT ?3",
+           WHERE o.agent_id = ?2) THEN m.id END, m.created_at, m.id LIMIT ?4",
         inbox_select(kind),
         *FOCUS_ALLOWS,
     )
 }
 
+/// Archived mail of `me`'s inbox `run` (a reply mailbox, or `''`).
 pub fn archived_since(
     conn: &Connection,
-    me: &Principal,
+    (me, run): (&Principal, &str),
     since: Option<&str>,
     limit: Option<u32>,
 ) -> Result<Vec<MessageView>> {
     let sql = format!(
         "{} AND d.archived_at IS NOT NULL AND m.control IS NULL
-         AND (?3 IS NULL OR m.created_at >= ?3)
-         ORDER BY m.created_at, m.id LIMIT ?4",
+         AND (?4 IS NULL OR m.created_at >= ?4)
+         ORDER BY m.created_at, m.id LIMIT ?5",
         inbox_select(me.kind)
     );
     let limit = limit.map_or(i64::MAX, i64::from);
     let msgs = conn
         .prepare(&sql)?
-        .query_map(params![me.kind.as_str(), me.id, since, limit], message_view)?
+        .query_map(
+            params![me.kind.as_str(), me.id, run, since, limit],
+            message_view,
+        )?
         .collect::<Result<_, _>>()?;
     Ok(msgs)
 }
@@ -2638,7 +2732,9 @@ pub fn feed_messages(
     let sql = format!(
         "SELECT m.id, m.created_at, {SENDER_KIND}, {}, g.name,
                 COALESCE(ta.name, th.name, {}), d.archived_at, m.body, owner.name,
-                to_owner.name, m.auto_reply, {}
+                to_owner.name, m.auto_reply, {},
+                CASE WHEN th.id IS NOT NULL AND d.recipient_run_id != ''
+                  THEN d.recipient_run_id END
          FROM messages m
          {SENDER_JOINS}
          {COPY_JOINS}
@@ -2646,7 +2742,7 @@ pub fn feed_messages(
          LEFT JOIN humans owner ON owner.id = sender.human_id
          LEFT JOIN bbs_groups g ON g.id = m.to_group_id
          LEFT JOIN deliveries d ON m.to_group_id IS NULL AND d.message_id = m.id
-           AND d.recipient_run_id = ''
+           AND d.recipient_run_id = m.recipient_run_id
          LEFT JOIN entity_addresses ra ON ra.id = d.recipient_address_id
          LEFT JOIN entity_local_bindings rb ON rb.entity_id = ra.entity_id
          LEFT JOIN agents ta ON ta.id = rb.agent_id
@@ -2692,6 +2788,8 @@ pub fn feed_messages(
                 group_notice: false,
                 reported: false,
                 in_reply_to: None,
+                from_mailbox: None,
+                to_mailbox: r.get(18)?,
             };
             copy_view(view, r, 11)
         })?
@@ -3275,7 +3373,7 @@ mod tests {
             id: 1,
             name: "Aiko".into(),
         };
-        let unread = take_unread(&conn, &reader, None, "2026-10-15").unwrap();
+        let unread = take_unread(&conn, (&reader, ""), None, "2026-10-15").unwrap();
         assert_eq!(unread.len(), 1);
         assert_eq!(unread[0].to_group.as_deref(), Some("acme"));
         assert!(
@@ -3886,11 +3984,12 @@ mod tests {
         assert_eq!(bodies, ["hi Bram"]);
         // Live delivery still hands both controls to the driver, and report
         // correlation still finds the set-effort one.
-        let delivered: Vec<_> = take_unread(&conn, &bram, None, "2026-10-09T01:00:00.000000Z")
-            .unwrap()
-            .into_iter()
-            .map(|m| (m.body, m.control))
-            .collect();
+        let delivered: Vec<_> =
+            take_unread(&conn, (&bram, ""), None, "2026-10-09T01:00:00.000000Z")
+                .unwrap()
+                .into_iter()
+                .map(|m| (m.body, m.control))
+                .collect();
         assert_eq!(
             delivered,
             [
@@ -3911,13 +4010,13 @@ mod tests {
             Some("set-effort")
         );
         // Archived history excludes controls too, oldest-first and limited.
-        let history: Vec<_> = archived_since(&conn, &bram, None, None)
+        let history: Vec<_> = archived_since(&conn, (&bram, ""), None, None)
             .unwrap()
             .into_iter()
             .map(|m| m.body)
             .collect();
         assert_eq!(history, ["hi Bram"]);
-        let history: Vec<_> = archived_since(&conn, &bram, None, Some(1))
+        let history: Vec<_> = archived_since(&conn, (&bram, ""), None, Some(1))
             .unwrap()
             .into_iter()
             .map(|m| m.body)
@@ -3975,7 +4074,7 @@ mod tests {
         assert_eq!(feed[1].to_name.as_deref(), Some("Bram"));
         assert_eq!(feed[1].read_at, None);
 
-        take_unread(&conn, &b, None, "2026-10-09T01:00:00.000000Z").unwrap();
+        take_unread(&conn, (&b, ""), None, "2026-10-09T01:00:00.000000Z").unwrap();
         let feed = feed_messages(&conn, 10, &FeedFilter::default()).unwrap();
         assert_eq!(feed[0].read_at, None, "broadcast read times stay hidden");
         assert_eq!(
@@ -4224,16 +4323,21 @@ mod tests {
             ]
         );
         // Read state round-trips through the delivery.
-        assert!(has_unread(&conn, &scout).unwrap());
-        let read = take_unread(&conn, &scout, None, "t2").unwrap();
+        assert!(has_unread(&conn, (&scout, "")).unwrap());
+        let read = take_unread(&conn, (&scout, ""), None, "t2").unwrap();
         assert_eq!(read.len(), 1);
         assert_eq!(
             (read[0].from_kind, read[0].from_name.as_str()),
             (Kind::Human, "will")
         );
-        assert!(!has_unread(&conn, &scout).unwrap());
-        assert_eq!(archived_since(&conn, &scout, None, None).unwrap().len(), 1);
-        assert_eq!(mark_read_from(&conn, &will, &scout, "t3").unwrap(), 1);
+        assert!(!has_unread(&conn, (&scout, "")).unwrap());
+        assert_eq!(
+            archived_since(&conn, (&scout, ""), None, None)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(mark_read_from(&conn, (&will, ""), &scout, "t3").unwrap(), 1);
     }
 
     #[test]

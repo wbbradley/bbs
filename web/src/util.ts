@@ -125,7 +125,14 @@ export function isRemoteName(name: string | null | undefined): boolean {
 }
 
 export function senderName(m: Message): string {
-  return m.from_kind === Kind.Agent ? qualified(m.from_name, m.from_owner) : m.from_name;
+  return m.from_kind === Kind.Agent
+    ? qualified(m.from_name, m.from_owner)
+    : withMailbox(m.from_name, m.from_mailbox);
+}
+
+/** A human's name with a reply mailbox, as `NAME#MAILBOX`. */
+export function withMailbox(name: string, mailbox: string | null | undefined): string {
+  return mailbox ? `${name}#${mailbox}` : name;
 }
 
 export function cap99(n: number | null | undefined): string {

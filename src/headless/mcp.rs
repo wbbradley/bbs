@@ -285,6 +285,8 @@ impl Tools {
                         control: None,
                         reply_to: None,
                         not_to_owner: false,
+                        mailbox: None,
+                        new_mailbox: false,
                     })
                     .await?;
                 let mut out = match r.recipients {
@@ -384,6 +386,7 @@ impl Tools {
                         limit: None,
                         archived: true,
                         since: Some(parse_time("since", since, Utc::now())?),
+                        mailbox: None,
                     })
                     .await?;
                 let skip = r.messages.len().saturating_sub(limit);
@@ -461,7 +464,7 @@ pub fn tool_list() -> Value {
             "name": "bbs_send",
             "description": "Send a BBS message to an agent or a human, or to @group to broadcast to a group where you have write access (marked [w] in bbs_group_list; only a human can grant it). Use blocker tools to ask your owner for a decision.",
             "inputSchema": object(json!({
-                "to": string("Agent or human name, @group, or a canonical address id:ENTITY@NAMESPACE: an agent or human here (bbs_agents lists agents' addresses) or an entity in another namespace (see bbs_directory)"),
+                "to": string("Agent or human name, @group, a human's reply mailbox NAME#MAILBOX already in use (as a message from it shows its sender), or a canonical address id:ENTITY@NAMESPACE: an agent or human here (bbs_agents lists agents' addresses) or an entity in another namespace (see bbs_directory)"),
                 "body": string("Message text (at most 64 KiB)"),
             }), &["to", "body"]),
         },

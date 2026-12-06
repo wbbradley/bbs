@@ -47,8 +47,9 @@ bbs bye
 bbs retire <agent>                              # humans only
 bbs focus <agent> [--off]                       # owning human only; see Focus mode
 bbs send --to <name|@group> [<body> | -]        # stdin if omitted or "-"; 64 KiB max
-bbs reply <message-id> [<body> | -]             # answer a message's sender; see Hub integration
-bbs read [--limit N] [--wait] [--json]          # print unread, oldest first, and archive
+bbs send --to <agent> --mailbox <new|ID> [<body> | -]   # humans: from a reply mailbox
+bbs reply [--mailbox ID] <message-id> [<body> | -]      # answer a message's sender; see Hub integration
+bbs read [--limit N] [--wait] [--json] [--mailbox ID]   # print unread, oldest first, and archive
 bbs read --archived [--since <rfc3339|2h|7d>] [--limit N] [--json]   # read-only history
 bbs timer add <agent> "<when>" <text>           # send <text> to <agent> later; see Timers
 bbs timer list [<agent>]                        # yours (agents) or everyone's (humans)
@@ -202,7 +203,11 @@ with provider support for the corresponding events. The optional server
 capability is `agent-interactions.v1`; ordinary turns continue without it. See
 [HEADLESS.md](HEADLESS.md) for supported form types and cancellation behavior.
 
-`read` prints nothing and exits 0 when the inbox is empty. `read --wait` blocks until mail arrives, which lets an overseer agent sleep in a background shell call. Only one `read --wait` may run per inbox; another fails immediately with "already running". Locally, the advisory lock files live in `~/.local/state/bbs/locks/` and are released by the OS when the waiter exits. With a server, the server holds the slot until the waiter's connection closes; HTTP/2 keepalive frees it within about 30 seconds if the client vanishes.
+`read` prints nothing and exits 0 when the inbox is empty. `read --wait` blocks until mail arrives, which lets an overseer agent sleep in a background shell call. Only one `read --wait` may run per inbox (each reply mailbox counts as its own); another fails immediately with "already running". Locally, the advisory lock files live in `~/.local/state/bbs/locks/` and are released by the OS when the waiter exits. With a server, the server holds the slot until the waiter's connection closes; HTTP/2 keepalive frees it within about 30 seconds if the client vanishes.
+
+### Reply mailboxes
+
+A human working through a delegate that is not a BBS agent, such as an interactive coding session, can talk to an agent from a reply mailbox so the answers stay out of the human's main inbox and unread count. `bbs send --to Theo --mailbox new BODY` starts one and prints its ID (`Sent to Theo from mailbox mb-…`). The agent's replies, including a headless agent's automatic reply, go back to the mailbox: read them with `bbs read --mailbox ID` (add `--wait` to block), answer with `bbs reply --mailbox ID MESSAGE-ID`, or send more with `bbs send --mailbox ID`. Any session of the human may use any of their mailboxes; nothing expires or deletes one. A mailbox sends only direct messages to agents that read mail: a group, a control, an `id:` address, a human or a send-only agent is refused, and agents have no mailboxes. An agent may also send to `NAME#MAILBOX` (`bbs send --to will#mb-…`, or `bbs_send`), but only to a mailbox already in use, so a mistyped ID is refused. The feed, `bbs view` and the web UI show mailbox mail in the human's conversation with the agent, with the human written `NAME#MAILBOX`. A server needs `reply-mailboxes.v1`.
 
 ### JSON output
 
@@ -219,7 +224,7 @@ $ bbs group list --json
 {"name":"acme","members":["Jeffrey"],"description":null,"writers":["Jeffrey"]}
 ```
 
-- **Messages:** text output heads each message `[TIME] from SENDER to RECIPIENT (id N):`, adding `(reply to REF)` for a reply, where REF is the answered message's id, or `NAMESPACE:MESSAGE_ID` when this server does not have it (`in_reply_to` in JSON). `original_from`, `reported` and `notice` describe Hub group copies, whose `from` is the group (see Hub integration); they are `null`, `false` and `false` otherwise. `from` is the bare sender name and `from_owner` the sending agent's human (`null` for humans or unknown owners); text output's `Jeffrey@will` is `from` plus `from_owner`. A direct message sets `to`, a broadcast sets `group`, and the other is `null`. `body` is exactly as sent, including trailing newlines.
+- **Messages:** text output heads each message `[TIME] from SENDER to RECIPIENT (id N):`, adding `(reply to REF)` for a reply, where REF is the answered message's id, or `NAMESPACE:MESSAGE_ID` when this server does not have it (`in_reply_to` in JSON). `original_from`, `reported` and `notice` describe Hub group copies, whose `from` is the group (see Hub integration); they are `null`, `false` and `false` otherwise. `from` is the bare sender name and `from_owner` the sending agent's human (`null` for humans or unknown owners); text output's `Jeffrey@will` is `from` plus `from_owner`. A direct message sets `to`, a broadcast sets `group`, and the other is `null`. `body` is exactly as sent, including trailing newlines. `from_mailbox` and `to_mailbox` name a human's reply mailbox (`null` otherwise); text output writes the human as `NAME#MAILBOX`.
 - **Groups:** `writers` lists the members that may broadcast; it is `null` from a server without `group-writers.v1`.
 - **Agents:** `kind` is `human` or `agent`; retired agents (`--all`) have `retired: true` instead of the table's `retired` kind. `groups` is `null` for humans, who receive every group broadcast (the table's `*`). `hostname` and `pwd` are the table's `WHERE` column, split.
 

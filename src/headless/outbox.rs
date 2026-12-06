@@ -30,6 +30,10 @@ pub struct Part {
     pub body: String,
     pub sealed: bool,
     sequence: u64,
+    /// The message from one of the owner's reply mailboxes this part answers,
+    /// so it goes to that mailbox; None for the owner's main inbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<i64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -43,6 +47,8 @@ pub struct Outbox {
     dir: PathBuf,
     identity: Identity,
     parts: VecDeque<Part>,
+    /// Where new text goes: see [`Part::reply_to`].
+    reply_to: Option<i64>,
 }
 
 impl Outbox {
@@ -107,6 +113,7 @@ impl Outbox {
             dir: dir.into(),
             identity,
             parts: parts.into(),
+            reply_to: None,
         };
         // A previous process may have stopped mid-message. Deliver its exact
         // durable prefix rather than joining it to newly generated text.
@@ -152,11 +159,21 @@ impl Outbox {
         Ok(())
     }
 
+    /// Send text from now on to the owner's reply mailbox that sent message
+    /// `reply_to`, or with None to the owner's main inbox.
+    pub fn set_reply_to(&mut self, reply_to: Option<i64>) -> Result<()> {
+        if self.reply_to != reply_to {
+            self.seal()?;
+            self.reply_to = reply_to;
+        }
+        Ok(())
+    }
+
     pub fn append(&mut self, source: Source, mut text: &str) -> Result<()> {
         if self
             .parts
             .back()
-            .is_some_and(|p| !p.sealed && p.source != source)
+            .is_some_and(|p| !p.sealed && (p.source != source || p.reply_to != self.reply_to))
         {
             self.seal()?;
         }
@@ -175,6 +192,7 @@ impl Outbox {
                     body: String::new(),
                     sealed: false,
                     sequence,
+                    reply_to: self.reply_to,
                 });
             }
             let part = self.parts.back_mut().unwrap();
@@ -290,6 +308,7 @@ impl Sender {
                             .auto_reply(crate::proto::AutoReplyRequest {
                                 key: part.key.clone(),
                                 body: part.body.clone(),
+                                reply_to: part.reply_to,
                             })
                             .await;
                         result.map_err(|err| {
@@ -435,6 +454,7 @@ mod tests {
             .auto_reply(proto::AutoReplyRequest {
                 key: part.key.clone(),
                 body: part.body.clone(),
+                reply_to: None,
             })
             .await
             .unwrap();
@@ -475,6 +495,86 @@ mod tests {
             .unwrap_err();
         assert!(err.downcast_ref::<LocalRefusal>().is_some());
         assert!(warning_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn parts_left_by_a_restart_still_go_to_the_owners_mailbox() {
+        use crate::{backend::Backend, config::Config, proto, service::Caller};
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::default();
+        let mut db = crate::db::open(&dir.path().join("bbs.db")).unwrap();
+        crate::db::migrate(&mut db).unwrap();
+        drop(db);
+        let will = Caller {
+            human: Some("will".into()),
+            ..Default::default()
+        };
+        let mut human = Backend::open(&config, dir.path(), will).await.unwrap();
+        let req = proto::EnsureHumanRequest {
+            name: "will".into(),
+        };
+        human.ensure_human(req).await.unwrap();
+        let req = proto::RegisterRequest {
+            name: Some("Agent".into()),
+            ..Default::default()
+        };
+        let agent = human.register(req).await.unwrap();
+        let sent = human
+            .send(proto::SendRequest {
+                to: "Agent".into(),
+                body: "question".into(),
+                new_mailbox: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let mailbox = sent.mailbox.unwrap();
+        let caller = Caller {
+            token: Some(agent.token.clone()),
+            ..Default::default()
+        };
+        let mut client = Backend::open(&config, dir.path(), caller).await.unwrap();
+        let me = client.whoami().await.unwrap();
+        let path = dir.path().join("out");
+        let mut out = Outbox::open(&path, "b".into(), me.id).unwrap();
+        out.append(Source::default(), "to main\n").unwrap();
+        out.set_reply_to(sent.id).unwrap();
+        out.append(Source::default(), "sealed\n").unwrap();
+        out.seal().unwrap();
+        out.append(Source::default(), "open\n").unwrap();
+        // The runner stops mid-reply; the next one delivers what is left.
+        drop(out);
+        let mut out = Outbox::open(&path, "b".into(), me.id).unwrap();
+        let reply_to: Vec<_> = out.parts.iter().map(|p| p.reply_to).collect();
+        assert_eq!(reply_to, [None, sent.id, sent.id]);
+        let (warnings, _warning_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut sender = Sender::start(config, dir.path().into(), agent.token, warnings);
+        while let Some(part) = out.ready().cloned() {
+            sender.queue.send(part).await.unwrap();
+            let (key, _) = sender.replies.recv().await.unwrap().unwrap();
+            out.acknowledge(&key).unwrap();
+        }
+        let main = human.read(proto::ReadRequest::default()).await.unwrap();
+        assert!(main.messages.iter().any(|m| m.body == "to main\n"));
+        assert!(
+            !main
+                .messages
+                .iter()
+                .any(|m| m.body != "to main\n" && m.auto_reply == Some(true))
+        );
+        let req = proto::ReadRequest {
+            mailbox: Some(mailbox),
+            ..Default::default()
+        };
+        let bodies: Vec<_> = human
+            .read(req)
+            .await
+            .unwrap()
+            .messages
+            .into_iter()
+            .map(|m| m.body)
+            .collect();
+        assert_eq!(bodies, ["sealed\n", "open\n"]);
     }
 
     #[test]

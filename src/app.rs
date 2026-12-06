@@ -107,11 +107,12 @@ pub async fn run(cli: Cli) -> Result<()> {
             limit,
             wait: true,
             json,
+            mailbox,
             ..
         } => {
             print!(
                 "{}",
-                format_messages(&backend.wait_for_mail(limit).await?, json)?
+                format_messages(&backend.wait_for_mail(limit, mailbox).await?, json)?
             );
             Ok(())
         }
@@ -332,18 +333,22 @@ async fn dispatch(backend: &mut Backend, command: Command) -> Result<String> {
                 (true, false) => format!("{} is not send-only.\n", r.agent),
             }
         }
-        Command::Send { to, body } => {
+        Command::Send { to, mailbox, body } => {
+            let new_mailbox = mailbox.as_deref() == Some("new");
             let req = proto::SendRequest {
                 to,
                 body: read_body(body)?,
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: mailbox.filter(|_| !new_mailbox),
+                new_mailbox,
             };
             let r = backend.send(req).await?;
-            let mut out = match r.recipients {
-                Some(n) => format!("Sent to {} ({n} recipients).\n", r.to),
-                None => format!("Sent to {}.\n", r.to),
+            let mut out = match (r.recipients, &r.mailbox) {
+                (Some(n), _) => format!("Sent to {} ({n} recipients).\n", r.to),
+                (None, Some(mailbox)) => format!("Sent to {} from mailbox {mailbox}.\n", r.to),
+                (None, None) => format!("Sent to {}.\n", r.to),
             };
             if !r.skipped.is_empty() {
                 let _ = writeln!(
@@ -354,17 +359,27 @@ async fn dispatch(backend: &mut Backend, command: Command) -> Result<String> {
             }
             out
         }
-        Command::Reply { message_id, body } => {
-            let r = backend
-                .send(reply_request(message_id, read_body(body)?))
-                .await?;
-            format!("Replied to {}.\n", r.to)
+        Command::Reply {
+            message_id,
+            mailbox,
+            body,
+        } => {
+            let req = proto::SendRequest {
+                mailbox,
+                ..reply_request(message_id, read_body(body)?)
+            };
+            let r = backend.send(req).await?;
+            match r.mailbox {
+                Some(mailbox) => format!("Replied to {} from mailbox {mailbox}.\n", r.to),
+                None => format!("Replied to {}.\n", r.to),
+            }
         }
         Command::Read {
             limit,
             archived,
             since,
             json,
+            mailbox,
             ..
         } => {
             let req = proto::ReadRequest {
@@ -373,6 +388,7 @@ async fn dispatch(backend: &mut Backend, command: Command) -> Result<String> {
                 since: since
                     .map(|s| parse_time("--since", &s, Utc::now()))
                     .transpose()?,
+                mailbox,
             };
             format_messages(&backend.read(req).await?.messages, json)?
         }
@@ -710,8 +726,12 @@ struct MessageJson<'a> {
     from_kind: &'static str,
     /// The sending agent's human; null for humans and unknown owners.
     from_owner: Option<&'a str>,
+    /// A human sender's reply mailbox; null otherwise.
+    from_mailbox: Option<&'a str>,
     /// Direct recipient; null for broadcasts.
     to: Option<&'a str>,
+    /// The recipient human's reply mailbox; null otherwise.
+    to_mailbox: Option<&'a str>,
     /// Broadcast group; null for direct messages.
     group: Option<&'a str>,
     body: &'a str,
@@ -871,6 +891,8 @@ pub(crate) fn reply_request(id: i64, body: String) -> proto::SendRequest {
         control: None,
         reply_to: Some(id),
         not_to_owner: false,
+        mailbox: None,
+        new_mailbox: false,
     }
 }
 
@@ -890,7 +912,9 @@ pub(crate) fn format_messages(msgs: &[proto::Message], json: bool) -> Result<Str
             from: &m.from_name,
             from_kind: kind_name(m.from_kind()),
             from_owner: m.from_owner.as_deref(),
+            from_mailbox: m.from_mailbox.as_deref(),
             to: m.to_name.as_deref(),
+            to_mailbox: m.to_mailbox.as_deref(),
             group: m.to_group.as_deref(),
             body: &m.body,
             timer: m.timer_id,
@@ -913,9 +937,9 @@ pub(crate) fn format_messages(msgs: &[proto::Message], json: bool) -> Result<Str
             };
             format!("{}{marker}", m.sender_display_name())
         });
-        let to = match (&m.to_group, &m.to_name) {
-            (Some(g), _) => format!("@{g}"),
-            (None, to) => to.clone().unwrap_or_default(),
+        let to = match &m.to_group {
+            Some(g) => format!("@{g}"),
+            None => m.recipient_name().unwrap_or_default(),
         };
         let timer = m
             .timer_id
@@ -1152,7 +1176,7 @@ mod tests {
         let reply = Cli::parse_from(["bbs", "reply", "7", "-"]);
         assert!(matches!(
             reply.command,
-            Some(Command::Reply { message_id: 7, body: Some(ref b) }) if b == "-"
+            Some(Command::Reply { message_id: 7, body: Some(ref b), mailbox: None }) if b == "-"
         ));
         let err = Cli::try_parse_from(["bbs", "reply", "DiCkgwvQ", "hi"]).unwrap_err();
         assert!(err.to_string().contains("(id N)"), "{err}");

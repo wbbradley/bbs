@@ -284,8 +284,8 @@ struct State {
     notify: watch::Sender<u64>,
     /// Bumped after each batch of agent activity, which nothing else watches.
     activity: watch::Sender<u64>,
-    /// Inboxes with a `WaitForMail` stream open, as (kind, id).
-    waiters: Mutex<HashSet<(i32, i64)>>,
+    /// Inboxes with a `WaitForMail` stream open.
+    waiters: Mutex<HashSet<mail::Key>>,
     /// Wakes those waiters when a call may have given them mail.
     mail: mail::Mail,
     /// Wakes open streams when a call or another process may have changed
@@ -654,10 +654,10 @@ impl State {
         self: &Arc<Self>,
         caller: Arc<Caller>,
         me: proto::Principal,
-        limit: Option<u32>,
+        (limit, mailbox): (Option<u32>, Option<String>),
         tx: &mpsc::Sender<Result<proto::Message, Status>>,
     ) -> Result<(), Status> {
-        let key = (me.kind, me.id);
+        let key = (me.kind, me.id, mailbox.clone().unwrap_or_default());
         let mut mail = self.mail.subscribe();
         let mut everyone = self.mail.everyone();
         let mut touch =
@@ -669,7 +669,7 @@ impl State {
         loop {
             // Mark seen before checking, so a commit after the check still wakes us.
             mail.borrow_and_update();
-            self.mail.take(key, &mut everyone);
+            self.mail.take(&key, &mut everyone);
             if me.kind() == Kind::Agent {
                 let id = me.id;
                 if !self.call(move |c| db::agent_is_live(c, id)).await? {
@@ -680,6 +680,7 @@ impl State {
             let c = caller.clone();
             let req = proto::ReadRequest {
                 limit,
+                mailbox: mailbox.clone(),
                 ..Default::default()
             };
             let msgs = self.call(move |conn| service::read(conn, &c, req)).await?;
@@ -696,7 +697,7 @@ impl State {
             loop {
                 tokio::select! {
                     _ = mail.changed() => {
-                        if self.mail.take(key, &mut everyone) {
+                        if self.mail.take(&key, &mut everyone) {
                             break;
                         }
                     }
@@ -715,21 +716,27 @@ impl State {
 /// A claimed `WaitForMail` inbox, released when the stream ends or the client goes away.
 struct Slot {
     state: Arc<State>,
-    key: (i32, i64),
+    key: mail::Key,
 }
 
 impl Slot {
-    fn claim(state: &Arc<State>, me: &proto::Principal, address: i64) -> Result<Slot, Status> {
-        let key = (me.kind, me.id);
+    fn claim(
+        state: &Arc<State>,
+        me: &proto::Principal,
+        mailbox: Option<&str>,
+        address: i64,
+    ) -> Result<Slot, Status> {
+        let key = (me.kind, me.id, mailbox.unwrap_or_default().to_string());
         let mut waiters = state.waiters.lock().unwrap_or_else(PoisonError::into_inner);
-        if !waiters.insert(key) {
-            let msg = format!(
-                "another `bbs read --wait` is already running for {}",
-                me.name
-            );
+        if !waiters.insert(key.clone()) {
+            let inbox = match mailbox {
+                Some(mailbox) => format!("{}#{mailbox}", me.name),
+                None => me.name.clone(),
+            };
+            let msg = format!("another `bbs read --wait` is already running for {inbox}");
             return Err(Status::failed_precondition(msg));
         }
-        state.mail.register(key, address);
+        state.mail.register(key.clone(), address);
         Ok(Slot {
             state: state.clone(),
             key,
@@ -745,7 +752,7 @@ impl Drop for Slot {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         waiters.remove(&self.key);
-        self.state.mail.unregister(self.key);
+        self.state.mail.unregister(&self.key);
     }
 }
 
@@ -1316,13 +1323,16 @@ impl Bbs for Server {
             let peer = req.remote_addr().map(|addr| addr.ip());
             let caller = caller(&req, self.0.require_human_token);
             self.0.enforce_auth_rate(peer, &caller).await?;
-            let limit = req.into_inner().limit;
+            let proto::WaitRequest { limit, mailbox } = req.into_inner();
             let c = caller.clone();
+            let m = mailbox.clone();
             let claim = async {
                 let (me, address) = self
                     .0
                     .call(move |conn| {
                         let me = service::whoami(conn, &c)?;
+                        // Check the mailbox before claiming a slot for it.
+                        service::check_mailbox(&me, m.as_deref())?;
                         let kind = if me.kind() == Kind::Agent {
                             bbs_core::entity::EntityKind::Agent
                         } else {
@@ -1333,7 +1343,7 @@ impl Bbs for Server {
                     })
                     .await?;
                 // Claim before returning, so a second waiter fails immediately.
-                let slot = Slot::claim(&self.0, &me, address)?;
+                let slot = Slot::claim(&self.0, &me, mailbox.as_deref(), address)?;
                 Ok::<_, Status>((me, slot))
             };
             let (me, slot) = match claim.await {
@@ -1359,7 +1369,7 @@ impl Bbs for Server {
                         let _ = terminal.send(status);
                     },
                     _ = async {
-                        if let Err(status) = state.wait(caller.clone(), me, limit, &tx).await {
+                        if let Err(status) = state.wait(caller.clone(), me, (limit, mailbox), &tx).await {
                             state.record_auth_failure(peer, &status);
                             state.warn_failed("wait_for_mail", &caller, &status).await;
                             let _ = tx.send(Err(status)).await;
@@ -2577,13 +2587,13 @@ mod tests {
             clock: Arc::new(Utc::now),
             integrations: Default::default(),
         });
-        let slot = Slot::claim(&state, &me, address).unwrap();
+        let slot = Slot::claim(&state, &me, None, address).unwrap();
         let (tx, mut rx) = mpsc::channel(16);
         let waiter = {
             let state = state.clone();
             tokio::spawn(async move {
                 let _slot = slot;
-                state.wait(Arc::new(ana), me, None, &tx).await
+                state.wait(Arc::new(ana), me, (None, None), &tx).await
             })
         };
         let bo = Arc::new(bo);
@@ -2680,7 +2690,10 @@ mod tests {
                 .wait_for_mail(Request::from_parts(
                     metadata.clone(),
                     extensions.clone(),
-                    proto::WaitRequest { limit: None }
+                    proto::WaitRequest {
+                        limit: None,
+                        mailbox: None,
+                    }
                 ))
                 .await
                 .is_err()
@@ -2886,6 +2899,8 @@ mod tests {
                         control: None,
                         reply_to: None,
                         not_to_owner: false,
+                        mailbox: None,
+                        new_mailbox: false,
                     },
                 )
                 .unwrap();

@@ -56,6 +56,9 @@ pub const TIMERS_EDIT: &str = "timers-edit.v1";
 pub const REMOTE_DIRECTORY: &str = "remote-directory.v1";
 /// Find (D130): searching stored records here and in other namespaces.
 pub const FIND: &str = "find.v1";
+/// A human's reply mailboxes: `mailbox` on send, read, mark-read and wait,
+/// and `reply_to` on an automatic reply.
+pub const MAILBOXES: &str = "reply-mailboxes.v1";
 const AGENT_TOKEN_ROTATE: &str = "agent-token-rotate.v1";
 /// With 64 KiB bodies, a full window of `service::MAX_FEED_WINDOW` messages
 /// stays below this (tonic's 4 MiB default would reject a large window).
@@ -544,6 +547,9 @@ impl Backend {
             Backend::Remote(r) if req.control.is_some() => {
                 rpc!(r, send, req, &[AGENT_CONTROL]).map_err(|e| missing_rpc(e, AGENT_CONTROL))
             }
+            Backend::Remote(r) if req.new_mailbox || req.mailbox.is_some() => {
+                rpc!(r, send, req, &[MAILBOXES]).map_err(|e| missing_rpc(e, MAILBOXES))
+            }
             Backend::Remote(r) if req.reply_to.is_some() => {
                 rpc!(r, send, req).map_err(replies_unsupported)
             }
@@ -559,6 +565,10 @@ impl Backend {
     ) -> Result<proto::AutoReplyResponse> {
         match self {
             Backend::Local(l) => service::auto_reply(&mut l.conn, &l.caller, req),
+            Backend::Remote(r) if req.reply_to.is_some() => {
+                rpc!(r, auto_reply, req, &[AUTO_REPLY, MAILBOXES])
+                    .map_err(|e| missing_rpc(e, MAILBOXES))
+            }
             Backend::Remote(r) => {
                 rpc!(r, auto_reply, req, &[AUTO_REPLY]).map_err(|e| missing_rpc(e, AUTO_REPLY))
             }
@@ -742,6 +752,10 @@ impl Backend {
     ) -> Result<proto::MarkReadResponse> {
         match self {
             Backend::Local(l) => service::mark_read(&mut l.conn, &l.caller, req),
+            Backend::Remote(r) if req.mailbox.is_some() => {
+                rpc!(r, mark_read, req, &[HUMAN_MESSAGES, MAILBOXES])
+                    .map_err(|e| missing_rpc(e, MAILBOXES))
+            }
             Backend::Remote(r) => rpc!(r, mark_read, req, &[HUMAN_MESSAGES])
                 .map_err(|e| missing_rpc(e, HUMAN_MESSAGES)),
         }
@@ -841,6 +855,10 @@ impl Backend {
     pub async fn read(&mut self, req: proto::ReadRequest) -> Result<proto::ReadResponse> {
         match self {
             Backend::Local(l) => service::read(&mut l.conn, &l.caller, req),
+            Backend::Remote(r) if req.mailbox.is_some() => {
+                rpc!(r, read, req, &["owner-attribution.v1", MAILBOXES])
+                    .map_err(|e| missing_rpc(e, MAILBOXES))
+            }
             Backend::Remote(r) => rpc!(r, read, req, &["owner-attribution.v1"]),
         }
     }
@@ -953,18 +971,28 @@ impl Backend {
         }
     }
 
-    /// Block until the caller has unread mail, then take it as `read` would.
-    /// One waiter per inbox; a second fails immediately.
-    pub async fn wait_for_mail(&mut self, limit: Option<u32>) -> Result<Vec<proto::Message>> {
+    /// Block until the caller has unread mail, in reply mailbox `mailbox` if
+    /// set, then take it as `read` would. One waiter per inbox or mailbox; a
+    /// second fails immediately.
+    pub async fn wait_for_mail(
+        &mut self,
+        limit: Option<u32>,
+        mailbox: Option<String>,
+    ) -> Result<Vec<proto::Message>> {
         match self {
-            Backend::Local(l) => l.wait_for_mail(limit).await,
+            Backend::Local(l) => l.wait_for_mail(limit, mailbox).await,
             Backend::Remote(r) => {
+                let caps: &[&str] = match mailbox {
+                    Some(_) => &["owner-attribution.v1", MAILBOXES],
+                    None => &["owner-attribution.v1"],
+                };
                 let mut stream = rpc!(
                     r,
                     wait_for_mail,
-                    proto::WaitRequest { limit },
-                    &["owner-attribution.v1"]
-                )?;
+                    proto::WaitRequest { limit, mailbox },
+                    caps
+                )
+                .map_err(|e| missing_rpc(e, MAILBOXES))?;
                 let mut msgs = Vec::new();
                 while let Some(m) = stream.message().await.map_err(status_error)? {
                     msgs.push(m);
@@ -1097,7 +1125,11 @@ impl DrainWatch<'_> {
 }
 
 impl Local {
-    async fn wait_for_mail(&mut self, limit: Option<u32>) -> Result<Vec<proto::Message>> {
+    async fn wait_for_mail(
+        &mut self,
+        limit: Option<u32>,
+        mailbox: Option<String>,
+    ) -> Result<Vec<proto::Message>> {
         let me = service::whoami(&mut self.conn, &self.caller)?;
         let me = db::Principal {
             kind: match me.kind() {
@@ -1107,10 +1139,17 @@ impl Local {
             id: me.id,
             name: me.name,
         };
-        let _lock = lock_waiter(&me, &self.dir)?;
+        if mailbox
+            .as_deref()
+            .is_some_and(|m| !service::is_mailbox_id(m))
+        {
+            bail!("invalid mailbox {mailbox:?}: use 1-128 letters, digits, '_' or '-'");
+        }
+        let _lock = lock_waiter(&me, mailbox.as_deref(), &self.dir)?;
         loop {
             let req = proto::ReadRequest {
                 limit,
+                mailbox: mailbox.clone(),
                 ..Default::default()
             };
             let msgs = service::read(&mut self.conn, &self.caller, req)?.messages;
@@ -1118,14 +1157,15 @@ impl Local {
                 return Ok(msgs);
             }
             // Another reader of the same inbox may win the race; keep waiting until we get mail.
-            self.wait_for_unread(&me).await?;
+            self.wait_for_unread(&me, mailbox.as_deref().unwrap_or(""))
+                .await?;
         }
     }
 
     /// Block until the caller has unread mail. Never holds a transaction while idle:
     /// `PRAGMA data_version` changes only when another connection commits, so we
     /// poll it once a second and run the unread query only after a change.
-    async fn wait_for_unread(&mut self, me: &db::Principal) -> Result<()> {
+    async fn wait_for_unread(&mut self, me: &db::Principal, run: &str) -> Result<()> {
         tracing::info!(reader = me.name, "waiting for mail");
         let mut seen_version = None;
         let mut last_touch = Instant::now();
@@ -1140,7 +1180,7 @@ impl Local {
                 if me.kind == db::Kind::Agent && !db::agent_is_live(&self.conn, me.id)? {
                     bail!("{} was retired while waiting", me.name);
                 }
-                if db::has_unread(&self.conn, me)? {
+                if db::has_unread(&self.conn, (me, run))? {
                     return Ok(());
                 }
             }
@@ -1154,13 +1194,17 @@ impl Local {
     }
 }
 
-/// Allow one `read --wait` per inbox, so waiters never race for the same mail.
-/// The advisory lock lives beside the database; the OS releases it when the
-/// process exits, so a leftover lock file is harmless.
-fn lock_waiter(me: &db::Principal, dir: &Path) -> Result<std::fs::File> {
+/// Allow one `read --wait` per inbox or reply mailbox, so waiters never race
+/// for the same mail. The advisory lock lives beside the database; the OS
+/// releases it when the process exits, so a leftover lock file is harmless.
+/// `mailbox` must be a checked mailbox ID, which is safe in a file name.
+fn lock_waiter(me: &db::Principal, mailbox: Option<&str>, dir: &Path) -> Result<std::fs::File> {
     let locks = dir.join("locks");
     std::fs::create_dir_all(&locks).with_context(|| format!("creating {}", locks.display()))?;
-    let path = locks.join(format!("{}-{}.lock", me.kind.as_str(), me.id));
+    let path = match mailbox {
+        Some(mailbox) => locks.join(format!("{}-{}#{mailbox}.lock", me.kind.as_str(), me.id)),
+        None => locks.join(format!("{}-{}.lock", me.kind.as_str(), me.id)),
+    };
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -1309,7 +1353,7 @@ mod tests {
                 .is_err()
         );
         assert!(backend.read(proto::ReadRequest::default()).await.is_err());
-        assert!(backend.wait_for_mail(None).await.is_err());
+        assert!(backend.wait_for_mail(None, None).await.is_err());
         let unfiltered = proto::FeedRequest {
             backlog: 10,
             ..Default::default()

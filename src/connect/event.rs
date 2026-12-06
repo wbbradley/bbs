@@ -535,6 +535,8 @@ pub async fn serve(
                             control: Some(proto::Control::SetEffort as i32),
                             reply_to: None,
                             not_to_owner: false,
+                            mailbox: None,
+                            new_mailbox: false,
                         })
                         .await
                         .map(|r| r.id)
@@ -663,7 +665,10 @@ pub async fn serve(
             Request::MarkRead(from) => Data::MarkedRead {
                 agent: from.clone(),
                 result: backend
-                    .mark_read(proto::MarkReadRequest { from })
+                    .mark_read(proto::MarkReadRequest {
+                        from,
+                        mailbox: None,
+                    })
                     .await
                     .map(drop)
                     .map_err(error),
@@ -3052,6 +3057,8 @@ mod tests {
                     control: None,
                     reply_to: None,
                     not_to_owner: false,
+                    mailbox: None,
+                    new_mailbox: false,
                 },
             })
             .unwrap();
@@ -3150,6 +3157,8 @@ mod tests {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         )
         .unwrap();

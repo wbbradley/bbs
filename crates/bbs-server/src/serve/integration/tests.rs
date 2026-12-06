@@ -126,6 +126,8 @@ impl Rig {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         );
         self.state.changed();
@@ -2889,6 +2891,8 @@ impl Rig {
                 control: None,
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         )
         .unwrap()

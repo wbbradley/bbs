@@ -5419,6 +5419,7 @@ fn headless_run_takes_over_an_owned_agent(mode: Mode) {
 }
 
 both_modes!(
+    headless_mailbox_messages_are_turns_answered_in_the_mailbox,
     blocker_tools_and_cli_keep_versions_retries_and_answer_delivery,
     drain_starts_reports_waits_and_resumes,
     blocker_choices_are_checked_in_the_tool_and_answered_by_selection,
@@ -5633,6 +5634,82 @@ fn owner_delivery(mode: Mode, kind: &str) {
     assert!(!prompts[1].contains("Speak naturally"));
     assert!(!bodies().concat().contains("OLD REPLAY"));
     assert!(!bodies().concat().contains("STALE"));
+}
+
+fn headless_mailbox_messages_are_turns_answered_in_the_mailbox(mode: Mode) {
+    let bbs = Bbs::with_mode("mailbox-turns", mode);
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_mailbox.py");
+    headless_config(&bbs, &["python3", fake]);
+    let run = RunGuard::start(&bbs, "Zed");
+    let log = bbs.home.join(".local/state/bbs/headless/zed/log.jsonl");
+    let logged = |needle: &str, count: usize| {
+        eventually(needle, || {
+            let log = std::fs::read_to_string(&log).ok()?;
+            (log.matches(needle).count() >= count).then_some(())
+        })
+    };
+    logged("\"event\":\"session\"", 1);
+    let prompts = || -> Vec<String> {
+        std::fs::read_to_string(bbs.home.join("mailbox-prompts.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect()
+    };
+
+    let sent = bbs.ok(&["send", "--to", "Zed", "--mailbox", "new", "HOLD question"]);
+    let mailbox = sent
+        .trim()
+        .strip_prefix("Sent to Zed from mailbox ")
+        .and_then(|s| s.strip_suffix('.'))
+        .unwrap_or_else(|| panic!("{sent}"))
+        .to_string();
+    eventually("mailbox prompt", || (prompts().len() == 1).then_some(()));
+    // Owner mail during the mailbox turn waits for a turn of its own.
+    bbs.ok(&["send", "--to", "Zed", "plain during"]);
+    logged("\"queued\":true", 1);
+    std::fs::write(bbs.home.join("release"), "").unwrap();
+    eventually("plain prompt", || (prompts().len() == 2).then_some(()));
+    let p = prompts();
+    assert!(
+        p[0].ends_with(&format!(
+            "From will's delegate (mailbox {mailbox}); your reply goes to the delegate, not \
+             to will's main chat.\n\nHOLD question"
+        )),
+        "{}",
+        p[0]
+    );
+    assert!(p[0].contains("unless a message says otherwise"));
+    assert!(!p[0].contains("plain during"));
+    assert_eq!(p[1], "plain during");
+
+    // The answer is in the mailbox, the other in the main inbox.
+    let answer = bbs.ok(&["read", "--mailbox", &mailbox, "--wait", "--json"]);
+    let answer: serde_json::Value = serde_json::from_str(answer.trim()).unwrap();
+    assert_eq!(answer["body"], "answer: HOLD question\n");
+    assert_eq!(answer["from"], "Zed");
+    assert_eq!(answer["to_mailbox"], mailbox.as_str());
+    let main = eventually("main answer", || {
+        let out = bbs.ok(&["read"]);
+        out.contains("answer: plain during").then_some(out)
+    });
+    assert!(!main.contains("HOLD"), "{main}");
+
+    // A second round from the mailbox; its failed turn sends a notice there.
+    let id = answer["id"].as_i64().unwrap().to_string();
+    assert_eq!(
+        bbs.ok(&["reply", "--mailbox", &mailbox, &id, "FAILTURN please"]),
+        format!("Replied to Zed from mailbox {mailbox}.\n")
+    );
+    let notice = bbs.ok(&["read", "--mailbox", &mailbox, "--wait"]);
+    assert!(
+        notice.contains(&format!("from Zed to will#{mailbox}"))
+            && notice.contains("Zed could not answer message")
+            && notice.contains("its turn failed"),
+        "{notice}"
+    );
+    assert!(!bbs.ok(&["read"]).contains("could not answer"));
+    assert!(run.stop().status.success());
 }
 
 #[test]

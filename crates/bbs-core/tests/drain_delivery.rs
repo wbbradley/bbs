@@ -74,6 +74,8 @@ impl Board {
                 control: control.map(Into::into),
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         )
         .unwrap()
@@ -95,11 +97,14 @@ impl Board {
     fn has_unread(&self) -> bool {
         db::has_unread(
             &self.conn,
-            &db::Principal {
-                kind: db::Kind::Agent,
-                id: self.id,
-                name: "worker".into(),
-            },
+            (
+                &db::Principal {
+                    kind: db::Kind::Agent,
+                    id: self.id,
+                    name: "worker".into(),
+                },
+                "",
+            ),
         )
         .unwrap()
     }
@@ -167,6 +172,7 @@ fn marking_owner_mail_read_includes_cancel_but_leaves_held_mail_unread() {
         &b.agent,
         proto::MarkReadRequest {
             from: "owner".into(),
+            mailbox: None,
         },
     )
     .unwrap();
@@ -193,6 +199,8 @@ fn cancellation_still_requires_the_owner_while_frozen() {
                 control: Some(proto::Control::Cancel.into()),
                 reply_to: None,
                 not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
             },
         );
         assert!(result.is_err());

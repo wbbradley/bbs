@@ -23,15 +23,22 @@ impl Message {
             }
             _ => None,
         };
-        qualified_name(&self.from_name, owner)
+        with_mailbox(qualified_name(&self.from_name, owner), &self.from_mailbox)
     }
 
-    /// The sender for board-wide displays: agents always qualified, humans bare.
+    /// The sender for board-wide displays: agents always qualified, humans
+    /// bare, with their reply mailbox as `NAME#MAILBOX`.
     pub fn qualified_sender(&self) -> String {
         match self.from_kind() {
-            Kind::Human => self.from_name.clone(),
+            Kind::Human => with_mailbox(self.from_name.clone(), &self.from_mailbox),
             _ => qualified_name(&self.from_name, self.from_owner.as_deref()),
         }
+    }
+
+    /// The direct recipient's name, with a reply mailbox as `NAME#MAILBOX`.
+    pub fn recipient_name(&self) -> Option<String> {
+        let to = self.to_name.clone()?;
+        Some(with_mailbox(to, &self.to_mailbox))
     }
 
     /// A group copy's sender as Hub shows it (D127): `ORIGINAL via GROUP`
@@ -55,7 +62,18 @@ impl Message {
     /// The direct recipient for board-wide displays, qualified like the sender.
     pub fn qualified_recipient(&self) -> Option<String> {
         let to = self.to_name.as_deref()?;
-        Some(qualified_name(to, self.to_owner.as_deref()))
+        Some(with_mailbox(
+            qualified_name(to, self.to_owner.as_deref()),
+            &self.to_mailbox,
+        ))
+    }
+}
+
+/// `name`, or `NAME#MAILBOX` for a human's reply mailbox.
+fn with_mailbox(name: String, mailbox: &Option<String>) -> String {
+    match mailbox {
+        Some(mailbox) => format!("{name}#{mailbox}"),
+        None => name,
     }
 }
 

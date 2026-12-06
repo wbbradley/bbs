@@ -133,7 +133,12 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
   useEffect(() => {
     if (!reading || !feedLoaded || feed.state !== "live") return;
     const unread = messages.filter(
-      (m) => !m.read_at && !m.to_group && same(m.to_name, me) && same(m.from_name, agent),
+      (m) =>
+        !m.read_at &&
+        !m.to_group &&
+        !m.to_mailbox &&
+        same(m.to_name, me) &&
+        same(m.from_name, agent),
     );
     const newest = Math.max(0, ...unread.map((m) => m.id));
     // Asked again now: an overlay may have opened in this very commit.

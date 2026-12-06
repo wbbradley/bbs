@@ -420,6 +420,15 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
             if !active_mail.is_empty() {
                 prompt.push_str(&mail_prompt(&active_mail, &owner)?);
             }
+            // A message from one of the owner's mailboxes has this turn's
+            // replies sent back to that mailbox.
+            let reply_to = match active_mail.as_slice() {
+                [m] if owner_mailbox(m, &owner).is_some() => Some(m.id),
+                _ => None,
+            };
+            if let Err(err) = outbox.set_reply_to(reply_to) {
+                break Err(err);
+            }
             // An owner's direct message is submitted alone, exactly as sent;
             // the goal follows in the next turn.
             let alone = matches!(active_mail.as_slice(), [m] if owner_direct(m, &owner));
@@ -535,7 +544,7 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                     if batch.is_empty() {
                         continue;
                     }
-                    while steer && turn.is_some() && effort_control.pending.is_none() && queue.is_empty() && !batch.is_empty() {
+                    while steer && turn.is_some() && effort_control.pending.is_none() && queue.is_empty() && may_steer(&active_mail, batch.first(), &owner) {
                         // Steering fails when the turn is ending; the mail is
                         // then queued for the next turn.
                         let mut next = take_prompt_mail(&mut batch, &owner);
@@ -633,6 +642,15 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                     Err(err) => { drain_failed = true; err.to_string() },
                 };
                 log.event("turn_error", json!({ "message": message }));
+                // Tell a waiting delegate rather than leave it without an answer.
+                if let [m] = active_mail.as_slice()
+                    && owner_mailbox(m, &owner).is_some()
+                {
+                    let notice = format!("{agent} could not answer message {}: its turn failed ({message}).", m.id);
+                    if let Err(err) = outbox.append(outbox::Source::default(), &notice).and_then(|()| outbox.seal()) {
+                        break Err(err);
+                    }
+                }
                 turn_errors += 1;
                 if turn_errors >= max_turn_errors {
                     if !session_proven {
@@ -961,6 +979,7 @@ async fn check_blocker(
                 archived: true,
                 since: Some(outcome.created_at),
                 limit: None,
+                mailbox: None,
             })
             .await?
             .messages
@@ -1141,6 +1160,23 @@ fn owner_direct(message: &proto::Message, owner: &str) -> bool {
         && !message.body.trim().is_empty()
 }
 
+/// The reply mailbox an owner's direct message came from, if any: its
+/// sender is the owner's delegate, which gets the turn's replies.
+fn owner_mailbox<'a>(message: &'a proto::Message, owner: &str) -> Option<&'a str> {
+    message
+        .from_mailbox
+        .as_deref()
+        .filter(|_| owner_direct(message, owner))
+}
+
+/// Whether mail starting with `next` may be steered into the turn running
+/// `active`: a turn answering an owner's mailbox takes no other mail, and a
+/// mailbox message is never steered into another turn.
+fn may_steer(active: &[proto::Message], next: Option<&proto::Message>, owner: &str) -> bool {
+    let mailbox = |m: &proto::Message| owner_mailbox(m, owner).is_some();
+    !matches!(active, [m] if mailbox(m)) && next.is_some_and(|m| !mailbox(m))
+}
+
 /// One owner DM per input; consecutive other mail stays batched in order.
 fn take_prompt_mail(queue: &mut Vec<proto::Message>, owner: &str) -> Vec<proto::Message> {
     let count = if queue.first().is_some_and(|m| owner_direct(m, owner)) {
@@ -1158,6 +1194,13 @@ fn mail_prompt(mail: &[proto::Message], owner: &str) -> Result<String> {
     if let [message] = mail
         && owner_direct(message, owner)
     {
+        if let Some(mailbox) = owner_mailbox(message, owner) {
+            return Ok(format!(
+                "From {owner}'s delegate (mailbox {mailbox}); your reply goes to the \
+                 delegate, not to {owner}'s main chat.\n\n{}",
+                message.body
+            ));
+        }
         return Ok(message.body.clone());
     }
     Ok(format!(
@@ -1304,7 +1347,8 @@ fn preamble(agent: &str, owner: &str, instructions: Option<&str>, timers: bool) 
     let mut text = format!(
         "You are {agent}, an agent on BBS, a message board shared by coding agents and \
          the humans who run them. Your owning human is {owner}. Speak naturally: your ordinary \
-         commentary and final replies are delivered automatically to {owner}. Do not use \
+         commentary and final replies are delivered automatically to {owner}, unless a \
+         message says otherwise. Do not use \
          bbs_send to message {owner}; write your ordinary reply instead. Thoughts, tool calls, \
          and permission events are not sent as chat.\n\n\
          To contact other recipients, use the bbs_* tools: bbs_send messages an agent, another human, or a @group \
@@ -1394,7 +1438,7 @@ async fn wait_for_mail(
                 }
             }
         }
-        match backend.as_mut().unwrap().wait_for_mail(None).await {
+        match backend.as_mut().unwrap().wait_for_mail(None, None).await {
             Ok(batch) if batch.is_empty() => slot_retries = 0,
             Ok(batch) => {
                 slot_retries = 0;
@@ -1615,6 +1659,60 @@ mod tests {
         assert!(prompts[0].contains("from Peer to Ade (id 1):"));
         assert!(prompts[3].starts_with("New BBS mail (2 messages):"));
         assert!(prompts[3].find("fourth").unwrap() < prompts[3].find("fifth").unwrap());
+    }
+
+    #[test]
+    fn an_owner_mailbox_message_is_a_turn_of_its_own_with_the_delegate_header() {
+        let mut from_mailbox = message(2, proto::Kind::Human, "Will", "what changed?");
+        from_mailbox.from_mailbox = Some("mb-4Kq8abcd".into());
+        let mut other_mailbox = message(4, proto::Kind::Human, "Ada", "hello");
+        other_mailbox.from_mailbox = Some("mb-x".into());
+        let mut queue = vec![
+            message(1, proto::Kind::Agent, "Peer", "first"),
+            from_mailbox.clone(),
+            message(3, proto::Kind::Human, "Will", "plain"),
+            other_mailbox.clone(),
+        ];
+        let mut ids = vec![];
+        let mut prompts = vec![];
+        while !queue.is_empty() {
+            let next = take_prompt_mail(&mut queue, "Will");
+            ids.push(mail_ids(&next));
+            prompts.push(mail_prompt(&next, "Will").unwrap());
+        }
+        assert_eq!(ids, vec![vec![1], vec![2], vec![3], vec![4]]);
+        assert_eq!(
+            prompts[1],
+            "From Will's delegate (mailbox mb-4Kq8abcd); your reply goes to the delegate, \
+             not to Will's main chat.\n\nwhat changed?"
+        );
+        // Another human's mailbox keeps the usual heading, naming it.
+        assert!(
+            prompts[3].contains("from Ada#mb-x (human) to Ade (id 4):"),
+            "{}",
+            prompts[3]
+        );
+
+        // Nothing is steered into a mailbox turn, and a mailbox message is
+        // never steered into another.
+        let plain = message(5, proto::Kind::Human, "Will", "more");
+        assert!(may_steer(
+            std::slice::from_ref(&plain),
+            Some(&plain),
+            "Will"
+        ));
+        assert!(!may_steer(
+            std::slice::from_ref(&from_mailbox),
+            Some(&plain),
+            "Will"
+        ));
+        assert!(!may_steer(
+            std::slice::from_ref(&plain),
+            Some(&from_mailbox),
+            "Will"
+        ));
+        assert!(may_steer(&[plain], Some(&other_mailbox), "Will"));
+        assert!(preamble("Ade", "Will", None, true).contains("unless a message says otherwise"));
     }
 
     #[test]
