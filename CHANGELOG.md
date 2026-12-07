@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.38.0 - 2026-12-07
+
 ### Added
 
 - Web launcher (`Cmd-K`): a My agents toggle (`Alt-M`, remembered in the
