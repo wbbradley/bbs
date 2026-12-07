@@ -16,6 +16,11 @@ under the new package version and its publication date.
   `/blockers/ID`, with a link into your queue when it is yours to answer. The
   `Search` RPC returns them with its new `blockers` flag
   (`blocker-search.v1`).
+
+## 0.39.0 - 2026-12-07
+
+### Added
+
 - Web UI dictation: a microphone button on every text box that takes prose
   (conversation composers, blocker answers, notes, goals, timer text, group
   descriptions and the launcher) types what you say at the cursor. Words show
@@ -25,6 +30,17 @@ under the new package version and its publication date.
   the button offers; it is never sent to a recognition service. Browsers that
   cannot recognize your language on the device, such as Safari and Firefox,
   show no button.
+
+### Changed
+
+- Message search (the web launcher's `Search` RPC) uses an index when every
+  term is at least three characters, so a search that matches little takes
+  milliseconds instead of scanning every message. Results are unchanged
+  except for rare case-folding differences outside ASCII (see DESIGN.md).
+  Schema 32 builds the index from existing messages on the first open, which
+  takes about 15 to 20 s on a board of 200,000 messages and adds about 30% to
+  the database. Older binaries refuse schema 32, so back up before upgrading
+  and restore that backup to downgrade.
 
 ## 0.38.0 - 2026-12-07
 
