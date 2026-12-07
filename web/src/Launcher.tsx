@@ -137,7 +137,11 @@ export function Launcher({ onClose }: { onClose: () => void }) {
       if (busy.current) waiting.current = run;
       else run();
     }, 200);
-    return () => window.clearTimeout(t);
+    return () => {
+      window.clearTimeout(t);
+      // Closed or retyped: a held-back search for this query never goes.
+      waiting.current = null;
+    };
   }, [query, searchable, mine]);
 
   const results = useMemo<Result[]>(() => {

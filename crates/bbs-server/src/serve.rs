@@ -651,6 +651,9 @@ impl State {
             let started = std::time::Instant::now();
             let mut reader = state.reader.lock().unwrap_or_else(PoisonError::into_inner);
             let waited = started.elapsed();
+            if *state.shutdown.borrow() {
+                return Err(Status::unavailable("server is shutting down"));
+            }
             let result = match reader.as_mut() {
                 Some(conn) => (|| {
                     let tx = conn.unchecked_transaction()?;
@@ -672,9 +675,6 @@ impl State {
                     waited_ms = waited.as_millis() as u64,
                     "slow read on the search reader"
                 );
-            }
-            if *state.shutdown.borrow() {
-                return Err(Status::unavailable("server is shutting down"));
             }
             result.map_err(status_of)
         })
