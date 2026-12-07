@@ -20,6 +20,16 @@ under the new package version and its publication date.
 - The web launcher is 75% of the window's width, so long results are not
   clipped.
 
+### Fixed
+
+- The web launcher no longer shows an earlier query's message hits that
+  don't match every current term while the new search runs; adding a term
+  that nothing contains clears them at once.
+- Message search (`Search`, the web launcher's) matches bodies before
+  building full message views, so a search that matches little no longer
+  holds the server's database for seconds (about 4.5 times faster on the
+  internal board's copy).
+
 ## 0.37.0 - 2026-12-07
 
 ### Added

@@ -69,7 +69,9 @@ export function Launcher({ onClose }: { onClose: () => void }) {
   const board = useBoard();
   const [query, setQuery] = useState("");
   const [sel, setSel] = useState(0);
+  // The server's hits, and the search (toggle and query) they answer.
   const [hits, setHits] = useState<SearchHit[]>([]);
+  const [hitsFor, setHitsFor] = useState("");
   const [more, setMore] = useState(false);
   const [searching, setSearching] = useState(false);
   const [prefs, setPrefs] = usePrefs();
@@ -114,6 +116,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
         .then((r) => {
           if (current !== latest.current) return;
           setHits(r.hits);
+          setHitsFor(`${mine}|${q}`);
           setMore(r.next_before_id != null);
         })
         .catch(() => current === latest.current && (setHits([]), setMore(false)))
@@ -215,8 +218,12 @@ export function Launcher({ onClose }: { onClose: () => void }) {
     }
     out.sort((a, b) => a.section - b.section || a.s - b.s);
     const found = out.slice(0, 30).map((o) => o.r);
+    // Until the newest search answers, an older one's hits show only where
+    // they still match every term, so adding a term never leaves a stale hit.
+    const current = hitsFor === `${mine}|${q}`;
     for (const h of hits) {
       const m = h.message;
+      if (!current && (hitsFor.split("|")[0] !== String(mine) || h.truncated || !matchesText(m.body, ts))) continue;
       const line = m.body.split("\n").find((l) => ts.some((t) => findTerm(l, t) >= 0)) ?? m.body;
       found.push({
         key: `m:${m.id}`,
@@ -240,7 +247,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
       });
     }
     return found;
-  }, [query, board, hits, onClose, before, mine]);
+  }, [query, board, hits, hitsFor, onClose, before, mine]);
 
   useEffect(() => setSel(0), [query, mine]);
   useEffect(() => {
@@ -315,7 +322,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
             </div>
           ))}
           {searching && results.length > 0 && <div className="launcher-section">searching messages…</div>}
-          {!searching && more && (
+          {!searching && more && hitsFor === `${mine}|${query.trim()}` && (
             <div className="launcher-section">
               the {MESSAGE_LIMIT} newest matching messages; add terms to narrow
             </div>

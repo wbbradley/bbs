@@ -2662,7 +2662,7 @@ fn term_sql(term: Term, limit: u32, filter: &FeedFilter, expanded: Expanded) -> 
 /// The ids of the page: the first `limit` matches in feed order. An any-of
 /// filter is answered as the union of each term's own first `limit`, which
 /// holds the overall first `limit`.
-fn page_ids(conn: &Connection, limit: u32, filter: &FeedFilter) -> Result<Vec<i64>> {
+pub(crate) fn page_ids(conn: &Connection, limit: u32, filter: &FeedFilter) -> Result<Vec<i64>> {
     let (expanded, terms) = if let Some(with) = &filter.with {
         let mut terms = Vec::new();
         for &(kind, id) in with {
@@ -2725,7 +2725,29 @@ pub fn feed_messages(
     limit: u32,
     filter: &FeedFilter,
 ) -> Result<Vec<MessageView>> {
-    let ids = page_ids(conn, limit, filter)?;
+    feed_views(conn, page_ids(conn, limit, filter)?)
+}
+
+/// The bodies of messages `ids`, by id.
+pub(crate) fn message_bodies(conn: &Connection, ids: &[i64]) -> Result<Vec<(i64, String)>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        "SELECT id, body FROM messages WHERE id IN ({})",
+        vec!["?"; ids.len()].join(", ")
+    );
+    let rows = conn
+        .prepare(&sql)?
+        .query_map(rusqlite::params_from_iter(ids), |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+
+/// The feed's view of messages `ids`, oldest first.
+pub(crate) fn feed_views(conn: &Connection, ids: Vec<i64>) -> Result<Vec<MessageView>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
