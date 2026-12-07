@@ -154,6 +154,8 @@ pub(super) fn search(
     matcher: &crate::search::Matcher,
     mine: bool,
 ) -> Result<Vec<proto::Blocker>> {
+    // as_proto reads only `ctx.conn` and the explicit actor; the search's
+    // caller was resolved earlier, on the shared connection, as `me`.
     let caller = Caller::default();
     let now = chrono::Utc::now();
     let ctx = Ctx {
