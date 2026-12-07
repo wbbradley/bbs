@@ -563,7 +563,11 @@ a blocker's answer).
 search and for older tool hosts. Its `mine` flag, for humans only, applies the
 feed's `mine` scope (the human's and its agents' mail) for the launcher's My
 agents toggle; nothing in the CLI or the tools
-calls it.
+calls it. `bbs serve` checks a search's caller on its shared connection and
+scans on a read-only connection of its own (WAL lets it read beside the
+writer), so a scan that reads every message holds up no other call. The
+launcher runs one search at a time, sending only the newest query typed
+meanwhile.
 
 **`bbs_find` (D130 step 6).** The `Find` and `FindContext` RPCs (capability
 `find.v1`; the `bbs_find` and `bbs_find_context` tools, and `bbs find` and

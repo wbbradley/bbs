@@ -66,6 +66,7 @@ impl Rig {
         let token = integration::admin_add(&mut conn, "hub").unwrap();
         let state = Arc::new(State {
             conn: std::sync::Mutex::new(conn),
+            reader: std::sync::Mutex::new(None),
             notify: watch::Sender::new(0),
             activity: watch::Sender::new(0),
             waiters: std::sync::Mutex::new(HashSet::new()),

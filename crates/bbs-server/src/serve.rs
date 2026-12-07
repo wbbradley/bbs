@@ -34,6 +34,9 @@ mod web;
 /// SQLite's page cache for the server's connection, in KiB: enough to keep the
 /// hot tables in memory, within the container's memory limit.
 const SERVER_CACHE_KIB: i64 = 128 * 1024;
+/// The search reader's page cache: a scan reads the board's text once, so a
+/// large cache would only hold what the system's file cache already does.
+const READER_CACHE_KIB: i64 = 16 * 1024;
 /// Keepalive pings let a vanished client free its waiter slot within ~30s.
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(20);
 const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -137,8 +140,10 @@ async fn serve(
             "integration handoffs interrupted by the last stop are now unknown"
         );
     }
+    let reader = open_reader(&dir.join("bbs.db"))?;
     let state = Arc::new(State {
         conn: Mutex::new(conn),
+        reader: Mutex::new(Some(reader)),
         notify: watch::Sender::new(0),
         activity: watch::Sender::new(0),
         waiters: Mutex::new(HashSet::new()),
@@ -278,12 +283,44 @@ fn shutdown_signal() -> Result<impl std::future::Future<Output = Result<()>>> {
     Ok(async { tokio::signal::ctrl_c().await.map_err(Into::into) })
 }
 
+/// The status a failed service call returns.
+fn status_of(err: anyhow::Error) -> Status {
+    if err
+        .downcast_ref::<crate::auth::AuthenticationError>()
+        .is_some()
+    {
+        Status::unauthenticated(err.to_string())
+    } else if err.downcast_ref::<service::SyncPageTooLarge>().is_some() {
+        Status::resource_exhausted(err.to_string())
+    } else if let Some(e) = err.downcast_ref::<service::integration::InvalidRequest>() {
+        Status::invalid_argument(e.to_string())
+    } else {
+        Status::failed_precondition(format!("{err:#}"))
+    }
+}
+
+/// A read-only connection to the server's database (WAL, so it reads beside
+/// the writer), for searches.
+fn open_reader(path: &Path) -> Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("opening {} for searches", path.display()))?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.pragma_update(None, "cache_size", -READER_CACHE_KIB)?;
+    Ok(conn)
+}
+
 struct State {
     conn: Mutex<Connection>,
     /// Bumped after every committed change; waiters and feeds re-check on it.
     notify: watch::Sender<u64>,
     /// Bumped after each batch of agent activity, which nothing else watches.
     activity: watch::Sender<u64>,
+    /// A read-only connection for searches, which read every message's text,
+    /// so they never hold `conn`. None runs them on `conn` (tests).
+    reader: Mutex<Option<Connection>>,
     /// Inboxes with a `WaitForMail` stream open.
     waiters: Mutex<HashSet<mail::Key>>,
     /// Wakes those waiters when a call may have given them mail.
@@ -593,20 +630,53 @@ impl State {
             if *state.shutdown.borrow() {
                 return Err(Status::unavailable("server is shutting down"));
             }
-            f(&mut conn, &mut record).map_err(|err| {
-                if err
-                    .downcast_ref::<crate::auth::AuthenticationError>()
-                    .is_some()
-                {
-                    Status::unauthenticated(err.to_string())
-                } else if err.downcast_ref::<service::SyncPageTooLarge>().is_some() {
-                    Status::resource_exhausted(err.to_string())
-                } else if let Some(e) = err.downcast_ref::<service::integration::InvalidRequest>() {
-                    Status::invalid_argument(e.to_string())
-                } else {
-                    Status::failed_precondition(format!("{err:#}"))
+            f(&mut conn, &mut record).map_err(status_of)
+        })
+        .await
+        .map_err(|err| {
+            tracing::error!("service call failed: {err}");
+            Status::internal("internal error")
+        })?
+    }
+
+    /// Run `f` off the async runtime on the search reader, in one read
+    /// transaction, or on the server's connection when there is no reader.
+    async fn read<T, F>(self: Arc<Self>, rpc: &'static str, f: F) -> Result<T, Status>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> Result<T> + Send + 'static,
+    {
+        let state = self;
+        tokio::task::spawn_blocking(move || {
+            let started = std::time::Instant::now();
+            let mut reader = state.reader.lock().unwrap_or_else(PoisonError::into_inner);
+            let waited = started.elapsed();
+            let result = match reader.as_mut() {
+                Some(conn) => (|| {
+                    let tx = conn.unchecked_transaction()?;
+                    let out = f(&tx)?;
+                    tx.commit()?;
+                    Ok(out)
+                })(),
+                None => {
+                    drop(reader);
+                    let mut conn = state.lock_conn();
+                    f(&mut conn)
                 }
-            })
+            };
+            let held = started.elapsed() - waited;
+            if held >= Duration::from_secs(1) {
+                tracing::warn!(
+                    call = rpc,
+                    held_ms = held.as_millis() as u64,
+                    waited_ms = waited.as_millis() as u64,
+                    "slow read on the search reader"
+                );
+            }
+            if *state.shutdown.borrow() {
+                return Err(Status::unavailable("server is shutting down"));
+            }
+            result.map_err(status_of)
         })
         .await
         .map_err(|err| {
@@ -1470,8 +1540,22 @@ impl Bbs for Server {
         &self,
         req: Request<proto::SearchRequest>,
     ) -> Result<Response<proto::SearchResponse>, Status> {
-        self.unary("search", req, Effect::Query, service::search)
-            .await
+        // The caller is checked, and its activity recorded, on the server's
+        // connection; the scan, which reads every message it passes, on the
+        // search reader, so it never holds up other calls.
+        let checked = self
+            .unary("search", req, Effect::Query, |conn, caller, req| {
+                let me = service::search_caller(conn, caller, &req)?;
+                Ok((me, req))
+            })
+            .await?;
+        let (me, req) = checked.into_inner();
+        let out = self
+            .0
+            .clone()
+            .read("search", move |conn| service::search_as(conn, &me, req))
+            .await?;
+        Ok(Response::new(out))
     }
 
     async fn list_agents(
@@ -1936,6 +2020,7 @@ mod tests {
             .token;
             let state = Arc::new(State {
                 conn: Mutex::new(conn),
+                reader: Mutex::new(None),
                 notify: watch::Sender::new(0),
                 activity: watch::Sender::new(0),
                 waiters: Mutex::new(HashSet::new()),
@@ -2198,6 +2283,7 @@ mod tests {
             .id;
             let state = Arc::new(State {
                 conn: Mutex::new(conn),
+                reader: Mutex::new(None),
                 notify: watch::Sender::new(0),
                 activity: watch::Sender::new(0),
                 waiters: Mutex::new(HashSet::new()),
@@ -2415,6 +2501,7 @@ mod tests {
         let (ana, bo) = (agent("Ana"), agent("Bo"));
         let state = Arc::new(State {
             conn: Mutex::new(conn),
+            reader: Mutex::new(None),
             notify: watch::Sender::new(0),
             activity: watch::Sender::new(0),
             waiters: Mutex::new(HashSet::new()),
@@ -2429,6 +2516,56 @@ mod tests {
             integrations: Default::default(),
         });
         (state, [will, ana, bo])
+    }
+
+    /// A search scans on the reader, so while it waits for or holds the
+    /// reader, other calls still get the server's connection.
+    #[tokio::test]
+    async fn a_search_on_the_reader_holds_up_no_other_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, [will, ana, _]) = credential_board(dir.path());
+        *state.reader.lock().unwrap() = Some(open_reader(&dir.path().join("bbs.db")).unwrap());
+        let req = proto::SendRequest {
+            to: "Bo".into(),
+            body: "a needle".into(),
+            ..Default::default()
+        };
+        let (a, r) = (ana.clone(), req.clone());
+        state.call(move |c| service::send(c, &a, r)).await.unwrap();
+        let req = proto::SearchRequest {
+            query: "needle".into(),
+            ..Default::default()
+        };
+        let (w, r) = (will.clone(), req.clone());
+        let me = state
+            .call(move |c| service::search_caller(c, &w, &r))
+            .await
+            .unwrap();
+        // Another thread holds the reader until told to let it go.
+        let (locked_tx, locked) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let state = state.clone();
+            std::thread::spawn(move || {
+                let _held = state.reader.lock().unwrap();
+                locked_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            })
+        };
+        locked.recv().unwrap();
+        let search = tokio::spawn(
+            state
+                .clone()
+                .read("search", move |c| service::search_as(c, &me, req)),
+        );
+        let w = will.clone();
+        state.call(move |c| service::whoami(c, &w)).await.unwrap();
+        assert!(!search.is_finished());
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        let hits = search.await.unwrap().unwrap().hits;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].message.as_ref().unwrap().body, "a needle");
     }
 
     fn watch_credentials(state: &Arc<State>, caller: &Caller) -> tokio::task::JoinHandle<Status> {
@@ -2574,6 +2711,7 @@ mod tests {
             db::native_address_row(&conn, bbs_core::entity::EntityKind::Agent, me.id).unwrap();
         let state = Arc::new(State {
             conn: Mutex::new(conn),
+            reader: Mutex::new(None),
             notify: watch::Sender::new(0),
             activity: watch::Sender::new(0),
             waiters: Mutex::new(HashSet::new()),
@@ -2655,6 +2793,7 @@ mod tests {
         let peer: SocketAddr = "127.0.0.1:12345".parse().unwrap();
         let state = Arc::new(State {
             conn: Mutex::new(conn),
+            reader: Mutex::new(None),
             notify: watch::Sender::new(0),
             activity: watch::Sender::new(0),
             waiters: Mutex::new(HashSet::new()),
@@ -2763,6 +2902,7 @@ mod tests {
             .id;
             let state = Arc::new(State {
                 conn: Mutex::new(conn),
+                reader: Mutex::new(None),
                 notify: watch::Sender::new(0),
                 activity: watch::Sender::new(0),
                 waiters: Mutex::new(HashSet::new()),
@@ -2907,6 +3047,7 @@ mod tests {
             }
             let state = Arc::new(State {
                 conn: Mutex::new(conn),
+                reader: Mutex::new(None),
                 notify: watch::Sender::new(0),
                 activity: watch::Sender::new(0),
                 waiters: Mutex::new(HashSet::new()),
@@ -2996,6 +3137,7 @@ mod tests {
     async fn an_oversized_sync_row_is_resource_exhausted_not_a_precondition() {
         let state = Arc::new(State {
             conn: Mutex::new(Connection::open_in_memory().unwrap()),
+            reader: Mutex::new(None),
             notify: watch::Sender::new(0),
             activity: watch::Sender::new(0),
             waiters: Mutex::new(HashSet::new()),
@@ -3028,6 +3170,7 @@ mod tests {
             .unwrap();
         let state = Arc::new(State {
             conn: Mutex::new(conn),
+            reader: Mutex::new(None),
             notify: watch::Sender::new(0),
             activity: watch::Sender::new(0),
             waiters: Mutex::new(HashSet::new()),
@@ -3099,6 +3242,7 @@ mod tests {
         .token;
         let state = Arc::new(State {
             conn: Mutex::new(conn),
+            reader: Mutex::new(None),
             notify: watch::Sender::new(0),
             activity: watch::Sender::new(0),
             waiters: Mutex::new(HashSet::new()),
@@ -3361,6 +3505,7 @@ mod tests {
         let clock = now.clone();
         let state = Arc::new(State {
             conn: Mutex::new(conn),
+            reader: Mutex::new(None),
             notify: watch::Sender::new(0),
             activity: watch::Sender::new(0),
             waiters: Mutex::new(HashSet::new()),

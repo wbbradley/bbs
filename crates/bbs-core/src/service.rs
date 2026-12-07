@@ -2188,12 +2188,23 @@ fn message_principals(
 /// Search all ordinary messages, regardless of the caller's inbox or groups.
 /// Actor authentication/activity bookkeeping is normal; message/delivery state
 /// is never changed.
+/// Search in one go. A server runs the two steps apart, so the scan reads on
+/// its own connection: [`search_caller`] checks the request and the caller,
+/// then [`search_as`] scans.
 pub fn search(
     conn: &mut Connection,
     caller: &Caller,
     req: proto::SearchRequest,
 ) -> Result<proto::SearchResponse> {
-    // Validate before taking a transaction or scanning any messages.
+    let me = search_caller(conn, caller, &req)?;
+    let tx = conn.transaction()?;
+    let out = search_as(&tx, &me, req)?;
+    tx.commit()?;
+    Ok(out)
+}
+
+/// The result limit and time bounds of a search request, checked.
+fn search_bounds(req: &proto::SearchRequest) -> Result<(u32, Option<String>, Option<String>)> {
     let limit = req.limit.unwrap_or(crate::search::DEFAULT_LIMIT);
     if !(1..=crate::search::MAX_LIMIT).contains(&limit) {
         bail!(
@@ -2219,41 +2230,64 @@ pub fn search(
     {
         bail!("since ({since}) must be earlier than until ({until})");
     }
+    Ok((limit, since, until))
+}
+
+/// Check a search request and resolve its caller, recording activity: the
+/// step that writes. Pass the caller to [`search_as`].
+pub fn search_caller(
+    conn: &mut Connection,
+    caller: &Caller,
+    req: &proto::SearchRequest,
+) -> Result<db::Principal> {
+    // Validate before taking a transaction or scanning any messages.
+    search_bounds(req)?;
+    crate::search::Matcher::new(&req.query, req.case_sensitive)?;
     with_ctx(conn, caller, |ctx| {
         let me = ctx.actor()?;
         if req.mine && me.kind != db::Kind::Human {
             bail!("only a human's search can be limited to its own and its agents' mail");
         }
-        let matcher = crate::search::Matcher::new(&req.query, req.case_sensitive)?;
-        let mut filter = db::FeedFilter {
-            group_ids: message_groups(ctx.conn, req.group.as_deref())?,
-            senders: message_principals(ctx.conn, req.from.as_deref())?,
-            with: message_principals(ctx.conn, req.with.as_deref())?,
-            since: since.as_deref(),
-            until: until.as_deref(),
-            before_id: Some(req.before_id.unwrap_or(i64::MAX)),
-            scope: req.mine.then_some(me.id),
-            ..Default::default()
-        };
-        let (hits, has_more) =
-            crate::search::messages(ctx.conn, &matcher, limit as usize, &mut filter)?;
-        let next_before_id = has_more.then(|| hits.last().unwrap().message.id);
-        let hits = hits
-            .into_iter()
-            .map(|h| proto::SearchHit {
-                truncated: h.message.body.len() != h.original_body_bytes,
-                body_offset_bytes: h.body_offset_bytes as u32,
-                original_body_bytes: h.original_body_bytes as u32,
-                match_offset_bytes: h.matched.start as u32,
-                match_length_bytes: h.matched.len() as u32,
-                message: Some(message(h.message, None)),
-            })
-            .collect();
-        Ok(proto::SearchResponse {
-            hits,
-            has_more,
-            next_before_id,
+        Ok(me)
+    })
+}
+
+/// Scan for `req` as `me`, from [`search_caller`], only reading: run it in
+/// one read transaction, on any connection to the database.
+pub fn search_as(
+    conn: &Connection,
+    me: &db::Principal,
+    req: proto::SearchRequest,
+) -> Result<proto::SearchResponse> {
+    let (limit, since, until) = search_bounds(&req)?;
+    let matcher = crate::search::Matcher::new(&req.query, req.case_sensitive)?;
+    let mut filter = db::FeedFilter {
+        group_ids: message_groups(conn, req.group.as_deref())?,
+        senders: message_principals(conn, req.from.as_deref())?,
+        with: message_principals(conn, req.with.as_deref())?,
+        since: since.as_deref(),
+        until: until.as_deref(),
+        before_id: Some(req.before_id.unwrap_or(i64::MAX)),
+        scope: req.mine.then_some(me.id),
+        ..Default::default()
+    };
+    let (hits, has_more) = crate::search::messages(conn, &matcher, limit as usize, &mut filter)?;
+    let next_before_id = has_more.then(|| hits.last().unwrap().message.id);
+    let hits = hits
+        .into_iter()
+        .map(|h| proto::SearchHit {
+            truncated: h.message.body.len() != h.original_body_bytes,
+            body_offset_bytes: h.body_offset_bytes as u32,
+            original_body_bytes: h.original_body_bytes as u32,
+            match_offset_bytes: h.matched.start as u32,
+            match_length_bytes: h.matched.len() as u32,
+            message: Some(message(h.message, None)),
         })
+        .collect();
+    Ok(proto::SearchResponse {
+        hits,
+        has_more,
+        next_before_id,
     })
 }
 

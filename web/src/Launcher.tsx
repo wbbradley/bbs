@@ -97,12 +97,16 @@ export function Launcher({ onClose }: { onClose: () => void }) {
   );
 
   // The server searches once per query typed; only the newest query's
-  // answer is shown, however the answers arrive.
+  // answer is shown, however the answers arrive. One search runs at a time:
+  // typed meanwhile, only the newest query waits, and goes when it ends.
   const searchable = board.has("message-search.v1");
   const latest = useRef(0);
+  const busy = useRef(false);
+  const waiting = useRef<(() => void) | null>(null);
   useEffect(() => {
     const q = query.trim();
     const current = ++latest.current;
+    waiting.current = null;
     if (q.length < 2 || !searchable) {
       setHits([]);
       setMore(false);
@@ -110,7 +114,8 @@ export function Launcher({ onClose }: { onClose: () => void }) {
       return;
     }
     setSearching(true);
-    const t = window.setTimeout(() => {
+    const run = () => {
+      busy.current = true;
       const req = { query: q, limit: MESSAGE_LIMIT, ...(mine ? { mine: true } : {}) };
       rpc<{ hits: SearchHit[]; next_before_id?: number | null }>("search", req)
         .then((r) => {
@@ -120,7 +125,17 @@ export function Launcher({ onClose }: { onClose: () => void }) {
           setMore(r.next_before_id != null);
         })
         .catch(() => current === latest.current && (setHits([]), setMore(false)))
-        .finally(() => current === latest.current && setSearching(false));
+        .finally(() => {
+          busy.current = false;
+          if (current === latest.current) setSearching(false);
+          const next = waiting.current;
+          waiting.current = null;
+          next?.();
+        });
+    };
+    const t = window.setTimeout(() => {
+      if (busy.current) waiting.current = run;
+      else run();
     }, 200);
     return () => window.clearTimeout(t);
   }, [query, searchable, mine]);
