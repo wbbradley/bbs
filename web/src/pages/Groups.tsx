@@ -100,7 +100,7 @@ function CreateGroup({ onClose }: { onClose: () => void }) {
             value={description}
             onChange={(e) => setDescription(e.target.value)}
           />
-          <MicButton target={descriptionBox} value={description} onChange={(v) => setDescription(v.slice(0, 200))} />
+          <MicButton target={descriptionBox} value={description} onChange={setDescription} />
         </div>
       </label>
       {error && <div className="notice error">{error}</div>}

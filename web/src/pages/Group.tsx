@@ -118,7 +118,7 @@ function GroupAdmin({ group, onClose }: { group: string; onClose: () => void }) 
               onChange={(e) => setDescription(e.target.value)}
               placeholder="One line"
             />
-            <MicButton target={descriptionBox} value={description} onChange={(v) => setDescription(v.slice(0, 200))} />
+            <MicButton target={descriptionBox} value={description} onChange={setDescription} />
             <button
               className="btn small"
               disabled={description.trim() === (info.description ?? "")}

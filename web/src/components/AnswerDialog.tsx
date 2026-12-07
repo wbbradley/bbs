@@ -5,7 +5,6 @@ import { AnswerAction, type OwnerInput } from "../types";
 import { Dialog } from "./Dialog";
 import { MicButton } from "./Dictation";
 
-const FREE_TEXT_MAX = 4096;
 
 /** A free-text answer, with dictation. */
 function FreeText({ value, onChange }: { value: string; onChange: (value: string) => void }) {
@@ -16,12 +15,12 @@ function FreeText({ value, onChange }: { value: string; onChange: (value: string
         ref={area}
         className="textarea"
         style={{ minHeight: 60 }}
-        maxLength={FREE_TEXT_MAX}
+        maxLength={4096}
         value={value}
         placeholder="Your answer"
         onChange={(e) => onChange(e.target.value)}
       />
-      <MicButton target={area} value={value} onChange={(v) => onChange(v.slice(0, FREE_TEXT_MAX))} />
+      <MicButton target={area} value={value} onChange={onChange} />
     </div>
   );
 }

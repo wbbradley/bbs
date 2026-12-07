@@ -64,7 +64,15 @@ function last(): FakeRecognition {
 }
 
 /** A controlled field with the button, as each page wires it. */
-function Field({ initial = "", onChange }: { initial?: string; onChange?: (v: string) => void }) {
+function Field({
+  initial = "",
+  onChange,
+  maxLength,
+}: {
+  initial?: string;
+  onChange?: (v: string) => void;
+  maxLength?: number;
+}) {
   const [value, setValue] = useState(initial);
   const area = useRef<HTMLTextAreaElement>(null);
   const set = (v: string) => {
@@ -73,7 +81,7 @@ function Field({ initial = "", onChange }: { initial?: string; onChange?: (v: st
   };
   return (
     <div className="dictate">
-      <textarea aria-label="field" ref={area} value={value} onChange={(e) => set(e.target.value)} />
+      <textarea aria-label="field" ref={area} maxLength={maxLength} value={value} onChange={(e) => set(e.target.value)} />
       <MicButton target={area} value={value} onChange={set} />
     </div>
   );
@@ -337,4 +345,20 @@ it("checks each language once for every button on the page", async () => {
   await settle();
   expect(available).toHaveBeenCalledTimes(1);
   expect(screen.getAllByRole("button", { name: "Dictate" })).toHaveLength(2);
+});
+
+it("keeps to the field's maxLength, then stops and says the box is full", () => {
+  render(<Field initial="note: !" maxLength={20} />);
+  field().focus();
+  field().setSelectionRange(6, 6);
+  fireEvent.click(mic());
+  const r = last();
+  r.hear("short", false);
+  expect(field().value).toBe("note: short !");
+  r.hear("a much longer sentence", false);
+  expect(field().value).toBe("note: a much longe !");
+  expect(field().value.length).toBe(20);
+  expect(r.aborted).toBe(true);
+  expect(mic().getAttribute("aria-pressed")).toBe("false");
+  expect(screen.getByRole("alert").textContent).toBe("This box is full (20 characters).");
 });

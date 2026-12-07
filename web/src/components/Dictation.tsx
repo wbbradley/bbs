@@ -180,6 +180,8 @@ export function MicButton({
   // The value this button last set; any other value means the field was edited.
   const ours = useRef<string | null>(null);
   const caret = useRef<number | null>(null);
+  // Set when the field's maxLength cut the dictation short.
+  const full = useRef(false);
   const latest = useRef({ value, onChange });
   latest.current = { value, onChange };
 
@@ -198,11 +200,23 @@ export function MicButton({
   const show = () => {
     const { before, after } = around.current;
     const words = join(heard.current.final, heard.current.interim);
-    const head = join(before, words);
-    const text = words && after && !/^\s/.test(after) ? `${head} ${after}` : head + after;
+    let head = join(before, words);
+    let tail = words && after && !/^\s/.test(after) ? ` ${after}` : after;
+    // A field's maxLength holds for dictation too: keep what fits, and stop.
+    const max = target.current?.maxLength ?? -1;
+    if (max >= 0 && head.length + tail.length > max) {
+      head = head.slice(0, Math.max(before.length, max - tail.length));
+      tail = tail.slice(0, Math.max(0, max - head.length));
+      full.current = true;
+    }
+    const text = head + tail;
     caret.current = head.length;
     ours.current = text;
     latest.current.onChange(text);
+    if (full.current) {
+      setError(`This box is full (${max} characters).`);
+      detach();
+    }
   };
 
   /** The one-time language pack download, from the click that asked for it. */
@@ -228,6 +242,7 @@ export function MicButton({
     const to = field.selectionEnd ?? from;
     around.current = { before: now.slice(0, from), after: now.slice(to) };
     heard.current = { final: "", interim: "" };
+    full.current = false;
     ours.current = now;
     const local = mode === "local";
     const r = new Ctor();
