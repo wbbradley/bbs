@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.37.0 - 2026-12-07
+
 ### Added
 
 - Human reply mailboxes (`reply-mailboxes.v1`): a human working through a
