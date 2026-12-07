@@ -313,11 +313,11 @@ skill](integrations/skills/bbs/SKILL.md).
 
 ## Schema and migrations
 
-The current schema version is 30, tracked in SQLite `user_version`; schema 27
+The current schema version is 32, tracked in SQLite `user_version`; schema 27
 is the Hub entity/address model. Every command that opens a database, other
 than `bbs backup`, checks it first: `bbs serve`, `bbs admin human ...`, and
 every local-mode command. A new database (version 0, such as an empty file) is
-created at schema 30 in one immediate transaction: migrations 1-26, then
+created at schema 32 in one immediate transaction: migrations 1-26, then
 [0027_hub_model.sql](crates/bbs-core/migrations/0027_hub_model.sql) with no
 records, in the namespace `bbs serve --namespace` names (default `bbs`),
 which `bbs_installation` keeps, then the migrations after the Hub model. A
@@ -326,7 +326,9 @@ immediate transaction, when it is opened: 28 rebuilds `blocker_events` so a
 cancel stores the notice it sent the creator, and links each earlier cancel
 to its notice; 29 rebuilds `blockers` without a group, since a blocker
 belongs to its creating agent and that agent's owner answers it; 30 adds
-`agents.send_only`. Concurrent openers serialize on the write lock and re-check
+`agents.send_only`; 31 adds each integration's find switch; 32 builds message
+search's index ([Indexed message search](#indexed-message-search)) over every
+existing message. Concurrent openers serialize on the write lock and re-check
 the version under it. Because SQLite ignores the foreign-key
 pragma inside a transaction, the runner disables enforcement before opening
 it, runs `PRAGMA foreign_key_check` before commit, and restores the previous
@@ -339,7 +341,8 @@ A binary refuses a schema newer than it supports. Rollback across the cutover
 requires the pre-cutover backup, rollback to a schema-27 release the backup
 taken before schema 28, rollback to a schema-28 release the backup taken
 before schema 29, and rollback to a schema-29 release the backup taken before
-schema 30.
+schema 30. Likewise for each later schema: rolling back to a release before
+schema 32 needs the backup taken before it.
 
 Every human, agent and group is an entity (`entities`, bound to its native row
 by `entity_local_bindings`) with one default address, `native`. Messages store
@@ -1185,25 +1188,23 @@ shown as `NAME#MAILBOX` (in `bbs read` output for interactive agents too), and
 - The feed and web UI show mailbox messages in the owner's conversation,
   marked `NAME#MAILBOX`.
 
-## Indexed message search (proposed)
+## Indexed message search
 
-Status: proposed, not implemented.
-
-Message search (the `Search` RPC behind the web launcher) and find (D130) scan
-every message's text when few messages match. On a copy of the internal board
+Without an index, message search (the `Search` RPC behind the web launcher)
+and find (D130) scan every message's text when few messages match. On a copy of the internal board
 (about 199,000 messages, 129 MB of text, December 2026), reading the text takes
 about 217 ms and matching it about 15 ms. On the live pod, before
 [#235](https://github.com/wbbradley/bbs/pull/235), a search took about 2.9 s.
-An index makes a search that matches little cost milliseconds.
+The index makes a search that matches little cost milliseconds.
 
-**Index.** A schema 32 migration adds an FTS5 table over message bodies with
-the trigram tokenizer and `detail='none'`, as external content
+**Index.** The schema 32 migration adds an FTS5 table, `messages_search`,
+over message bodies with the trigram tokenizer and `detail='none'`, as external content
 (`content='messages'`, `content_rowid='id'`), kept current by triggers on
 `messages` insert, update and delete. FTS5 and the trigram tokenizer are in
 the bundled SQLite. `detail='none'` stores which messages contain each
 three-character piece, and not where. It cannot answer phrase queries, but it
-is the small form: on the board copy it took 15 s to build and added 84 MB to a
-288 MB database. A full-detail index took 25 s and added 385 MB.
+is the small form: on the board copy it took 15 to 17 s to build and added
+about 90 MB to a 290 MB database. A full-detail index took 25 s and added 385 MB.
 
 **Query.** For a query whose terms are all at least three characters, the
 server asks the index for messages containing every three-character piece of
@@ -1214,18 +1215,20 @@ change a term's length (`İ` becomes two code points) and so shift the pieces,
 so case folding is left to the index. Each piece is quoted as an FTS5 string
 (`"..."`, with `"` doubled), so words like `OR` or `NOT` and characters like
 `*` and `:` are never parsed as query syntax. Candidates come in pages of
-`rowid < before_id`, newest first, with a limit, as the scan's batches do now.
+`rowid < before_id`, newest first, 64 at a time, as the scan's batches are.
+A query asks for at most 64 pieces; fewer pieces still list every match.
 So a broad term such as `deploy`, with tens of thousands of candidates, stops
 once the page of hits is full. The existing matcher then
-checks each candidate's body exactly as today, case folding and excerpts
+checks each candidate's body exactly as the scan does, case folding and excerpts
 included, and the feed filters (`group`, `from`, `with`, `mine`, time bounds)
 apply to the candidates. On the board copy, every test query took under
-10 ms. Examples: `jungle` had 1 candidate and 0 hits; `deploy backup schema
+10 ms for its first page, and each of a dozen queries returned the same messages
+as the scan. Examples: `jungle` had 1 candidate and 0 hits; `deploy backup schema
 snapshot` had 31 candidates for 30 hits; `adding terms` had 58 candidates for
-19 hits. A query with a term of one or two characters scans as today. Results
-match today's, except where the index's case folding differs from the
+19 hits. A query with a term of one or two characters is scanned. Results
+match the scan's, except where the index's case folding differs from the
 matcher's (Unicode simple case folding). Such a message is never found, where
-today's scan would find it. The proposal accepts that edge.
+the scan would find it. That edge is accepted.
 
 **Costs.** About 30% more database, in every backup and pre-deploy copy too.
 The migration builds the index once, at startup, which delays the first

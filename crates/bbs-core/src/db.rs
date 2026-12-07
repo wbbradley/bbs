@@ -60,6 +60,7 @@ const POST_HUB_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0029_blockers_without_groups.sql"),
     include_str!("../migrations/0030_agent_send_only.sql"),
     include_str!("../migrations/0031_integration_find.sql"),
+    include_str!("../migrations/0032_message_search_index.sql"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2342,6 +2343,8 @@ pub struct FeedFilter<'a> {
     pub after_id: Option<i64>,
     /// Exclusive descending cursor for message search.
     pub before_id: Option<i64>,
+    /// Message search's index candidates: only these ids.
+    pub ids: Option<Vec<i64>>,
 }
 
 /// Ids of every group, active or archived, with this name.
@@ -2559,6 +2562,17 @@ fn feed_predicates(filter: &FeedFilter, expanded: Expanded) -> (String, Args) {
         clauses.push("m.id < ?".into());
         args.push(Value::Integer(before));
     }
+    if let Some(ids) = &filter.ids {
+        // The lower bound stops each walk at the oldest candidate.
+        if let Some(&oldest) = ids.iter().min() {
+            clauses.push("m.id >= ?".into());
+            args.push(Value::Integer(oldest));
+        }
+        clauses.push(format!(
+            "m.id IN ({})",
+            list(&mut args, &mut ids.iter().copied())
+        ));
+    }
     // Control messages (cancel, set-effort) act through the inbox and are
     // never ordinary feed or history content.
     clauses.push("m.control IS NULL".into());
@@ -2726,6 +2740,23 @@ pub fn feed_messages(
     filter: &FeedFilter,
 ) -> Result<Vec<MessageView>> {
     feed_views(conn, page_ids(conn, limit, filter)?)
+}
+
+/// Message search's index: up to `limit` ids below `before`, newest first, of
+/// the messages it lists for `query`, an FTS5 query.
+pub(crate) fn search_candidates(
+    conn: &Connection,
+    query: &str,
+    before: i64,
+    limit: u32,
+) -> Result<Vec<i64>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT rowid FROM messages_search WHERE messages_search MATCH ?1 AND rowid < ?2
+             ORDER BY rowid DESC LIMIT ?3",
+        )?
+        .query_map(params![query, before, limit], |r| r.get(0))?
+        .collect::<Result<_, _>>()?)
 }
 
 /// The bodies of messages `ids`, by id.
@@ -4418,6 +4449,47 @@ mod tests {
                 "{err}"
             );
         }
+    }
+
+    #[test]
+    fn schema_32_indexes_existing_messages_and_keeps_the_index_current() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        with_foreign_keys_off(&mut conn, |tx| {
+            apply_migrations(tx, 0)?;
+            hub_model::create_in(tx, DEFAULT_NAMESPACE)?;
+            Ok(true)
+        })
+        .unwrap();
+        let will = human(&conn, "will");
+        let scout = agent(&conn, will.id, "scout");
+        let mail = |conn: &Connection, body: &str| {
+            insert_message(conn, &will, To::Direct(scout.kind, scout.id), body, "t").unwrap()
+        };
+        let old = mail(&conn, "an Older needle");
+        migrate(&mut conn).unwrap();
+        let found =
+            |conn: &Connection, query: &str| search_candidates(conn, query, i64::MAX, 10).unwrap();
+        assert_eq!(found(&conn, r#""NEE" AND "dle""#), [old]);
+        let new = mail(&conn, "a newer NEEDLE");
+        assert_eq!(found(&conn, r#""nee" AND "dle""#), [new, old]);
+        assert_eq!(
+            search_candidates(&conn, r#""nee""#, new, 10).unwrap(),
+            [old]
+        );
+        conn.execute("DELETE FROM deliveries WHERE message_id = ?1", [old])
+            .unwrap();
+        conn.execute("DELETE FROM messages WHERE id = ?1", [old])
+            .unwrap();
+        assert_eq!(found(&conn, r#""nee""#), [new]);
+        conn.execute("UPDATE messages SET body = 'hay' WHERE id = ?1", [new])
+            .unwrap();
+        assert!(found(&conn, r#""nee""#).is_empty());
+        assert_eq!(found(&conn, r#""hay""#), [new]);
+        conn.execute(
+            "INSERT INTO messages_search(messages_search, rank) VALUES ('integrity-check', 1)",
+            [],
+        )
+        .unwrap();
     }
 
     #[test]
