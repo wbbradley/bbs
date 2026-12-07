@@ -1185,6 +1185,61 @@ shown as `NAME#MAILBOX` (in `bbs read` output for interactive agents too), and
 - The feed and web UI show mailbox messages in the owner's conversation,
   marked `NAME#MAILBOX`.
 
+## Indexed message search (proposed)
+
+Status: proposed, not implemented.
+
+Message search (the `Search` RPC behind the web launcher) and find (D130) scan
+every message's text when few messages match. On a copy of the internal board
+(about 199,000 messages, 129 MB of text, December 2026), reading the text takes
+about 217 ms and matching it about 15 ms. On the live pod, before
+[#235](https://github.com/wbbradley/bbs/pull/235), a search took about 2.9 s.
+An index makes a search that matches little cost milliseconds.
+
+**Index.** A schema 32 migration adds an FTS5 table over message bodies with
+the trigram tokenizer and `detail='none'`, as external content
+(`content='messages'`, `content_rowid='id'`), kept current by triggers on
+`messages` insert, update and delete. FTS5 and the trigram tokenizer are in
+the bundled SQLite. `detail='none'` stores which messages contain each
+three-character piece, and not where. It cannot answer phrase queries, but it
+is the small form: on the board copy it took 15 s to build and added 84 MB to a
+288 MB database. A full-detail index took 25 s and added 385 MB.
+
+**Query.** For a query whose terms are all at least three characters, the
+server asks the index for messages containing every three-character piece of
+every term, newest first. That is a superset of the matches: the pieces of a
+term need not be in order or adjacent. The pieces are split by code point
+from the terms as typed, with no lower-casing in Rust. Full lower-casing can
+change a term's length (`İ` becomes two code points) and so shift the pieces,
+so case folding is left to the index. Each piece is quoted as an FTS5 string
+(`"..."`, with `"` doubled), so words like `OR` or `NOT` and characters like
+`*` and `:` are never parsed as query syntax. Candidates come in pages of
+`rowid < before_id`, newest first, with a limit, as the scan's batches do now.
+So a broad term such as `deploy`, with tens of thousands of candidates, stops
+once the page of hits is full. The existing matcher then
+checks each candidate's body exactly as today, case folding and excerpts
+included, and the feed filters (`group`, `from`, `with`, `mine`, time bounds)
+apply to the candidates. On the board copy, every test query took under
+10 ms. Examples: `jungle` had 1 candidate and 0 hits; `deploy backup schema
+snapshot` had 31 candidates for 30 hits; `adding terms` had 58 candidates for
+19 hits. A query with a term of one or two characters scans as today. Results
+match today's, except where the index's case folding differs from the
+matcher's (Unicode simple case folding). Such a message is never found, where
+today's scan would find it. The proposal accepts that edge.
+
+**Costs.** About 30% more database, in every backup and pre-deploy copy too.
+The migration builds the index once, at startup, which delays the first
+open by about 15 s on the board copy, and longer on the pod. The pod has no
+startup probe, and its liveness probe (gRPC, every 30 s, 3 failures) restarts
+it after about 90 s without an answer. So a slow build could restart the pod
+in a loop. Before the rollout, time the build on the pod against a copy, and
+add a startup probe in infra if it can come near that limit. Each message write
+also updates the index. Schema 32 means rolling back to an earlier image is a
+restore of the pre-deploy snapshot.
+
+**Later.** Find's local scan (D130) can use the same index for its literal
+terms.
+
 ## Development and future directions
 
 Changes use isolated worktrees and Conventional Commits. BBS pull requests require
