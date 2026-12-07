@@ -1499,7 +1499,3 @@ dl.timer-meta dd {
   display: flex;
   flex-direction: column;
 }
-/* The browser's service, not this device: marked so it is never a surprise. */
-.mic-button.cloud {
-  border-style: dashed;
-}

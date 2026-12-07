@@ -51,11 +51,11 @@ export function recognitionConstructor(): RecognitionConstructor | null {
 }
 
 /**
- * Where speech goes for a language. On this device is preferred; the browser's
- * service is used only where on-device recognition is not offered, and the
- * button says so.
+ * Whether a language can be dictated on this device. Speech never goes to a
+ * remote service: where on-device recognition is not offered ("none"), there
+ * is no button.
  */
-export type Mode = "checking" | "local" | "install" | "installing" | "cloud";
+export type Mode = "checking" | "local" | "install" | "installing" | "none";
 
 // One availability check per language, shared by every button on the page.
 const modes = new Map<string, Mode>();
@@ -75,11 +75,11 @@ export function resetDictationModes() {
 }
 
 function check(Ctor: RecognitionConstructor, lang: string) {
-  if (!Ctor.available || !Ctor.install) return setMode(lang, "cloud");
+  if (!Ctor.available || !Ctor.install) return setMode(lang, "none");
   setMode(lang, "checking");
   Ctor.available({ langs: [lang], processLocally: true }).then(
-    (a) => setMode(lang, a === "available" ? "local" : a === "unavailable" ? "cloud" : "install"),
-    () => setMode(lang, "cloud"),
+    (a) => setMode(lang, a === "available" ? "local" : a === "unavailable" ? "none" : "install"),
+    () => setMode(lang, "none"),
   );
 }
 
@@ -90,12 +90,11 @@ function useMode(Ctor: RecognitionConstructor | null, lang: string): Mode {
   }, [Ctor, lang]);
   if (mode) return mode;
   // Without the on-device methods there is nothing to check.
-  return Ctor && (!Ctor.available || !Ctor.install) ? "cloud" : "checking";
+  return Ctor && (!Ctor.available || !Ctor.install) ? "none" : "checking";
 }
 
 const ERRORS: Record<string, string> = {
   "not-allowed": "Microphone access is blocked for this site.",
-  "service-not-allowed": "Speech recognition is blocked in this browser.",
   "audio-capture": "No microphone was found.",
   network: "Speech recognition needs a network connection.",
   "no-speech": "No speech was heard.",
@@ -103,38 +102,20 @@ const ERRORS: Record<string, string> = {
 };
 
 const STOP = "Click again or press Esc to stop.";
-const CLOUD =
-  "Speech goes to the browser's recognition service: in Chrome or Edge that is usually Google's or " +
-  "Microsoft's servers; Safari uses Apple's. On-device recognition is not available here.";
 
 function title(mode: Mode, listening: boolean, lang: string): string {
-  if (listening) return mode === "cloud" ? `Listening. ${CLOUD} ${STOP}` : `Listening on this device. ${STOP}`;
-  switch (mode) {
-    case "local":
-      return `Dictate. Speech is recognized on this device and stays in this browser. ${STOP}`;
-    case "install":
-      return `Set up dictation on this device: downloads the speech pack for ${lang} once. Speech then stays in this browser.`;
-    case "installing":
-      return `Downloading the speech pack for ${lang}…`;
-    case "checking":
-      return "Checking for on-device speech recognition…";
-    case "cloud":
-      return `Dictate. ${CLOUD} ${STOP}`;
-  }
+  if (listening) return `Listening on this device. ${STOP}`;
+  if (mode === "install")
+    return `Set up dictation on this device: downloads the speech pack for ${lang} once. Speech then stays in this browser.`;
+  if (mode === "installing") return `Downloading the speech pack for ${lang}…`;
+  return `Dictate. Speech is recognized on this device and stays in this browser. ${STOP}`;
 }
 
 function label(mode: Mode, listening: boolean): string {
-  if (listening) return mode === "cloud" ? "● Listening ☁" : "● Listening";
-  switch (mode) {
-    case "install":
-      return "🎙 Set up";
-    case "installing":
-      return "Downloading…";
-    case "cloud":
-      return "🎙☁";
-    default:
-      return "🎙";
-  }
+  if (listening) return "● Listening";
+  if (mode === "install") return "🎙 Set up";
+  if (mode === "installing") return "Downloading…";
+  return "🎙";
 }
 
 /** How long an error stays beside the button. */
@@ -152,10 +133,9 @@ type Field = HTMLTextAreaElement | HTMLInputElement;
  * A microphone button for a text field. Speech is inserted at the cursor, or
  * in place of the selection: interim words show as they are heard and the
  * final words replace them. It never sends. Click again or press Esc to stop;
- * typing in the field also stops it. Recognition runs on this device where the
- * browser offers it, after a one-time download from the button; elsewhere the
- * browser's service is used and the button shows ☁. Hidden where the browser
- * has no speech recognition.
+ * typing in the field also stops it. Recognition runs only on this device,
+ * after a one-time download from the button; where the browser cannot
+ * recognize the language on the device, there is no button.
  */
 export function MicButton({
   target,
@@ -236,7 +216,7 @@ export function MicButton({
 
   const start = () => {
     const field = target.current;
-    if (!Ctor || !field || disabled || (mode !== "local" && mode !== "cloud")) return;
+    if (!Ctor || !field || disabled || mode !== "local") return;
     const { value: now } = latest.current;
     const from = field.selectionStart ?? now.length;
     const to = field.selectionEnd ?? from;
@@ -244,12 +224,11 @@ export function MicButton({
     heard.current = { final: "", interim: "" };
     full.current = false;
     ours.current = now;
-    const local = mode === "local";
     const r = new Ctor();
     r.continuous = true;
     r.interimResults = true;
     r.lang = lang;
-    if (local) r.processLocally = true;
+    r.processLocally = true;
     r.onresult = (e) => {
       let interim = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
@@ -261,9 +240,9 @@ export function MicButton({
       show();
     };
     r.onerror = (e) => {
-      if (local && e.error === "service-not-allowed") {
-        // The speech pack is gone or not ready; never fall back to the
-        // browser's service unasked. Check again and say what is needed.
+      if (e.error === "service-not-allowed") {
+        // The speech pack is gone or not ready. Check again and say what is
+        // needed; never fall back to a remote service.
         setError("On-device speech recognition is not ready. Click to set it up.");
         check(Ctor, lang);
       } else if (e.error !== "aborted") setError(ERRORS[e.error] ?? `Speech recognition failed (${e.error}).`);
@@ -328,19 +307,19 @@ export function MicButton({
 
   useEffect(() => () => detach(), []);
 
-  if (!Ctor) return null;
-  const busy = mode === "checking" || mode === "installing";
+  // Hidden until on-device recognition is known to be possible here.
+  if (!Ctor || mode === "none" || mode === "checking") return null;
   return (
     <span className="mic">
       <button
         type="button"
-        className={`btn small mic-button${listening ? " on" : ""}${mode === "cloud" ? " cloud" : ""}`}
+        className={`btn small mic-button${listening ? " on" : ""}`}
         aria-pressed={listening}
         aria-label={
           listening ? "Stop dictation" : mode === "install" ? "Set up dictation on this device" : "Dictate"
         }
         title={title(mode, listening, lang)}
-        disabled={!listening && (disabled || busy)}
+        disabled={!listening && (disabled || mode === "installing")}
         // Keep focus, and the cursor, in the field.
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => (rec.current ? rec.current.stop() : mode === "install" ? install() : start())}

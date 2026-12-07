@@ -368,13 +368,11 @@ preserving the text you type.
 
 Every text box that takes prose has a 🎙 button for dictation. It types what you
 say at the cursor (interim words show as they are heard, then settle), never
-sends, and stops on a second click, Esc or typing. Speech is recognized on your
-device where the browser offers it (Chrome and Edge 139 and later); the first
-time, the button reads "Set up" and downloads the speech pack for your language.
-Elsewhere, such as Safari, speech goes to the browser's recognition service
-(Apple's servers for Safari; Google's or Microsoft's for older Chrome and Edge),
-and the button shows 🎙☁. Browsers without speech recognition, such as Firefox,
-show no button.
+sends, and stops on a second click, Esc or typing. Speech is recognized only on
+your device, never by a remote service: the first time, the button reads "Set
+up" and downloads the browser's speech pack for your language. That needs
+on-device recognition (Chrome and Edge 139 and later); browsers without it, such
+as Safari and Firefox, show no button.
 
 Selecting a blocker focuses its editable answer box. Refreshes keep focus where
 it is, and open dialogs or the launcher keep their focus. Each code block in a

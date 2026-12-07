@@ -14,11 +14,11 @@ under the new package version and its publication date.
   (conversation composers, blocker answers, notes, goals, timer text, group
   descriptions and the launcher) types what you say at the cursor. Words show
   as they are heard and settle when final; nothing is sent until you send it.
-  Click again or press Esc to stop. Recognition runs on your device where the
-  browser offers it (Chrome and Edge 139 and later), after a one-time speech
-  pack download that the button offers. Elsewhere, such as Safari, it uses the
-  browser's recognition service, and the button shows ☁ and says so. The
-  button is hidden in browsers without speech recognition, such as Firefox.
+  Click again or press Esc to stop. Speech is recognized only on your device
+  (Chrome and Edge 139 and later), after a one-time speech pack download that
+  the button offers; it is never sent to a recognition service. Browsers that
+  cannot recognize your language on the device, such as Safari and Firefox,
+  show no button.
 
 ## 0.38.0 - 2026-12-07
 
