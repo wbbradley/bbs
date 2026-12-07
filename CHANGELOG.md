@@ -8,6 +8,18 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- Web UI dictation: a microphone button on every text box that takes prose
+  (conversation composers, blocker answers, notes, goals, timer text, group
+  descriptions and the launcher) types what you say at the cursor. Words show
+  as they are heard and settle when final; nothing is sent until you send it.
+  Click again or press Esc to stop. Speech is recognized only on your device
+  (Chrome and Edge 139 and later), after a one-time speech pack download that
+  the button offers; it is never sent to a recognition service. Browsers that
+  cannot recognize your language on the device, such as Safari and Firefox,
+  show no button.
+
 ### Changed
 
 - Message search (the web launcher's `Search` RPC) uses an index when every

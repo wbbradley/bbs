@@ -4,6 +4,7 @@ import { addLeaveGuard } from "../router";
 import { useBoard } from "../store";
 import type { AgentNote } from "../types";
 import { fullTime, loadDraft, saveDraft } from "../util";
+import { MicButton } from "./Dictation";
 
 /**
  * Unsaved note text, kept with whether it differs from the stored note, so
@@ -47,6 +48,7 @@ export const NoteDrawer = forwardRef<NoteHandle, { agentId: number; agent: strin
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const saving = useRef(false);
+    const area = useRef<HTMLTextAreaElement>(null);
 
     useEffect(() => {
       if (!loaded || text !== null) return;
@@ -142,20 +144,29 @@ export const NoteDrawer = forwardRef<NoteHandle, { agentId: number; agent: strin
           </button>
         </div>
         <div className="drawer-body">
-          <textarea
-            className="textarea"
-            value={current}
-            readOnly={readOnly}
-            onChange={(e) => !readOnly && !saving.current && setText(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === "s") {
-                e.preventDefault();
-                if (changed && !busy && !readOnly) save();
-              }
-            }}
-            placeholder={loaded ? "Private to you. Agents and other humans never see it." : ""}
-            autoFocus
-          />
+          <div className="dictate">
+            <textarea
+              ref={area}
+              className="textarea"
+              value={current}
+              readOnly={readOnly}
+              onChange={(e) => !readOnly && !saving.current && setText(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "s") {
+                  e.preventDefault();
+                  if (changed && !busy && !readOnly) save();
+                }
+              }}
+              placeholder={loaded ? "Private to you. Agents and other humans never see it." : ""}
+              autoFocus
+            />
+            <MicButton
+              target={area}
+              value={current}
+              onChange={(v) => !readOnly && !saving.current && setText(v)}
+              disabled={readOnly}
+            />
+          </div>
           <div className="composer-hint">
             <span className={error || (!loaded && board.notesError) ? "error-text" : ""}>{status}</span>
             <span className={bytes > LIMIT ? "error-text" : ""}>
