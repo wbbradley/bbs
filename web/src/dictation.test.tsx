@@ -22,7 +22,14 @@ class FakeRecognition {
   continuous = false;
   interimResults = false;
   lang = "";
-  processLocally?: boolean;
+  // An accessor on the prototype, as the browser defines it.
+  private local = false;
+  get processLocally() {
+    return this.local;
+  }
+  set processLocally(on: boolean) {
+    this.local = on;
+  }
   onresult: ((e: RecognitionResultEvent) => void) | null = null;
   onerror: ((e: RecognitionErrorEvent) => void) | null = null;
   onend: (() => void) | null = null;
@@ -119,6 +126,17 @@ it("is hidden where speech recognition is not on-device (Safari, older Chrome)",
   vi.stubGlobal("webkitSpeechRecognition", Remote);
   await show(<Field />);
   expect(noMic()).toBeNull();
+});
+
+it("is hidden where the browser lacks processLocally, so audio could leave the device", async () => {
+  class NoLocal {
+    static available = FakeRecognition.available;
+    static install = FakeRecognition.install;
+  }
+  vi.stubGlobal("webkitSpeechRecognition", NoLocal);
+  await show(<Field />);
+  expect(noMic()).toBeNull();
+  expect(FakeRecognition.available).not.toHaveBeenCalled();
 });
 
 it("is hidden where the language cannot be recognized on this device, or the check fails", async () => {

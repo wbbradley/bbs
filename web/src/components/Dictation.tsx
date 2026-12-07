@@ -36,6 +36,7 @@ interface LanguageOptions {
 }
 interface RecognitionConstructor {
   new (): Recognition;
+  prototype: object;
   // On-device recognition (Chrome 139 and later).
   available?: (options: LanguageOptions) => Promise<Availability>;
   install?: (options: LanguageOptions) => Promise<boolean>;
@@ -74,8 +75,18 @@ export function resetDictationModes() {
   modes.clear();
 }
 
+/**
+ * Whether the browser has the on-device API, including `processLocally`: a
+ * browser that would ignore the setting could send the audio away.
+ */
+function onDevice(
+  Ctor: RecognitionConstructor,
+): Ctor is RecognitionConstructor & Required<Pick<RecognitionConstructor, "available" | "install">> {
+  return !!Ctor.available && !!Ctor.install && "processLocally" in Ctor.prototype;
+}
+
 function check(Ctor: RecognitionConstructor, lang: string) {
-  if (!Ctor.available || !Ctor.install) return setMode(lang, "none");
+  if (!onDevice(Ctor)) return setMode(lang, "none");
   setMode(lang, "checking");
   Ctor.available({ langs: [lang], processLocally: true }).then(
     (a) => setMode(lang, a === "available" ? "local" : a === "unavailable" ? "none" : "install"),
@@ -90,7 +101,7 @@ function useMode(Ctor: RecognitionConstructor | null, lang: string): Mode {
   }, [Ctor, lang]);
   if (mode) return mode;
   // Without the on-device methods there is nothing to check.
-  return Ctor && (!Ctor.available || !Ctor.install) ? "none" : "checking";
+  return Ctor && !onDevice(Ctor) ? "none" : "checking";
 }
 
 const ERRORS: Record<string, string> = {
