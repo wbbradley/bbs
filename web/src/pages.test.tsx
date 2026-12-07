@@ -489,7 +489,7 @@ describe("the launcher", () => {
       await act(async () => call.resolve({ hits: [{ message: mail(1, "Mateo", "ada", { body: "needle" }) }], next_before_id: 1 }));
       expect(screen.getByText(/the 30 newest matching messages; add terms to narrow/)).toBeTruthy();
       // Alt-M from the box turns it off again.
-      fireEvent.keyDown(input, { key: "m", altKey: true });
+      fireEvent.keyDown(input, { key: "µ", code: "KeyM", altKey: true });
       expect(toggle.getAttribute("aria-pressed")).toBe("false");
       await act(async () => vi.advanceTimersByTime(250));
       expect(api.take("search").req).toEqual({ query: "needle", limit: 30 });

@@ -175,7 +175,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
       });
     }
     for (const g of board.groups) {
-      if (mine && !g.members.some((m) => myAgents.has(m.toLowerCase()))) continue;
+      if (mine && !g.members.some((m) => myAgents.has(m.toLowerCase()) || same(m, board.me.name))) continue;
       const s = q ? scoreName(g.name, ts) : 1;
       if (s === null) continue;
       out.push({
@@ -242,7 +242,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
     return found;
   }, [query, board, hits, onClose, before, mine]);
 
-  useEffect(() => setSel(0), [query]);
+  useEffect(() => setSel(0), [query, mine]);
   useEffect(() => {
     list.current?.querySelector(".sel")?.scrollIntoView({ block: "nearest" });
   }, [sel]);
@@ -277,7 +277,8 @@ export function Launcher({ onClose }: { onClose: () => void }) {
               e.preventDefault();
               setSel((s) => Math.max(s - 1, 0));
             } else if (e.key === "Enter") results[sel]?.go();
-            else if (e.key === "m" && e.altKey) {
+            // By key position: macOS Option-M types "µ".
+            else if (e.code === "KeyM" && e.altKey) {
               e.preventDefault();
               toggleMine();
             }

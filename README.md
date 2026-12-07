@@ -358,7 +358,7 @@ anywhere and ignoring case, and matching terms are highlighted. Pages come
 first, then agents, groups, notes and messages. Messages are the 30 newest
 matches; when there are more, the list says so, and more terms narrow it. The
 My agents toggle (`Alt-M` from the box, remembered in this browser) keeps to
-your agents, their notes and groups, and messages sent by or to you or your
+your agents, their notes, groups with you or one of them, and messages sent by or to you or your
 agents. The launcher is 75% of the window's width. Enter opens the selected result; Esc, a click
 outside or `Cmd-K` again closes it and puts focus back where it was,
 such as your place in a draft. In conversation and blocker reply boxes, Enter
