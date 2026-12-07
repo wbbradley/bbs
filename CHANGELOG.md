@@ -8,6 +8,16 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Changed
+
+- Message search (the web launcher's `Search` RPC) uses an index when every
+  term is at least three characters, so a search that matches little takes
+  milliseconds instead of scanning every message. Results are unchanged.
+  Schema 32 builds the index from existing messages on the first open, which
+  takes about 15 to 20 s on a board of 200,000 messages and adds about 30% to
+  the database. Older binaries refuse schema 32, so back up before upgrading
+  and restore that backup to downgrade.
+
 ## 0.38.0 - 2026-12-07
 
 ### Added

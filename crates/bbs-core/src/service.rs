@@ -2356,6 +2356,7 @@ pub fn feed(
             scope: req.mine.then_some(me.id),
             after_id: req.after_id,
             before_id: None,
+            ids: None,
         };
         let messages = db::feed_messages(ctx.conn, req.backlog, &filter)?
             .into_iter()
@@ -2407,6 +2408,7 @@ fn sync_page(
         scope: Some(human),
         after_id: Some(after),
         before_id: None,
+        ids: None,
     };
     // One row past the page, in the same read, says whether more follow.
     let rows = db::feed_messages(conn, req.backlog + 1, &filter)?;
@@ -4189,6 +4191,73 @@ mod tests {
         assert_eq!(
             format!("{:#}", search(&mut conn, &zed, req).unwrap_err()),
             "only a human's search can be limited to its own and its agents' mail"
+        );
+    }
+
+    #[test]
+    fn indexed_search_checks_candidates_and_pages_past_filtered_ones() {
+        let (mut conn, will, [mateo, zed, _]) = board();
+        ensure_human(&mut conn, proto::EnsureHumanRequest { name: "ada".into() }).unwrap();
+        let ada = Caller {
+            human: Some("ada".into()),
+            ..Default::default()
+        };
+        register(
+            &mut conn,
+            &ada,
+            proto::RegisterRequest {
+                name: Some("Bo".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mine = say(&mut conn, &mateo, "Zed", "the Needle is mine");
+        // Holds every piece of "needle" but not the word: a candidate, not a hit.
+        say(&mut conn, &mateo, "Zed", "eedle need");
+        // More of others' candidates than one batch, all newer than mine.
+        let theirs: Vec<i64> = (0..150)
+            .map(|i| say(&mut conn, &ada, "Bo", &format!("needle {i}")))
+            .collect();
+        let req = proto::SearchRequest {
+            mine: true,
+            ..search_req("needle")
+        };
+        assert_eq!(search_ids(&search(&mut conn, &will, req).unwrap()), [mine]);
+
+        // Pages of the whole board follow the cursor through the index.
+        let mut got = Vec::new();
+        let mut before_id = None;
+        loop {
+            let req = proto::SearchRequest {
+                limit: Some(40),
+                before_id,
+                ..search_req("NEEDLE")
+            };
+            let page = search(&mut conn, &zed, req).unwrap();
+            got.extend(search_ids(&page));
+            if !page.has_more {
+                break;
+            }
+            before_id = page.next_before_id;
+        }
+        let mut want = theirs.clone();
+        want.push(mine);
+        want.sort_unstable_by_key(|&id| std::cmp::Reverse(id));
+        assert_eq!(got, want);
+
+        // Quoted pieces: query syntax in a term is literal text.
+        let odd = say(&mut conn, &ada, "will", r#"say "OR" NEAR(x* ^y) to it"#);
+        for query in [r#""OR""#, "NEAR(x*", "^y)", r#"say "OR"#] {
+            assert_eq!(
+                search_ids(&search(&mut conn, &will, search_req(query)).unwrap()),
+                [odd]
+            );
+        }
+        // Messages sent from now on reach the index.
+        let later = say(&mut conn, &will, "Mateo", "a fresh haystack");
+        assert_eq!(
+            search_ids(&search(&mut conn, &will, search_req("haystack")).unwrap()),
+            [later]
         );
     }
 
@@ -7045,6 +7114,7 @@ mod tests {
             scope: Some(me),
             after_id: Some(base),
             before_id: None,
+            ids: None,
         };
         let page = |budget: usize| {
             let rows = db::feed_messages(&conn, 10, &filter).unwrap();

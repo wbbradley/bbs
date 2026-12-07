@@ -12,9 +12,16 @@ pub const MAX_LIMIT: u32 = 100;
 pub const TEXT_BUDGET: usize = 32 * 1024;
 pub const MAX_QUERY_BYTES: usize = 4096;
 const SCAN_BATCH: u32 = 64;
+/// The most three-character pieces one search asks the index for. Fewer pieces
+/// still list every match, only more candidates.
+const MAX_PIECES: usize = 64;
 
 /// Every whitespace-separated term must occur somewhere in the text.
-pub struct Matcher(Vec<Regex>);
+pub struct Matcher {
+    terms: Vec<Regex>,
+    /// The index query listing every message that can match, when there is one.
+    index: Option<String>,
+}
 impl Matcher {
     pub fn new(query: &str, case_sensitive: bool) -> Result<Self> {
         if query.is_empty() || query.len() > MAX_QUERY_BYTES {
@@ -32,7 +39,10 @@ impl Matcher {
         if terms.is_empty() {
             bail!("search query must contain a term, not only whitespace");
         }
-        Ok(Self(terms))
+        Ok(Self {
+            terms,
+            index: index_query(query),
+        })
     }
     /// Find's matcher (D131): every one of `terms` must match, each escaped
     /// and ignoring case as [`Matcher::new`]'s are. Use [`Matcher::find_all`].
@@ -48,20 +58,23 @@ impl Matcher {
         if res.is_empty() {
             bail!("give at least one term");
         }
-        Ok(Self(res))
+        Ok(Self {
+            terms: res,
+            index: None,
+        })
     }
 
     /// For [`Matcher::all_of`]: when every term occurs in `text`, the
     /// indexes of all terms and the earliest match; None when any is missing.
     pub fn find_all(&self, text: &str) -> Option<(Vec<u32>, Range<usize>)> {
         let first = self.find(text)?;
-        Some(((0..self.0.len() as u32).collect(), first))
+        Some(((0..self.terms.len() as u32).collect(), first))
     }
 
     /// The earliest term's first match, when every term matches.
     fn find(&self, body: &str) -> Option<Range<usize>> {
         let mut first: Option<Range<usize>> = None;
-        for term in &self.0 {
+        for term in &self.terms {
             let found = term.find(body)?.range();
             if first.as_ref().is_none_or(|f| found.start < f.start) {
                 first = Some(found);
@@ -69,6 +82,29 @@ impl Matcher {
         }
         first
     }
+}
+
+/// The index query for `query`: every three-character piece of every term,
+/// split by code point as typed, since the index folds case itself. Each piece
+/// is a quoted string, so no term is ever read as query syntax. None when a
+/// term is shorter than three characters, which the index cannot narrow.
+fn index_query(query: &str) -> Option<String> {
+    let mut pieces = Vec::new();
+    for term in query.split_whitespace() {
+        let chars: Vec<char> = term.chars().collect();
+        if chars.len() < 3 {
+            return None;
+        }
+        for piece in chars.windows(3) {
+            let piece: String = piece.iter().collect();
+            let quoted = format!("\"{}\"", piece.replace('"', "\"\""));
+            if !pieces.contains(&quoted) {
+                pieces.push(quoted);
+            }
+        }
+    }
+    pieces.truncate(MAX_PIECES);
+    Some(pieces.join(" AND "))
 }
 
 pub struct Hit {
@@ -79,8 +115,10 @@ pub struct Hit {
 }
 
 /// Scan bounded batches in descending id order, retaining only the output
-/// budget plus one candidate batch. Matching happens before the result limit,
-/// on bodies alone: only hits get the feed's full view.
+/// budget plus one candidate batch. With an index query, each batch is the
+/// index's next candidates that pass the filter; otherwise it is the filter's
+/// next messages. Matching happens before the result limit, on bodies alone:
+/// only hits get the feed's full view.
 pub fn messages(
     conn: &Connection,
     matcher: &Matcher,
@@ -90,8 +128,27 @@ pub fn messages(
     let mut hits = Vec::new();
     let mut remaining = TEXT_BUDGET;
     loop {
-        let ids = db::page_ids(conn, SCAN_BATCH, filter)?;
-        let count = ids.len();
+        let (ids, walked) = match &matcher.index {
+            Some(query) => {
+                let before = filter.before_id.unwrap_or(i64::MAX);
+                let candidates = db::search_candidates(conn, query, before, SCAN_BATCH)?;
+                let walked = (candidates.len(), candidates.last().copied());
+                let ids = if candidates.is_empty() {
+                    Vec::new()
+                } else {
+                    filter.ids = Some(candidates);
+                    let ids = db::page_ids(conn, SCAN_BATCH, filter);
+                    filter.ids = None;
+                    ids?
+                };
+                (ids, walked)
+            }
+            None => {
+                let ids = db::page_ids(conn, SCAN_BATCH, filter)?;
+                let walked = (ids.len(), ids.last().copied());
+                (ids, walked)
+            }
+        };
         let mut bodies = db::message_bodies(conn, &ids)?;
         bodies.sort_unstable_by_key(|&(id, _)| std::cmp::Reverse(id));
         let matched: Vec<(i64, Range<usize>)> = bodies
@@ -105,7 +162,6 @@ pub fn messages(
                 .collect();
         let mut matched = matched.into_iter().peekable();
         for (id, _) in &bodies {
-            filter.before_id = Some(*id);
             let Some((_, matched)) = matched.next_if(|(m, _)| m == id) else {
                 continue;
             };
@@ -143,9 +199,11 @@ pub fn messages(
                 matched,
             });
         }
+        let (count, oldest) = walked;
         if count < SCAN_BATCH as usize {
             return Ok((hits, false));
         }
+        filter.before_id = oldest;
     }
 }
 
@@ -167,6 +225,34 @@ mod tests {
         assert!(Matcher::new("cafe", false).unwrap().find("café").is_none());
         assert!(Matcher::new("É", true).unwrap().find("é").is_none());
         assert!(Matcher::new("x", false).unwrap().find("").is_none());
+    }
+
+    #[test]
+    fn index_queries_are_quoted_pieces_of_every_term() {
+        assert_eq!(
+            index_query("dog  CATS").as_deref(),
+            Some(r#""dog" AND "CAT" AND "ATS""#)
+        );
+        assert_eq!(
+            index_query(r#"a"b*"#).as_deref(),
+            Some(r#""a""b" AND """b*""#)
+        );
+        assert_eq!(
+            index_query("İst").as_deref(),
+            Some(r#""İst""#),
+            "pieces by code point"
+        );
+        assert_eq!(
+            index_query("aaaa aaa").as_deref(),
+            Some(r#""aaa""#),
+            "once each"
+        );
+        assert_eq!(index_query("needle in"), None, "a short term scans");
+        let long: String = ('\u{4e00}'..'\u{4f00}').collect();
+        assert_eq!(
+            index_query(&long).unwrap().matches(" AND ").count(),
+            MAX_PIECES - 1
+        );
     }
 
     #[test]
