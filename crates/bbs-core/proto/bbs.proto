@@ -963,6 +963,10 @@ message SearchRequest {
   optional string since = 8;        // inclusive RFC3339 UTC
   optional string until = 9;        // exclusive RFC3339 UTC
   bool mine = 10;                   // humans only: FeedRequest.mine's scope, yours and your agents' mail
+  // blocker-search.v1: also the newest blockers (current versions) whose text
+  // or answer holds every term, up to 10; with mine, your agents' only. First
+  // page only (no before_id); refused with from, with, group, since or until.
+  bool blockers = 11;
 }
 message SearchHit {
   Message message = 1;              // body is original text or the marked excerpt below
@@ -976,6 +980,7 @@ message SearchResponse {
   repeated SearchHit hits = 1;       // at most 32768 body bytes in total
   bool has_more = 2;                 // another matching older message exists
   optional int64 next_before_id = 3; // last returned id, present only when has_more
+  repeated Blocker blockers = 4;     // with SearchRequest.blockers: newest first
 }
 
 // One record from the agent's local headless log: a JSON object with a string

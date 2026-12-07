@@ -6,7 +6,8 @@ vi.mock("./api", () => import("./test/fakeApi"));
 
 import * as api from "./test/fakeApi";
 import { Dialog } from "./components/Dialog";
-import { BlockersPage, REPLACED_GUARD_MS, loadKept, nearest } from "./pages/Blockers";
+import { BlockerPage, BlockersPage, REPLACED_GUARD_MS, loadKept, nearest } from "./pages/Blockers";
+import { go } from "./router";
 import { useBoard } from "./store";
 import { Board, INFO } from "./test/setup";
 import { BlockerChoiceMode, BlockerStatus, GoalStatus, Kind, type Agent, type Blocker, type ServerInfo } from "./types";
@@ -59,6 +60,29 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+});
+
+describe("a blocker found by search", () => {
+  it("opens the queue at its chain when it is open and yours to answer", async () => {
+    go("/blockers?root=3");
+    await page([row(2), row(3), row(4)]);
+    expect(answerBox().closest(".blocker-detail")!.textContent).toContain("question 3?");
+  });
+
+  it("shows its current version, the answer when closed, and the way to answer when open", async () => {
+    const answered = { ...row(5, 8, "deploy the jungle?"), status: BlockerStatus.Answered, can_answer: false, can_cancel: false,
+      outcome: { status: BlockerStatus.Answered, selected: [], actor: { kind: 2, name: "ada" }, created_at: "2026-10-26T13:00:00Z", answer: "Yes, go." } } as unknown as Blocker;
+    api.auto.set("get_blocker", (req) => ({ current: req.id === 8 ? answered : row(6) }));
+    const { unmount } = render(<Board><BlockerPage id={8} openNav={() => {}} /></Board>);
+    await act(async () => {});
+    expect(screen.getByText("Yes, go.")).toBeTruthy();
+    expect(screen.queryByText("Answer in the queue")).toBeNull();
+    unmount();
+    render(<Board><BlockerPage id={6} openNav={() => {}} /></Board>);
+    await act(async () => {});
+    expect(screen.getByText("question 6?")).toBeTruthy();
+    expect(screen.getByText("Answer in the queue").getAttribute("href")).toBe("/blockers?root=6");
+  });
 });
 
 describe("blockers", () => {

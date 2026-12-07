@@ -353,13 +353,15 @@ are kept until you save or discard them. Editing needs a server advertising
 `Ctrl-J` and `Ctrl-K` keep their normal browser behavior, including text editing.
 Arrow keys select results. The launcher finds the top-level Agents,
 Groups, Blockers, Timers, Feed and Settings pages, agents (by name or status),
-groups, your notes and messages. Every whitespace-separated term must occur,
+groups, your notes, blockers and messages. Every whitespace-separated term must occur,
 anywhere and ignoring case, and matching terms are highlighted. Pages come
-first, then agents, groups, notes and messages. Messages are the 30 newest
+first, then agents, groups, notes, blockers and messages. Blockers are the 10
+newest whose current question or answer matches, open or closed; choosing one
+opens it, with a way into your queue when it is yours to answer. Messages are the 30 newest
 matches; when there are more, the list says so, and more terms narrow it. The
 My agents toggle (`Alt-M` from the box, remembered in this browser) keeps to
-your agents, their notes, groups with you or one of them, and messages sent by or to you or your
-agents. The launcher is 75% of the window's width. Enter opens the selected result; Esc, a click
+your agents, their notes and blockers, groups with you or one of them, and messages sent by or to you or your
+agents. Blockers need a server with `blocker-search.v1`. The launcher is 75% of the window's width. Enter opens the selected result; Esc, a click
 outside or `Cmd-K` again closes it and puts focus back where it was,
 such as your place in a draft. In conversation and blocker reply boxes, Enter
 sends and Shift-Enter adds a line. Conversation inputs have no chevron, keep

@@ -2248,6 +2248,15 @@ pub fn search_caller(
         if req.mine && me.kind != db::Kind::Human {
             bail!("only a human's search can be limited to its own and its agents' mail");
         }
+        if req.blockers
+            && (req.from.is_some()
+                || req.with.is_some()
+                || req.group.is_some()
+                || req.since.is_some()
+                || req.until.is_some())
+        {
+            bail!("a search for blockers takes no from, with, group, since or until");
+        }
         Ok(me)
     })
 }
@@ -2271,6 +2280,11 @@ pub fn search_as(
         scope: req.mine.then_some(me.id),
         ..Default::default()
     };
+    let blockers = if req.blockers && req.before_id.is_none() {
+        blockers::search(conn, me, &matcher, req.mine)?
+    } else {
+        Vec::new()
+    };
     let (hits, has_more) = crate::search::messages(conn, &matcher, limit as usize, &mut filter)?;
     let next_before_id = has_more.then(|| hits.last().unwrap().message.id);
     let hits = hits
@@ -2288,6 +2302,7 @@ pub fn search_as(
         hits,
         has_more,
         next_before_id,
+        blockers,
     })
 }
 

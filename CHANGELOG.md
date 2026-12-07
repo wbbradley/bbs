@@ -8,6 +8,15 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- Web launcher (`Cmd-K`): blockers. The 10 newest blockers whose current
+  question or answer matches show beside messages, open or closed, and My
+  agents keeps them to your agents'. Choosing one opens it at
+  `/blockers/ID`, with a link into your queue when it is yours to answer. The
+  `Search` RPC returns them with its new `blockers` flag
+  (`blocker-search.v1`).
+
 ## 0.39.0 - 2026-12-07
 
 ### Added

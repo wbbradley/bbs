@@ -59,6 +59,7 @@ pub const FIND: &str = "find.v1";
 /// A human's reply mailboxes: `mailbox` on send, read, mark-read and wait,
 /// and `reply_to` on an automatic reply.
 pub const MAILBOXES: &str = "reply-mailboxes.v1";
+pub const BLOCKER_SEARCH: &str = "blocker-search.v1";
 const AGENT_TOKEN_ROTATE: &str = "agent-token-rotate.v1";
 /// With 64 KiB bodies, a full window of `service::MAX_FEED_WINDOW` messages
 /// stays below this (tonic's 4 MiB default would reject a large window).

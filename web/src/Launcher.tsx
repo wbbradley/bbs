@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { rpc } from "./api";
-import { Kind, type Message, type SearchHit } from "./types";
+import { BlockerStatus, Kind, type Blocker, type Message, type SearchHit } from "./types";
+import { statusName } from "./components/ClosedBlockers";
 import { navigate, paths } from "./router";
 import { useBoard, usePrefs } from "./store";
 import { useCover } from "./cover";
@@ -73,6 +74,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
   const [sel, setSel] = useState(0);
   // The server's hits, and the search (toggle and query) they answer.
   const [hits, setHits] = useState<SearchHit[]>([]);
+  const [blockerHits, setBlockerHits] = useState<Blocker[]>([]);
   const [hitsFor, setHitsFor] = useState("");
   const [more, setMore] = useState(false);
   const [searching, setSearching] = useState(false);
@@ -102,6 +104,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
   // answer is shown, however the answers arrive. One search runs at a time:
   // typed meanwhile, only the newest query waits, and goes when it ends.
   const searchable = board.has("message-search.v1");
+  const blockerSearch = board.has("blocker-search.v1");
   const latest = useRef(0);
   const busy = useRef(false);
   const waiting = useRef<(() => void) | null>(null);
@@ -111,6 +114,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
     waiting.current = null;
     if (q.length < 2 || !searchable) {
       setHits([]);
+      setBlockerHits([]);
       setMore(false);
       setSearching(false);
       return;
@@ -118,15 +122,21 @@ export function Launcher({ onClose }: { onClose: () => void }) {
     setSearching(true);
     const run = () => {
       busy.current = true;
-      const req = { query: q, limit: MESSAGE_LIMIT, ...(mine ? { mine: true } : {}) };
-      rpc<{ hits: SearchHit[]; next_before_id?: number | null }>("search", req)
+      const req = {
+        query: q,
+        limit: MESSAGE_LIMIT,
+        ...(mine ? { mine: true } : {}),
+        ...(blockerSearch ? { blockers: true } : {}),
+      };
+      rpc<{ hits: SearchHit[]; next_before_id?: number | null; blockers?: Blocker[] }>("search", req)
         .then((r) => {
           if (current !== latest.current) return;
           setHits(r.hits);
+          setBlockerHits(r.blockers ?? []);
           setHitsFor(`${mine}|${q}`);
           setMore(r.next_before_id != null);
         })
-        .catch(() => current === latest.current && (setHits([]), setMore(false)))
+        .catch(() => current === latest.current && (setHits([]), setBlockerHits([]), setMore(false)))
         .finally(() => {
           busy.current = false;
           if (current === latest.current) setSearching(false);
@@ -144,7 +154,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
       // Closed or retyped: a held-back search for this query never goes.
       waiting.current = null;
     };
-  }, [query, searchable, mine]);
+  }, [query, searchable, blockerSearch, mine]);
 
   const results = useMemo<Result[]>(() => {
     const q = query.trim();
@@ -242,9 +252,26 @@ export function Launcher({ onClose }: { onClose: () => void }) {
     // Until the newest search answers, an older one's hits show only where
     // they still match every term, so adding a term never leaves a stale hit.
     const current = hitsFor === `${mine}|${q}`;
+    const sameScope = hitsFor.split("|")[0] === String(mine);
+    for (const b of blockerHits) {
+      const text = b.outcome?.answer ? `${b.body}\n${b.outcome.answer}` : b.body;
+      if (!current && (!sameScope || !matchesText(text, ts))) continue;
+      const line = text.split("\n").find((l) => ts.some((t) => findTerm(l, t) >= 0)) ?? b.body;
+      found.push({
+        key: `b:${b.root_id}`,
+        kind: b.status === BlockerStatus.Open ? "blocker" : statusName(b.status).toLowerCase(),
+        label: (
+          <span>
+            #{b.id} <span className="agent">{b.creator?.name ?? "unknown"}</span>
+          </span>
+        ),
+        detail: <Hit text={line.trim().slice(0, 200)} terms={ts} />,
+        go: go(paths.blocker(b.id)),
+      });
+    }
     for (const h of hits) {
       const m = h.message;
-      if (!current && (hitsFor.split("|")[0] !== String(mine) || h.truncated || !matchesText(m.body, ts))) continue;
+      if (!current && (!sameScope || h.truncated || !matchesText(m.body, ts))) continue;
       const line = m.body.split("\n").find((l) => ts.some((t) => findTerm(l, t) >= 0)) ?? m.body;
       found.push({
         key: `m:${m.id}`,
@@ -268,7 +295,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
       });
     }
     return found;
-  }, [query, board, hits, hitsFor, onClose, before, mine]);
+  }, [query, board, hits, blockerHits, hitsFor, onClose, before, mine]);
 
   useEffect(() => setSel(0), [query, mine]);
   useEffect(() => {

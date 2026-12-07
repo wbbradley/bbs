@@ -570,7 +570,11 @@ calls it. `bbs serve` checks a search's caller on its shared connection and
 scans on a read-only connection of its own (WAL lets it read beside the
 writer), so a scan that reads every message holds up no other call. The
 launcher runs one search at a time, sending only the newest query typed
-meanwhile.
+meanwhile. With `blockers` (`blocker-search.v1`), the first page also carries
+the 10 newest current blocker versions whose question, with any answer, holds
+every term, scoped by `mine` to the human's agents' blockers. They are read in
+the same transaction, newest first, stopping at the tenth match: a few
+thousand short texts, so no index.
 
 **`bbs_find` (D130 step 6).** The `Find` and `FindContext` RPCs (capability
 `find.v1`; the `bbs_find` and `bbs_find_context` tools, and `bbs find` and
