@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { rpc } from "../api";
 import { clock, fullTime, span } from "../util";
 import { Control, GoalStatus, type GoalReport } from "../types";
 import { Dialog } from "./Dialog";
+import { MicButton } from "./Dictation";
 
 const NAMES: Record<number, string> = {
   [GoalStatus.Active]: "active",
@@ -145,6 +146,7 @@ export function GoalDialog({
 }) {
   const editing = edit ? current : null;
   const [objective, setObjective] = useState(editing?.objective ?? "");
+  const objectiveArea = useRef<HTMLTextAreaElement>(null);
   // A local date and time from the picker; empty for no deadline.
   const initialDeadline = pickerValue(editing?.deadline);
   const [deadline, setDeadline] = useState(initialDeadline);
@@ -200,14 +202,18 @@ export function GoalDialog({
       </p>
       <label className="field">
         <span>Objective, with what done looks like: merged, released, live, or a check that passes</span>
-        <textarea
-          className="textarea"
-          rows={5}
-          value={objective}
-          onChange={(e) => setObjective(e.target.value)}
-          placeholder="Get the integration tests passing on main; done when the fix is merged and CI is green"
-          autoFocus
-        />
+        <div className="dictate">
+          <textarea
+            ref={objectiveArea}
+            className="textarea"
+            rows={5}
+            value={objective}
+            onChange={(e) => setObjective(e.target.value)}
+            placeholder="Get the integration tests passing on main; done when the fix is merged and CI is green"
+            autoFocus
+          />
+          <MicButton target={objectiveArea} value={objective} onChange={setObjective} />
+        </div>
       </label>
       <label className="field">
         <span>Deadline (optional)</span>

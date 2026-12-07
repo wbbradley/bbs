@@ -7,6 +7,7 @@ import { useCover } from "./cover";
 import { seedFound } from "./useMessages";
 import { findTerm, highlights, matchesText, scoreName, terms } from "./search";
 import { ago, isRemoteName, same, senderName } from "./util";
+import { MicButton } from "./components/Dictation";
 
 interface Result {
   key: string;
@@ -68,6 +69,7 @@ function messagePath(m: Message): string {
 export function Launcher({ onClose }: { onClose: () => void }) {
   const board = useBoard();
   const [query, setQuery] = useState("");
+  const box = useRef<HTMLInputElement>(null);
   const [sel, setSel] = useState(0);
   // The server's hits, and the search (toggle and query) they answer.
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -286,6 +288,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
       <div className="dialog launcher">
         <div className="launcher-bar">
         <input
+          ref={box}
           autoFocus
           placeholder="Pages, agents, groups, notes, messages…"
           value={query}
@@ -310,6 +313,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
             }
           }}
         />
+          <MicButton target={box} value={query} onChange={setQuery} />
           <button
             type="button"
             className={`launcher-mine${mine ? " on" : ""}`}

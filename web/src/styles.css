@@ -1444,3 +1444,58 @@ dl.timer-meta dd {
 .timer-actions .spacer {
   flex: 1;
 }
+
+/* Dictation (MicButton) */
+.mic {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+.mic-button.on {
+  color: var(--error);
+  border-color: var(--error);
+  animation: mic-pulse 1.4s ease-in-out infinite;
+}
+@keyframes mic-pulse {
+  50% {
+    opacity: 0.6;
+  }
+}
+.mic-error {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 4px);
+  z-index: 5;
+  padding: 2px 8px;
+  border: 1px solid var(--error);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--error);
+  font-size: 12px;
+  white-space: nowrap;
+}
+/* A field with the button in its bottom-right corner. */
+.dictate {
+  position: relative;
+}
+.dictate > .mic {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+}
+/* Room for the button below the text, or beside a one-line input's text. */
+.dictate > .textarea {
+  padding-bottom: 34px;
+}
+.dictate > .input {
+  padding-right: 44px;
+}
+.dictate:has(.mic-button.on) > .input {
+  padding-right: 110px;
+}
+.drawer-body > .dictate {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
