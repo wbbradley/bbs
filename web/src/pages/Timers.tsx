@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, rpc } from "../api";
 import type { PageProps } from "../App";
+import { MicButton } from "../components/Dictation";
 import { PageHeader } from "../components/PageHeader";
 import { Link, NameLink, navigate, paths } from "../router";
 import { useBoard } from "../store";
@@ -164,6 +165,7 @@ export function TimerPage({ id, openNav }: { id: number } & PageProps) {
   // Set once the server says the timer is gone, before the next poll does.
   const [goneNow, setGoneNow] = useState(false);
   const canEdit = board.has(TIMERS_EDIT);
+  const bodyArea = useRef<HTMLTextAreaElement>(null);
 
   const timer = loaded.state === "ok" && !goneNow ? loaded.timers.find((t) => t.id === id) : undefined;
   const title = `Timer #${id}`;
@@ -270,13 +272,22 @@ export function TimerPage({ id, openNav }: { id: number } & PageProps) {
         </dl>
         <label className="field">
           <span>Text</span>
-          <textarea
-            className="textarea"
-            aria-label="Text"
-            value={body}
-            disabled={!canEdit}
-            onChange={(e) => setEdits((x) => ({ ...x, body: e.target.value }))}
-          />
+          <div className="dictate">
+            <textarea
+              ref={bodyArea}
+              className="textarea"
+              aria-label="Text"
+              value={body}
+              disabled={!canEdit}
+              onChange={(e) => setEdits((x) => ({ ...x, body: e.target.value }))}
+            />
+            <MicButton
+              target={bodyArea}
+              value={body}
+              onChange={(v) => setEdits((x) => ({ ...x, body: v }))}
+              disabled={!canEdit}
+            />
+          </div>
         </label>
         <label className="field">
           <span>Next run (your local time)</span>

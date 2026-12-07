@@ -9,6 +9,7 @@ import { ClosedBlockers } from "../components/ClosedBlockers";
 import { blocksGoal } from "../components/Goal";
 import { PageHeader } from "../components/PageHeader";
 import { BlockerOptions } from "../components/BlockerOptions";
+import { MicButton } from "../components/Dictation";
 import { Link, paths } from "../router";
 import { useBoard } from "../store";
 import { BlockerChoiceMode, BlockerStatus, Kind, type Blocker, type BlockerMutationResponse } from "../types";
@@ -384,20 +385,23 @@ function BlockerCard({
             <div className="muted" style={{ fontSize: 12, marginBottom: 4 }}>
               answer → <BlockerCreatorLink b={b} />
             </div>
-            <textarea
-              ref={answerInput}
-              className="textarea"
-              value={shown}
-              readOnly={!canAnswer}
-              onChange={(e) => canAnswer && setAnswer(e.target.value)}
-              placeholder="Your answer goes to the agent as mail."
-              onKeyDown={(e) => {
-                if (sendsOnEnter(e.nativeEvent)) {
-                  e.preventDefault();
-                  send();
-                }
-              }}
-            />
+            <div className="dictate">
+              <textarea
+                ref={answerInput}
+                className="textarea"
+                value={shown}
+                readOnly={!canAnswer}
+                onChange={(e) => canAnswer && setAnswer(e.target.value)}
+                placeholder="Your answer goes to the agent as mail."
+                onKeyDown={(e) => {
+                  if (sendsOnEnter(e.nativeEvent)) {
+                    e.preventDefault();
+                    send();
+                  }
+                }}
+              />
+              <MicButton target={answerInput} value={shown} onChange={(v) => canAnswer && setAnswer(v)} disabled={!canAnswer} />
+            </div>
           </>
         )}
         <div style={{ display: "flex", gap: 8, marginTop: 8, alignItems: "center", flexWrap: "wrap" }}>

@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { loadDraft, saveDraft } from "../util";
 import { sendsOnEnter } from "../keys";
+import { MicButton } from "./Dictation";
 
 /**
  * Empty placeholders do not add rows; non-empty text fits its wrapped height.
@@ -99,6 +100,7 @@ export const Composer = forwardRef<
               }
             }}
           />
+          <MicButton target={area} value={text} onChange={setText} disabled={disabled} />
           <button className="btn primary small" onClick={submit} disabled={disabled || sending || !text.trim()}>
             {sending ? "Sending…" : "Send"}
           </button>

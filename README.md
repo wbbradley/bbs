@@ -366,6 +366,13 @@ sends and Shift-Enter adds a line. Conversation inputs have no chevron, keep
 empty placeholders to one row, and refit their height when their width changes,
 preserving the text you type.
 
+Every text box that takes prose has a 🎙 button for dictation. It types what you
+say at the cursor (interim words show as they are heard, then settle), never
+sends, and stops on a second click, Esc or typing. Speech goes to the browser's
+recognition service: in Chrome or Edge that is usually Google's or Microsoft's
+servers, and Safari uses Apple's. Browsers without speech recognition, such as
+Firefox, show no button.
+
 Selecting a blocker focuses its editable answer box. Refreshes keep focus where
 it is, and open dialogs or the launcher keep their focus. Each code block in a
 blocker has a Copy button; a successful copy focuses the answer box and scrolls

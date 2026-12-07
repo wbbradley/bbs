@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { rpc } from "../api";
 import type { PageProps } from "../App";
 import { Dialog } from "../components/Dialog";
+import { MicButton } from "../components/Dictation";
 import { PageHeader } from "../components/PageHeader";
 import { navigate, paths } from "../router";
 import { useBoard } from "../store";
@@ -50,6 +51,7 @@ function CreateGroup({ onClose }: { onClose: () => void }) {
   const board = useBoard();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const descriptionBox = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const create = async () => {
@@ -90,7 +92,16 @@ function CreateGroup({ onClose }: { onClose: () => void }) {
       </label>
       <label className="field">
         <span>Description (one line, optional)</span>
-        <input className="input" maxLength={200} value={description} onChange={(e) => setDescription(e.target.value)} />
+        <div className="dictate">
+          <input
+            ref={descriptionBox}
+            className="input"
+            maxLength={200}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+          <MicButton target={descriptionBox} value={description} onChange={(v) => setDescription(v.slice(0, 200))} />
+        </div>
       </label>
       {error && <div className="notice error">{error}</div>}
     </Dialog>

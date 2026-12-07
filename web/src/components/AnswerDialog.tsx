@@ -1,8 +1,30 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { rpc } from "../api";
 import { Markdown } from "../Markdown";
 import { AnswerAction, type OwnerInput } from "../types";
 import { Dialog } from "./Dialog";
+import { MicButton } from "./Dictation";
+
+const FREE_TEXT_MAX = 4096;
+
+/** A free-text answer, with dictation. */
+function FreeText({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const area = useRef<HTMLTextAreaElement>(null);
+  return (
+    <div className="dictate" style={{ marginTop: 4 }}>
+      <textarea
+        ref={area}
+        className="textarea"
+        style={{ minHeight: 60 }}
+        maxLength={FREE_TEXT_MAX}
+        value={value}
+        placeholder="Your answer"
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <MicButton target={area} value={value} onChange={(v) => onChange(v.slice(0, FREE_TEXT_MAX))} />
+    </div>
+  );
+}
 
 /**
  * The agent's structured questions. Nothing is chosen until the owner
@@ -113,16 +135,7 @@ export function AnswerDialog({
                 <span className="muted">Other…</span>
               </button>
             )}
-            {q.allow_free_text && typing && (
-              <textarea
-                className="textarea"
-                style={{ minHeight: 60, marginTop: 4 }}
-                maxLength={4096}
-                value={chosen ? "" : value}
-                placeholder="Your answer"
-                onChange={(e) => set(e.target.value)}
-              />
-            )}
+            {q.allow_free_text && typing && <FreeText value={chosen ? "" : value} onChange={set} />}
           </div>
         );
       })}

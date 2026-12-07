@@ -1,8 +1,9 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { rpc } from "../api";
 import type { PageProps } from "../App";
 import { Composer } from "../components/Composer";
 import { Dialog } from "../components/Dialog";
+import { MicButton } from "../components/Dictation";
 import { PageHeader } from "../components/PageHeader";
 import { Timeline } from "../components/Timeline";
 import { go, navigate, paths, useSearch } from "../router";
@@ -76,6 +77,7 @@ function GroupAdmin({ group, onClose }: { group: string; onClose: () => void }) 
   const board = useBoard();
   const info = board.groups.find((g) => same(g.name, group))!;
   const [description, setDescription] = useState(info.description ?? "");
+  const descriptionBox = useRef<HTMLInputElement>(null);
   const [adding, setAdding] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -109,12 +111,14 @@ function GroupAdmin({ group, onClose }: { group: string; onClose: () => void }) 
           <span>Description</span>
           <div style={{ display: "flex", gap: 6 }}>
             <input
+              ref={descriptionBox}
               className="input"
               maxLength={200}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="One line"
             />
+            <MicButton target={descriptionBox} value={description} onChange={(v) => setDescription(v.slice(0, 200))} />
             <button
               className="btn small"
               disabled={description.trim() === (info.description ?? "")}
