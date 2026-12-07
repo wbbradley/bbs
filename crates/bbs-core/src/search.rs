@@ -79,7 +79,8 @@ pub struct Hit {
 }
 
 /// Scan bounded batches in descending id order, retaining only the output
-/// budget plus one candidate batch. Matching happens before the result limit.
+/// budget plus one candidate batch. Matching happens before the result limit,
+/// on bodies alone: only hits get the feed's full view.
 pub fn messages(
     conn: &Connection,
     matcher: &Matcher,
@@ -89,11 +90,26 @@ pub fn messages(
     let mut hits = Vec::new();
     let mut remaining = TEXT_BUDGET;
     loop {
-        let batch = db::feed_messages(conn, SCAN_BATCH, filter)?;
-        let count = batch.len();
-        for mut message in batch.into_iter().rev() {
-            filter.before_id = Some(message.id);
-            let Some(matched) = matcher.find(&message.body) else {
+        let ids = db::page_ids(conn, SCAN_BATCH, filter)?;
+        let count = ids.len();
+        let mut bodies = db::message_bodies(conn, &ids)?;
+        bodies.sort_unstable_by_key(|&(id, _)| std::cmp::Reverse(id));
+        let matched: Vec<(i64, Range<usize>)> = bodies
+            .iter()
+            .filter_map(|(id, body)| matcher.find(body).map(|m| (*id, m)))
+            .collect();
+        let mut views: std::collections::HashMap<i64, MessageView> =
+            db::feed_views(conn, matched.iter().map(|(id, _)| *id).collect())?
+                .into_iter()
+                .map(|v| (v.id, v))
+                .collect();
+        let mut matched = matched.into_iter().peekable();
+        for (id, _) in &bodies {
+            filter.before_id = Some(*id);
+            let Some((_, matched)) = matched.next_if(|(m, _)| m == id) else {
+                continue;
+            };
+            let Some(mut message) = views.remove(id) else {
                 continue;
             };
             if hits.len() == limit || (!hits.is_empty() && message.body.len() > remaining) {

@@ -8,6 +8,28 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- Web launcher (`Cmd-K`): a My agents toggle (`Alt-M`, remembered in the
+  browser) keeps results to your agents, their notes and groups, and mail
+  sent by or to you or your agents, through the `Search` RPC's new `mine`
+  flag. When more messages match than the 30 shown, the list says so.
+
+### Changed
+
+- The web launcher is 75% of the window's width, so long results are not
+  clipped.
+
+### Fixed
+
+- The web launcher no longer shows an earlier query's message hits that
+  don't match every current term while the new search runs; adding a term
+  that nothing contains clears them at once.
+- Message search (`Search`, the web launcher's) matches bodies before
+  building full message views, so a search that matches little no longer
+  holds the server's database for seconds (about 4.5 times faster on the
+  internal board's copy).
+
 ## 0.37.0 - 2026-12-07
 
 ### Added

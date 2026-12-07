@@ -962,6 +962,7 @@ message SearchRequest {
   optional string group = 7;
   optional string since = 8;        // inclusive RFC3339 UTC
   optional string until = 9;        // exclusive RFC3339 UTC
+  bool mine = 10;                   // humans only: FeedRequest.mine's scope, yours and your agents' mail
 }
 message SearchHit {
   Message message = 1;              // body is original text or the marked excerpt below

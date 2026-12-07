@@ -464,6 +464,69 @@ describe("the launcher", () => {
     expect(api.pending("search")).toHaveLength(0);
   });
 
+  it("drops an older search's hit at once when an added term doesn't match it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      render(
+        <Board>
+          <Launcher onClose={() => {}} />
+        </Board>,
+      );
+      await act(async () => {});
+      const input = screen.getByPlaceholderText("Pages, agents, groups, notes, messages…");
+      fireEvent.change(input, { target: { value: "adding terms" } });
+      await act(async () => vi.advanceTimersByTime(250));
+      const body = "adding terms for swapper2";
+      await act(async () => api.take("search").resolve({ hits: [{ message: mail(1, "Mateo", "ada", { body }) }] }));
+      expect(screen.getByText(/for/)).toBeTruthy();
+      // Still matching: kept while the next search runs.
+      fireEvent.change(input, { target: { value: "adding terms swapper2" } });
+      expect(screen.getByText(/for/)).toBeTruthy();
+      // Not matching: gone before the server answers.
+      fireEvent.change(input, { target: { value: "adding terms swapper2 jungle" } });
+      expect(screen.queryByText(/for/)).toBeNull();
+      await act(async () => vi.advanceTimersByTime(250));
+      await act(async () => api.take("search").resolve({ hits: [] }));
+      expect(screen.queryByText(/for/)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps to your agents and your and their mail when asked, and says when hits are cut short", async () => {
+    api.auto.set("list_agents", () => ({ agents: [mateo, { ...mateo, name: "Zara", owner: "bob" }], humans: [] }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      render(
+        <Board>
+          <Launcher onClose={() => {}} />
+        </Board>,
+      );
+      await act(async () => {});
+      const input = screen.getByPlaceholderText("Pages, agents, groups, notes, messages…");
+      const agents = () => [...document.querySelectorAll(".launcher-item .agent")].map((e) => e.textContent);
+      fireEvent.change(input, { target: { value: "a" } });
+      expect(agents()).toEqual(["Mateo@ada", "Zara@bob"]);
+      const toggle = screen.getByRole("button", { name: "My agents" });
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      expect(agents()).toEqual(["Mateo@ada"]);
+      fireEvent.change(input, { target: { value: "needle" } });
+      await act(async () => vi.advanceTimersByTime(250));
+      const call = api.take("search");
+      expect(call.req).toEqual({ query: "needle", limit: 30, mine: true });
+      await act(async () => call.resolve({ hits: [{ message: mail(1, "Mateo", "ada", { body: "needle" }) }], next_before_id: 1 }));
+      expect(screen.getByText(/the 30 newest matching messages; add terms to narrow/)).toBeTruthy();
+      // Alt-M from the box turns it off again.
+      fireEvent.keyDown(input, { key: "µ", code: "KeyM", altKey: true });
+      expect(toggle.getAttribute("aria-pressed")).toBe("false");
+      await act(async () => vi.advanceTimersByTime(250));
+      expect(api.take("search").req).toEqual({ query: "needle", limit: 30 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("page navigation respects a refused leave guard", async () => {
     go("/agents/Mateo");
     render(<Board info={null}><Launcher onClose={() => {}} /></Board>);
