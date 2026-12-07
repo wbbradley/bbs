@@ -12,11 +12,13 @@ under the new package version and its publication date.
 
 - Web UI dictation: a microphone button on every text box that takes prose
   (conversation composers, blocker answers, notes, goals, timer text, group
-  descriptions and the launcher) types what you say at the cursor, using the
-  browser's speech recognition. Words show as they are heard and settle when
-  final; nothing is sent until you send it. Click again or press Esc to stop.
-  The button is hidden in browsers without speech recognition, such as
-  Firefox.
+  descriptions and the launcher) types what you say at the cursor. Words show
+  as they are heard and settle when final; nothing is sent until you send it.
+  Click again or press Esc to stop. Recognition runs on your device where the
+  browser offers it (Chrome and Edge 139 and later), after a one-time speech
+  pack download that the button offers. Elsewhere, such as Safari, it uses the
+  browser's recognition service, and the button shows ☁ and says so. The
+  button is hidden in browsers without speech recognition, such as Firefox.
 
 ## 0.38.0 - 2026-12-07
 

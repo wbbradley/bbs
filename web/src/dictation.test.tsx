@@ -3,7 +3,13 @@ import { useRef, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Composer } from "./components/Composer";
 import { Dialog } from "./components/Dialog";
-import { ERROR_MS, MicButton, type RecognitionErrorEvent, type RecognitionResultEvent } from "./components/Dictation";
+import {
+  ERROR_MS,
+  MicButton,
+  resetDictationModes,
+  type RecognitionErrorEvent,
+  type RecognitionResultEvent,
+} from "./components/Dictation";
 import { setDraftOwner } from "./util";
 
 /** A stand-in for the browser's SpeechRecognition, driven by the test. */
@@ -12,6 +18,8 @@ class FakeRecognition {
   static failStart: Error | null = null;
   continuous = false;
   interimResults = false;
+  lang = "";
+  processLocally?: boolean;
   onresult: ((e: RecognitionResultEvent) => void) | null = null;
   onerror: ((e: RecognitionErrorEvent) => void) | null = null;
   onend: (() => void) | null = null;
@@ -75,6 +83,7 @@ const field = () => screen.getByLabelText("field") as HTMLTextAreaElement;
 const mic = () => screen.getByRole("button", { name: /dictat/i });
 
 beforeEach(() => {
+  resetDictationModes();
   FakeRecognition.all = [];
   FakeRecognition.failStart = null;
   localStorage.clear();
@@ -221,4 +230,111 @@ it("shows a recognition that cannot start, and an unknown error by its code", ()
   fireEvent.click(mic());
   last().fail("aborted");
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+/** A browser with on-device recognition: `available()` answers `answer`. */
+function onDevice(answer: string | Promise<string>, installs: () => Promise<boolean> = async () => true) {
+  const available = vi.fn(() => Promise.resolve(answer));
+  const install = vi.fn(installs);
+  class Local extends FakeRecognition {
+    static available = available;
+    static install = install;
+  }
+  vi.stubGlobal("SpeechRecognition", Local);
+  return { available, install };
+}
+
+/** Lets the availability check and React settle. */
+const settle = () => act(async () => {});
+
+it("recognizes on this device where the browser offers it", async () => {
+  const { available } = onDevice("available");
+  render(<Field />);
+  await settle();
+  expect(available).toHaveBeenCalledWith({ langs: [navigator.language], processLocally: true });
+  expect(mic().textContent).toBe("🎙");
+  expect(mic().title).toMatch(/on this device/);
+  fireEvent.click(mic());
+  expect(last()).toMatchObject({ processLocally: true, lang: navigator.language, started: true });
+  expect(mic().textContent).toBe("● Listening");
+});
+
+it("offers the one-time speech pack download from the button, then listens on this device", async () => {
+  let finish!: (ok: boolean) => void;
+  const { install } = onDevice("downloadable", () => new Promise((resolve) => (finish = resolve)));
+  render(<Field />);
+  await settle();
+  expect(mic().getAttribute("aria-label")).toBe("Set up dictation on this device");
+  fireEvent.click(mic());
+  expect(install).toHaveBeenCalledWith({ langs: [navigator.language], processLocally: true });
+  expect(FakeRecognition.all).toHaveLength(0);
+  expect(mic().textContent).toBe("Downloading…");
+  expect((mic() as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => finish(true));
+  expect(mic().textContent).toBe("🎙");
+  fireEvent.click(mic());
+  expect(last()).toMatchObject({ processLocally: true, started: true });
+});
+
+it("says when the download fails and does not switch to the browser's service", async () => {
+  const { available } = onDevice("downloadable", async () => false);
+  render(<Field />);
+  await settle();
+  fireEvent.click(mic());
+  await settle();
+  expect(screen.getByRole("alert").textContent).toBe(`The speech pack for ${navigator.language} could not be downloaded.`);
+  expect(available).toHaveBeenCalledTimes(2);
+  expect(mic().getAttribute("aria-label")).toBe("Set up dictation on this device");
+  expect(FakeRecognition.all).toHaveLength(0);
+});
+
+it("falls back to the browser's service where on-device is unavailable, and says so", async () => {
+  onDevice("unavailable");
+  render(<Field />);
+  await settle();
+  expect(mic().textContent).toBe("🎙☁");
+  expect(mic().className).toContain("cloud");
+  expect(mic().title).toMatch(/Google's or Microsoft's servers; Safari uses Apple's/);
+  fireEvent.click(mic());
+  expect(last().processLocally).toBeUndefined();
+  expect(mic().textContent).toBe("● Listening ☁");
+});
+
+it("uses the browser's service, marked, where there is no on-device API (Safari, older Chrome)", () => {
+  render(<Field />);
+  expect(mic().textContent).toBe("🎙☁");
+  expect(mic().title).toMatch(/browser's recognition service/);
+});
+
+it("treats a failed availability check as no on-device recognition", async () => {
+  onDevice(Promise.reject(new Error("blocked")));
+  render(<Field />);
+  await settle();
+  expect(mic().textContent).toBe("🎙☁");
+});
+
+it("asks to set up again when the speech pack is missing at start, never using the cloud unasked", async () => {
+  const { available } = onDevice("available");
+  render(<Field />);
+  await settle();
+  available.mockResolvedValue("downloadable");
+  fireEvent.click(mic());
+  last().fail("service-not-allowed");
+  await settle();
+  expect(screen.getByRole("alert").textContent).toBe("On-device speech recognition is not ready. Click to set it up.");
+  expect(mic().getAttribute("aria-label")).toBe("Set up dictation on this device");
+  expect(FakeRecognition.all).toHaveLength(1);
+});
+
+it("checks each language once for every button on the page", async () => {
+  const { available } = onDevice("available");
+  render(
+    <>
+      <Field />
+      <Composer draftKey="agent:Mateo" placeholder="reply" onSubmit={async () => true} />
+    </>,
+  );
+  await settle();
+  expect(available).toHaveBeenCalledTimes(1);
+  expect(screen.getAllByRole("button", { name: "Dictate" })).toHaveLength(2);
 });
