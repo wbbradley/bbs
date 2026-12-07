@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.39.0 - 2026-12-07
+
 ### Added
 
 - Web UI dictation: a microphone button on every text box that takes prose
