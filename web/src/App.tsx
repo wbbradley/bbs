@@ -4,7 +4,7 @@ import { Launcher } from "./Launcher";
 import { Login } from "./Login";
 import { Nav } from "./Nav";
 import { AgentsPage } from "./pages/Agents";
-import { BlockersPage } from "./pages/Blockers";
+import { BlockerPage, BlockersPage } from "./pages/Blockers";
 import { Conversation } from "./pages/Conversation";
 import { FeedPage } from "./pages/Feed";
 import { GroupPage } from "./pages/Group";
@@ -121,7 +121,7 @@ function Route({ path, openNav }: { path: string } & PageProps) {
     case "groups":
       return name ? <GroupPage key={name} group={name} openNav={openNav} /> : <GroupsPage openNav={openNav} />;
     case "blockers":
-      return <BlockersPage openNav={openNav} />;
+      return name ? <BlockerPage key={name} id={Number(name)} openNav={openNav} /> : <BlockersPage openNav={openNav} />;
     case "timers":
       return name ? <TimerPage key={name} id={Number(name)} openNav={openNav} /> : <TimersPage openNav={openNav} />;
     case "feed":

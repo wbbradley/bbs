@@ -6,7 +6,7 @@ import { ago, fullTime } from "../util";
 import { BlockerBody, BlockerCreator } from "./BlockerBody";
 
 const PAGE = 50;
-const statusName = (status: number) => status === BlockerStatus.Answered ? "Answered"
+export const statusName = (status: number) => status === BlockerStatus.Answered ? "Answered"
   : status === BlockerStatus.Cancelled ? "Cancelled"
   : status === BlockerStatus.Superseded ? "Superseded" : "Closed";
 
@@ -85,7 +85,8 @@ export function ClosedBlockers() {
   );
 }
 
-function ClosedBlocker({ b }: { b: Blocker }) {
+/** A closed blocker and its outcome; read only. */
+export function ClosedBlocker({ b }: { b: Blocker }) {
   const outcome = b.outcome;
   return <>
     <BlockerBody b={b} />

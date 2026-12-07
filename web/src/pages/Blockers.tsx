@@ -5,7 +5,7 @@ import { sendsOnEnter } from "../keys";
 import { isCovered } from "../cover";
 import type { PageProps } from "../App";
 import { BlockerBody, BlockerCreator as Creator, BlockerCreatorLink } from "../components/BlockerBody";
-import { ClosedBlockers } from "../components/ClosedBlockers";
+import { ClosedBlocker, ClosedBlockers } from "../components/ClosedBlockers";
 import { blocksGoal } from "../components/Goal";
 import { PageHeader } from "../components/PageHeader";
 import { BlockerOptions } from "../components/BlockerOptions";
@@ -90,6 +90,33 @@ export function BlockersPage({ openNav }: PageProps) {
   </>;
 }
 
+/** One blocker, as the launcher's search finds it: its current version, read only. */
+export function BlockerPage({ id, openNav }: { id: number } & PageProps) {
+  const [b, setB] = useState<Blocker | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    rpc<{ current: Blocker | null }>("get_blocker", { id, limit: 1 })
+      .then((r) => live && setB(r.current))
+      .catch((e) => live && setError(e instanceof Error ? e.message : String(e)));
+    return () => {
+      live = false;
+    };
+  }, [id]);
+  const open = b?.status === BlockerStatus.Open;
+  return <>
+    <PageHeader title={`Blocker #${b?.id ?? id}`} sub={b ? (open ? "open" : undefined) : undefined} openNav={openNav}>
+      {open && b.can_answer && <Link to={paths.blockerInQueue(b.root_id)} className="btn small primary">Answer in the queue</Link>}
+      <Link to={paths.blockers} className="btn small">All blockers</Link>
+    </PageHeader>
+    <div className="page">
+      {error && <div className="notice error" role="alert">{error}</div>}
+      {!b && !error && <div className="empty">Loading…</div>}
+      {b && (open ? <BlockerBody b={b} /> : <ClosedBlocker b={b} />)}
+    </div>
+  </>;
+}
+
 function OpenBlockers({ active }: { active: boolean }) {
   const board = useBoard();
   // The human this page is for; a write ends as theirs even if another
@@ -106,6 +133,8 @@ function OpenBlockers({ active }: { active: boolean }) {
   }, []);
   const stillTheirs = () => mounted.current && draftOwnerNow() === owner;
   const [selected, setSelected] = useState<number | null>(null);
+  // The chain a link asked for (`?root=`), until the first listing settles it.
+  const wanted = useRef(Number(new URLSearchParams(location.search).get("root")) || null);
   // A successful write closes this version immediately. Older list responses
   // must not show it again, but a new version in the same chain can reopen it.
   const [closedIds, setClosedIds] = useState<Set<number>>(() => new Set());
@@ -141,7 +170,8 @@ function OpenBlockers({ active }: { active: boolean }) {
   const roots = rows.map((b) => b.root_id);
 
   const order = useRef<number[]>([]);
-  const target = nearest(selected, order.current, roots);
+  const asked = wanted.current !== null && roots.includes(wanted.current) ? wanted.current : null;
+  const target = asked ?? nearest(selected, order.current, roots);
   const current = rows.find((b) => b.root_id === target) ?? null;
   const answerInput = useRef<HTMLTextAreaElement>(null);
   // Only a copy scrolls the box into view: the copied command's output is
@@ -160,6 +190,7 @@ function OpenBlockers({ active }: { active: boolean }) {
   }, [target, focusAnswer]);
   useEffect(() => {
     order.current = roots;
+    if (board.blockers) wanted.current = null;
     if (target !== selected) setSelected(target);
   });
 

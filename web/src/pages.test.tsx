@@ -13,8 +13,8 @@ import { addLeaveGuard, go } from "./router";
 import { AgentsPage } from "./pages/Agents";
 import { Conversation } from "./pages/Conversation";
 import { useBoard } from "./store";
-import { Board, ADA } from "./test/setup";
-import type { Agent, Message } from "./types";
+import { Board, ADA, INFO } from "./test/setup";
+import { BlockerStatus, type Agent, type Blocker, type Message, type ServerInfo } from "./types";
 import { useState } from "react";
 
 const mail = (id: number, from: string, to: string, extra: Partial<Message> = {}): Message => ({
@@ -613,6 +613,37 @@ describe("the launcher", () => {
       fireEvent.click(screen.getByText("poll"));
       await act(async () => vi.advanceTimersByTime(1000));
       expect(api.pending("search")).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks for blockers where the server can search them, and opens the one chosen", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      render(
+        <Board info={{ ...INFO, capabilities: [...INFO.capabilities, "blocker-search.v1"] } as ServerInfo}>
+          <Launcher onClose={() => {}} />
+        </Board>,
+      );
+      await act(async () => {});
+      const input = screen.getByPlaceholderText("Pages, agents, groups, notes, messages…");
+      fireEvent.change(input, { target: { value: "jungle" } });
+      await act(async () => vi.advanceTimersByTime(250));
+      const call = api.take("search");
+      expect(call.req).toMatchObject({ query: "jungle", blockers: true });
+      const blocker = {
+        id: 12, root_id: 9, creator: { kind: 1, name: "Mateo" }, body: "Deploy?\nThe jungle build", created_at: "2026-10-26T12:00:00Z",
+        replaces: 9, replaced_by: null, status: BlockerStatus.Answered, can_answer: false, can_cancel: false,
+        outcome: { answer: "yes", created_at: "2026-10-26T12:05:00Z" },
+      } as unknown as Blocker;
+      await act(async () => call.resolve({ hits: [], blockers: [blocker] }));
+      const item = [...document.querySelectorAll(".launcher-item")].find((e) => e.textContent!.includes("#12"))!;
+      expect(item.querySelector(".kind")!.textContent).toBe("answered");
+      expect(item.textContent).toContain("The jungle build");
+      fireEvent.click(item);
+      await act(async () => {});
+      expect(location.pathname).toBe("/blockers/12");
     } finally {
       vi.useRealTimers();
     }

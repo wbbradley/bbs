@@ -143,6 +143,36 @@ fn as_proto(ctx: &Ctx<'_>, actor: &Principal, row: store::Row) -> Result<proto::
     })
 }
 
+/// The most blockers a search returns.
+pub const SEARCH_LIMIT: usize = 10;
+
+/// For message search: the newest current blockers whose text or answer
+/// matches, as `me` sees them; with `mine`, only `me`'s agents'. Only reads.
+pub(super) fn search(
+    conn: &Connection,
+    me: &Principal,
+    matcher: &crate::search::Matcher,
+    mine: bool,
+) -> Result<Vec<proto::Blocker>> {
+    let caller = Caller::default();
+    let now = chrono::Utc::now();
+    let ctx = Ctx {
+        conn,
+        now,
+        now_s: super::fmt_time(now),
+        caller: &caller,
+    };
+    store::search(conn, mine.then_some(me.id), SEARCH_LIMIT, |row| {
+        match row.outcome.as_ref().and_then(|o| o.answer.as_deref()) {
+            Some(answer) => matcher.matches(&format!("{}\n{answer}", row.body)),
+            None => matcher.matches(&row.body),
+        }
+    })?
+    .into_iter()
+    .map(|row| as_proto(&ctx, me, row))
+    .collect()
+}
+
 pub fn list_blockers(
     conn: &mut Connection,
     caller: &Caller,
@@ -630,6 +660,77 @@ mod tests {
             )
             .unwrap()
         }
+    }
+
+    #[test]
+    fn search_returns_newest_current_blockers_by_text_or_answer() {
+        let mut b = Board::memory();
+        let search = |b: &mut Board, caller: &Caller, req: proto::SearchRequest| {
+            service::search(&mut b.conn, caller, req).map(|r| {
+                r.blockers
+                    .into_iter()
+                    .map(|x| (x.id, x.can_answer))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let req = |query: &str| proto::SearchRequest {
+            query: query.into(),
+            blockers: true,
+            ..Default::default()
+        };
+        let old = b.put(0, "Deploy the Jungle build?", None, "old");
+        let new = b.put(0, "deploy jungle v2?", Some(old.id), "new");
+        let answered = b.put(1, "Which option?", None, "answered");
+        b.answer(0, answered.id, "answer").unwrap();
+        let theirs = b.put(2, "jungle elsewhere", None, "theirs");
+        let will = b.humans[0].clone();
+        let lu = b.agents[2].clone();
+        // Only current versions; newest first; whoever searches.
+        assert_eq!(
+            search(&mut b, &will, req("JUNGLE")).unwrap(),
+            [(theirs.id, false), (new.id, true)]
+        );
+        assert_eq!(
+            search(&mut b, &lu, req("jungle")).unwrap(),
+            [(theirs.id, false), (new.id, false)]
+        );
+        // The answer counts, together with the question.
+        assert_eq!(
+            search(&mut b, &will, req("option continue")).unwrap(),
+            [(answered.id, false)]
+        );
+        let mine = proto::SearchRequest {
+            mine: true,
+            ..req("jungle")
+        };
+        assert_eq!(search(&mut b, &will, mine).unwrap(), [(new.id, true)]);
+        // Asked for only on the first page, and only without message filters.
+        let later = proto::SearchRequest {
+            before_id: Some(1_000),
+            ..req("jungle")
+        };
+        assert!(search(&mut b, &will, later).unwrap().is_empty());
+        let without = proto::SearchRequest {
+            blockers: false,
+            ..req("jungle")
+        };
+        assert!(search(&mut b, &will, without).unwrap().is_empty());
+        let filtered = proto::SearchRequest {
+            group: Some("crew".into()),
+            ..req("jungle")
+        };
+        assert_eq!(
+            format!("{:#}", search(&mut b, &will, filtered).unwrap_err()),
+            "a search for blockers takes no from, with, group, since or until"
+        );
+        // At most ten.
+        for n in 0..12 {
+            b.put(1, "many jungles", None, &format!("many-{n}"));
+        }
+        assert_eq!(
+            search(&mut b, &will, req("jungles")).unwrap().len(),
+            SEARCH_LIMIT
+        );
     }
 
     #[test]

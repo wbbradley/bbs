@@ -58,6 +58,11 @@ impl Matcher {
         Some(((0..self.0.len() as u32).collect(), first))
     }
 
+    /// Whether every term occurs in `text`.
+    pub fn matches(&self, text: &str) -> bool {
+        self.find(text).is_some()
+    }
+
     /// The earliest term's first match, when every term matches.
     fn find(&self, body: &str) -> Option<Range<usize>> {
         let mut first: Option<Range<usize>> = None;

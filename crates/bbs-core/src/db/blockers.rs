@@ -165,6 +165,29 @@ pub fn list(
         .collect::<rusqlite::Result<_>>()?)
 }
 
+/// The current versions `keep` accepts, newest first, at most `limit`; with
+/// `human`, only those its agents created. Reads stop at the limit.
+pub fn search(
+    conn: &Connection,
+    human: Option<i64>,
+    limit: usize,
+    mut keep: impl FnMut(&Row) -> bool,
+) -> Result<Vec<Row>> {
+    let mut query = conn.prepare(&format!(
+        "{SELECT} WHERE {SCOPE} AND successor.id IS NULL ORDER BY b.id DESC"
+    ))?;
+    let mut found = Vec::new();
+    let mut rows = query.query_map(params![None::<i64>, human], read_row)?;
+    while found.len() < limit {
+        let Some(row) = rows.next() else { break };
+        let row = row?;
+        if keep(&row) {
+            found.push(row);
+        }
+    }
+    Ok(found)
+}
+
 pub fn active_count(conn: &Connection, agent: Option<i64>, human: Option<i64>) -> Result<u64> {
     Ok(conn.query_row(
         &format!(

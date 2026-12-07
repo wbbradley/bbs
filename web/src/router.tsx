@@ -169,6 +169,9 @@ export const paths = {
   groups: "/groups",
   group: (name: string) => `/groups/${encodeURIComponent(name)}`,
   blockers: "/blockers",
+  blocker: (id: number) => `/blockers/${id}`,
+  /** The open queue with this chain selected. */
+  blockerInQueue: (root: number) => `/blockers?root=${root}`,
   timers: "/timers",
   timer: (id: number) => `/timers/${id}`,
   feed: "/feed",
