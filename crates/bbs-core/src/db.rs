@@ -2563,6 +2563,11 @@ fn feed_predicates(filter: &FeedFilter, expanded: Expanded) -> (String, Args) {
         args.push(Value::Integer(before));
     }
     if let Some(ids) = &filter.ids {
+        // The lower bound stops each walk at the oldest candidate.
+        if let Some(&oldest) = ids.iter().min() {
+            clauses.push("m.id >= ?".into());
+            args.push(Value::Integer(oldest));
+        }
         clauses.push(format!(
             "m.id IN ({})",
             list(&mut args, &mut ids.iter().copied())
