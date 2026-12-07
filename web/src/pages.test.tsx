@@ -585,7 +585,7 @@ describe("the launcher", () => {
     );
   }
 
-  it("shows only the newest query's hits and does not search again for other reasons", async () => {
+  it("runs one search at a time, then only the newest query, and does not search again for other reasons", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       render(
@@ -597,15 +597,18 @@ describe("the launcher", () => {
       const input = screen.getByPlaceholderText("Pages, agents, groups, notes, messages…");
       fireEvent.change(input, { target: { value: "ab" } });
       await act(async () => vi.advanceTimersByTime(250));
+      // Typed while "ab" runs: held back, and only the newest of them goes.
       fireEvent.change(input, { target: { value: "abc" } });
       await act(async () => vi.advanceTimersByTime(250));
-      const [older, newer] = api.pending("search");
-      await act(async () => newer.resolve({ hits: [{ message: mail(2, "Mateo", "ada", { body: "abc newer" }) }] }));
-      await act(async () => older.resolve({ hits: [{ message: mail(1, "Mateo", "ada", { body: "ab older" }) }] }));
-      expect(screen.getByText(/newer/)).toBeTruthy();
+      fireEvent.change(input, { target: { value: "abcd" } });
+      await act(async () => vi.advanceTimersByTime(250));
+      expect(api.pending("search").map((c) => c.req.query)).toEqual(["ab"]);
+      await act(async () => api.take("search").resolve({ hits: [{ message: mail(1, "Mateo", "ada", { body: "ab older" }) }] }));
       expect(screen.queryByText(/older/)).toBeNull();
-      api.take("search");
-      api.take("search");
+      const newest = api.take("search");
+      expect(newest.req.query).toBe("abcd");
+      await act(async () => newest.resolve({ hits: [{ message: mail(2, "Mateo", "ada", { body: "abcd newer" }) }] }));
+      expect(screen.getByText(/newer/)).toBeTruthy();
       // The board changing underneath sends nothing.
       fireEvent.click(screen.getByText("poll"));
       await act(async () => vi.advanceTimersByTime(1000));

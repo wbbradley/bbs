@@ -19,6 +19,12 @@ under the new package version and its publication date.
 
 - The web launcher is 75% of the window's width, so long results are not
   clipped.
+- The web launcher runs one message search at a time: a query typed while
+  one runs waits, and only the newest goes when it ends, so fast typing no
+  longer queues searches on the server.
+- `bbs serve` scans searches on a read-only connection of their own, so a
+  search no longer holds up other calls; only checking its caller uses the
+  shared connection.
 
 ### Fixed
 
