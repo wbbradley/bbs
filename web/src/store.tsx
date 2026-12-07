@@ -379,10 +379,18 @@ export interface Prefs {
   compact: boolean;
   compactHidesThoughts: boolean;
   blockerSound: boolean;
+  /** The launcher shows only your agents, their notes and groups, and your and their mail. */
+  launcherMine: boolean;
 }
 
 const PREFS_KEY = "bbs-prefs";
-const defaults: Prefs = { theme: "dark", compact: false, compactHidesThoughts: false, blockerSound: true };
+const defaults: Prefs = {
+  theme: "dark",
+  compact: false,
+  compactHidesThoughts: false,
+  blockerSound: true,
+  launcherMine: false,
+};
 
 function loadPrefs(): Prefs {
   try {

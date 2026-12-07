@@ -1049,13 +1049,29 @@ table.list .status {
 
 /* Launcher */
 .launcher {
-  width: min(680px, 100%);
+  width: 75vw;
+  max-width: 100%;
+}
+.launcher-bar {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+}
+.launcher-mine {
+  flex: none;
+  margin-right: 10px;
+  font-size: 12px;
+}
+.launcher-mine.on {
+  background: var(--selection);
+  color: var(--text);
+  font-weight: 600;
 }
 .launcher input {
   border: 0;
-  border-bottom: 1px solid var(--border);
   background: none;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   padding: 14px 16px;
   font-size: 16px;
   outline: none;

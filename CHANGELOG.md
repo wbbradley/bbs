@@ -8,6 +8,18 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- Web launcher (`Cmd-K`): a My agents toggle (`Alt-M`, remembered in the
+  browser) keeps results to your agents, their notes and groups, and mail
+  sent by or to you or your agents, through the `Search` RPC's new `mine`
+  flag. When more messages match than the 30 shown, the list says so.
+
+### Changed
+
+- The web launcher is 75% of the window's width, so long results are not
+  clipped.
+
 ## 0.37.0 - 2026-12-07
 
 ### Added

@@ -2,11 +2,11 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { rpc } from "./api";
 import { Kind, type Message, type SearchHit } from "./types";
 import { navigate, paths } from "./router";
-import { useBoard } from "./store";
+import { useBoard, usePrefs } from "./store";
 import { useCover } from "./cover";
 import { seedFound } from "./useMessages";
 import { findTerm, highlights, matchesText, scoreName, terms } from "./search";
-import { ago, isRemoteName, senderName } from "./util";
+import { ago, isRemoteName, same, senderName } from "./util";
 
 interface Result {
   key: string;
@@ -15,6 +15,9 @@ interface Result {
   detail?: ReactNode;
   go: () => void;
 }
+
+/** The most message hits the server sends for one query, newest first. */
+const MESSAGE_LIMIT = 30;
 
 const PAGES = [
   { name: "Agents", path: paths.agents },
@@ -67,7 +70,15 @@ export function Launcher({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState("");
   const [sel, setSel] = useState(0);
   const [hits, setHits] = useState<SearchHit[]>([]);
+  const [more, setMore] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [prefs, setPrefs] = usePrefs();
+  // Only your agents (and your and their mail), remembered in this browser.
+  const [mine, setMine] = useState(prefs.launcherMine);
+  const toggleMine = () => {
+    setMine(!mine);
+    setPrefs({ launcherMine: !mine });
+  };
   const list = useRef<HTMLDivElement>(null);
   useCover();
 
@@ -89,21 +100,27 @@ export function Launcher({ onClose }: { onClose: () => void }) {
   const latest = useRef(0);
   useEffect(() => {
     const q = query.trim();
-    const mine = ++latest.current;
+    const current = ++latest.current;
     if (q.length < 2 || !searchable) {
       setHits([]);
+      setMore(false);
       setSearching(false);
       return;
     }
     setSearching(true);
     const t = window.setTimeout(() => {
-      rpc<{ hits: SearchHit[] }>("search", { query: q, limit: 30 })
-        .then((r) => mine === latest.current && setHits(r.hits))
-        .catch(() => mine === latest.current && setHits([]))
-        .finally(() => mine === latest.current && setSearching(false));
+      const req = { query: q, limit: MESSAGE_LIMIT, ...(mine ? { mine: true } : {}) };
+      rpc<{ hits: SearchHit[]; next_before_id?: number | null }>("search", req)
+        .then((r) => {
+          if (current !== latest.current) return;
+          setHits(r.hits);
+          setMore(r.next_before_id != null);
+        })
+        .catch(() => current === latest.current && (setHits([]), setMore(false)))
+        .finally(() => current === latest.current && setSearching(false));
     }, 200);
     return () => window.clearTimeout(t);
-  }, [query, searchable]);
+  }, [query, searchable, mine]);
 
   const results = useMemo<Result[]>(() => {
     const q = query.trim();
@@ -115,6 +132,9 @@ export function Launcher({ onClose }: { onClose: () => void }) {
       navigate(to).then(() => location.pathname + location.search === from && giveBack(before));
     };
     const ts = terms(q);
+    const myAgents = new Set(
+      board.agents.filter((a) => same(a.owner, board.me.name)).map((a) => a.name.toLowerCase()),
+    );
     const out: { r: Result; s: number; section: number }[] = [];
     for (const page of PAGES) {
       const s = q ? scoreName(page.name, ts) : 0;
@@ -126,6 +146,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
       });
     }
     for (const a of board.agents) {
+      if (mine && !myAgents.has(a.name.toLowerCase())) continue;
       // Each term matches the name, or failing that the status.
       let s: number | null = q ? 0 : 1;
       for (const t of ts) {
@@ -154,6 +175,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
       });
     }
     for (const g of board.groups) {
+      if (mine && !g.members.some((m) => myAgents.has(m.toLowerCase()))) continue;
       const s = q ? scoreName(g.name, ts) : 1;
       if (s === null) continue;
       out.push({
@@ -175,6 +197,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
     if (q) {
       for (const n of board.notes.values()) {
         if (n.retired || !n.body) continue;
+        if (mine && !myAgents.has(n.agent.toLowerCase())) continue;
         if (!matchesText(n.body, ts)) continue;
         const line = n.body.split("\n").find((l) => ts.some((t) => findTerm(l, t) >= 0)) ?? n.body;
         out.push({
@@ -217,7 +240,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
       });
     }
     return found;
-  }, [query, board, hits, onClose, before]);
+  }, [query, board, hits, onClose, before, mine]);
 
   useEffect(() => setSel(0), [query]);
   useEffect(() => {
@@ -235,6 +258,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
       }}
     >
       <div className="dialog launcher">
+        <div className="launcher-bar">
         <input
           autoFocus
           placeholder="Pages, agents, groups, notes, messages…"
@@ -253,8 +277,24 @@ export function Launcher({ onClose }: { onClose: () => void }) {
               e.preventDefault();
               setSel((s) => Math.max(s - 1, 0));
             } else if (e.key === "Enter") results[sel]?.go();
+            else if (e.key === "m" && e.altKey) {
+              e.preventDefault();
+              toggleMine();
+            }
           }}
         />
+          <button
+            type="button"
+            className={`launcher-mine${mine ? " on" : ""}`}
+            aria-pressed={mine}
+            title="Only your agents, and your and their mail (Alt-M)"
+            // Keep focus in the box, so typing goes on.
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={toggleMine}
+          >
+            My agents
+          </button>
+        </div>
         <div className="launcher-results" ref={list}>
           {results.length === 0 && (
             <div className="empty" style={{ padding: 20 }}>
@@ -274,6 +314,11 @@ export function Launcher({ onClose }: { onClose: () => void }) {
             </div>
           ))}
           {searching && results.length > 0 && <div className="launcher-section">searching messages…</div>}
+          {!searching && more && (
+            <div className="launcher-section">
+              the {MESSAGE_LIMIT} newest matching messages; add terms to narrow
+            </div>
+          )}
         </div>
       </div>
     </div>

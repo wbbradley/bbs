@@ -559,8 +559,10 @@ a blocker's answer).
 
 **One search (D131).** Find is agents' and the CLI's only search:
 `bbs_search` is gone, and its matcher's every-term rule is now find's. The
-`Search` RPC (`message-search.v1`) stays, unchanged, for the web launcher's
-message search and for older tool hosts; nothing in the CLI or the tools
+`Search` RPC (`message-search.v1`) stays for the web launcher's message
+search and for older tool hosts. Its `mine` flag, for humans only, applies the
+feed's `mine` scope (the human's and its agents' mail) for the launcher's My
+agents toggle; nothing in the CLI or the tools
 calls it.
 
 **`bbs_find` (D130 step 6).** The `Find` and `FindContext` RPCs (capability

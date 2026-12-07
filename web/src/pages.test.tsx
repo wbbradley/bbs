@@ -464,6 +464,40 @@ describe("the launcher", () => {
     expect(api.pending("search")).toHaveLength(0);
   });
 
+  it("keeps to your agents and your and their mail when asked, and says when hits are cut short", async () => {
+    api.auto.set("list_agents", () => ({ agents: [mateo, { ...mateo, name: "Zara", owner: "bob" }], humans: [] }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      render(
+        <Board>
+          <Launcher onClose={() => {}} />
+        </Board>,
+      );
+      await act(async () => {});
+      const input = screen.getByPlaceholderText("Pages, agents, groups, notes, messages…");
+      const agents = () => [...document.querySelectorAll(".launcher-item .agent")].map((e) => e.textContent);
+      fireEvent.change(input, { target: { value: "a" } });
+      expect(agents()).toEqual(["Mateo@ada", "Zara@bob"]);
+      const toggle = screen.getByRole("button", { name: "My agents" });
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      expect(agents()).toEqual(["Mateo@ada"]);
+      fireEvent.change(input, { target: { value: "needle" } });
+      await act(async () => vi.advanceTimersByTime(250));
+      const call = api.take("search");
+      expect(call.req).toEqual({ query: "needle", limit: 30, mine: true });
+      await act(async () => call.resolve({ hits: [{ message: mail(1, "Mateo", "ada", { body: "needle" }) }], next_before_id: 1 }));
+      expect(screen.getByText(/the 30 newest matching messages; add terms to narrow/)).toBeTruthy();
+      // Alt-M from the box turns it off again.
+      fireEvent.keyDown(input, { key: "m", altKey: true });
+      expect(toggle.getAttribute("aria-pressed")).toBe("false");
+      await act(async () => vi.advanceTimersByTime(250));
+      expect(api.take("search").req).toEqual({ query: "needle", limit: 30 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("page navigation respects a refused leave guard", async () => {
     go("/agents/Mateo");
     render(<Board info={null}><Launcher onClose={() => {}} /></Board>);

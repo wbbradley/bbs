@@ -2220,7 +2220,10 @@ pub fn search(
         bail!("since ({since}) must be earlier than until ({until})");
     }
     with_ctx(conn, caller, |ctx| {
-        ctx.actor()?;
+        let me = ctx.actor()?;
+        if req.mine && me.kind != db::Kind::Human {
+            bail!("only a human's search can be limited to its own and its agents' mail");
+        }
         let matcher = crate::search::Matcher::new(&req.query, req.case_sensitive)?;
         let mut filter = db::FeedFilter {
             group_ids: message_groups(ctx.conn, req.group.as_deref())?,
@@ -2229,6 +2232,7 @@ pub fn search(
             since: since.as_deref(),
             until: until.as_deref(),
             before_id: Some(req.before_id.unwrap_or(i64::MAX)),
+            scope: req.mine.then_some(me.id),
             ..Default::default()
         };
         let (hits, has_more) =
@@ -4103,6 +4107,54 @@ mod tests {
         assert!(
             search(&mut conn, &eve, search_req("x")).is_err(),
             "retired tokens fail"
+        );
+    }
+
+    #[test]
+    fn a_humans_search_can_keep_to_its_own_and_its_agents_mail() {
+        let (mut conn, will, [mateo, zed, _]) = board();
+        ensure_human(&mut conn, proto::EnsureHumanRequest { name: "ada".into() }).unwrap();
+        let ada = Caller {
+            human: Some("ada".into()),
+            ..Default::default()
+        };
+        let token = register(
+            &mut conn,
+            &ada,
+            proto::RegisterRequest {
+                name: Some("Bo".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .token;
+        let bo = Caller {
+            token: Some(token),
+            ..Default::default()
+        };
+        let mine = [
+            say(&mut conn, &mateo, "Zed", "needle from my agent"),
+            say(&mut conn, &will, "Zed", "needle from me"),
+            say(&mut conn, &bo, "Mateo", "needle to my agent"),
+        ];
+        let theirs = [
+            say(&mut conn, &bo, "ada", "needle between others"),
+            say(&mut conn, &ada, "Bo", "needle to their agent"),
+        ];
+        let all = search(&mut conn, &will, search_req("needle")).unwrap();
+        assert_eq!(search_ids(&all).len(), 5);
+        let req = proto::SearchRequest {
+            mine: true,
+            ..search_req("needle")
+        };
+        let mut got = search_ids(&search(&mut conn, &will, req.clone()).unwrap());
+        got.sort();
+        assert_eq!(got, mine);
+        let got = search_ids(&search(&mut conn, &ada, req.clone()).unwrap());
+        assert!(theirs.iter().all(|id| got.contains(id)) && !got.contains(&mine[0]));
+        assert_eq!(
+            format!("{:#}", search(&mut conn, &zed, req).unwrap_err()),
+            "only a human's search can be limited to its own and its agents' mail"
         );
     }
 
