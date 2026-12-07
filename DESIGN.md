@@ -1203,8 +1203,16 @@ is the small form: on the board copy it took 15 s to build and added 84 MB to a
 
 **Query.** For a query whose terms are all at least three characters, the
 server asks the index for messages containing every three-character piece of
-every term (lower-cased), newest first. That is a superset of the matches: the
-pieces of a term need not be in order or adjacent. The existing matcher then
+every term, newest first. That is a superset of the matches: the pieces of a
+term need not be in order or adjacent. The pieces are split by code point
+from the terms as typed, with no lower-casing in Rust. Full lower-casing can
+change a term's length (`İ` becomes two code points) and so shift the pieces,
+so case folding is left to the index. Each piece is quoted as an FTS5 string
+(`"..."`, with `"` doubled), so words like `OR` or `NOT` and characters like
+`*` and `:` are never parsed as query syntax. Candidates come in pages of
+`rowid < before_id`, newest first, with a limit, as the scan's batches do now.
+So a broad term such as `deploy`, with tens of thousands of candidates, stops
+once the page of hits is full. The existing matcher then
 checks each candidate's body exactly as today, case folding and excerpts
 included, and the feed filters (`group`, `from`, `with`, `mine`, time bounds)
 apply to the candidates. On the board copy, every test query took under
@@ -1217,7 +1225,11 @@ today's scan would find it. The proposal accepts that edge.
 
 **Costs.** About 30% more database, in every backup and pre-deploy copy too.
 The migration builds the index once, at startup, which delays the first
-open by about 15 s on the board copy (longer on the pod). Each message write
+open by about 15 s on the board copy, and longer on the pod. The pod has no
+startup probe, and its liveness probe (gRPC, every 30 s, 3 failures) restarts
+it after about 90 s without an answer. So a slow build could restart the pod
+in a loop. Before the rollout, time the build on the pod against a copy, and
+add a startup probe in infra if it can come near that limit. Each message write
 also updates the index. Schema 32 means rolling back to an earlier image is a
 restore of the pre-deploy snapshot.
 
