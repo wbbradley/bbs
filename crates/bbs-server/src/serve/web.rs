@@ -686,6 +686,7 @@ async fn rpc(
         "side_report" => side_report,
         "answer_owner_input" => answer_owner_input,
         "list_blockers" => list_blockers,
+        "get_blocker" => get_blocker,
         "answer_blocker" => answer_blocker,
         "cancel_blocker" => cancel_blocker,
         "list_agent_notes" => list_agent_notes,
