@@ -90,8 +90,18 @@ impl Local {
         Ok(Local {
             conn,
             dir: dir.to_path_buf(),
-            caller,
+            caller: local_caller(caller),
         })
+    }
+}
+
+/// A local call reaches the service directly, so it carries what a remote
+/// one sends as metadata: this process's client kind and version.
+fn local_caller(caller: Caller) -> Caller {
+    Caller {
+        client_kind: crate::protocol::client_kind().map(str::to_string),
+        client_version: Some(crate::release::VERSION.to_string()),
+        ..caller
     }
 }
 
@@ -243,7 +253,7 @@ impl Backend {
 
     pub fn set_caller(&mut self, caller: Caller) {
         match self {
-            Backend::Local(l) => l.caller = caller,
+            Backend::Local(l) => l.caller = local_caller(caller),
             Backend::Remote(r) => r.caller = caller,
         }
     }

@@ -768,6 +768,16 @@ struct AgentJson<'a> {
     /// Its canonical address, `id:ENTITY@NAMESPACE`; null for humans and on
     /// servers without local-ids.v1.
     address: Option<&'a str>,
+    /// The client it last called with: kind, version and since when; null
+    /// for humans, before it reported one, and on older servers.
+    client: Option<ClientJson<'a>>,
+}
+
+#[derive(Serialize)]
+struct ClientJson<'a> {
+    kind: &'a str,
+    version: &'a str,
+    since: &'a str,
 }
 
 fn kind_name(kind: proto::Kind) -> &'static str {
@@ -972,6 +982,7 @@ fn agents_json(r: &proto::ListAgentsResponse) -> Result<String> {
         focused_at: None,
         send_only: false,
         address: None,
+        client: None,
     });
     let agents = r.agents.iter().map(|a| AgentJson {
         name: &a.name,
@@ -986,12 +997,17 @@ fn agents_json(r: &proto::ListAgentsResponse) -> Result<String> {
         focused_at: a.focused_at.as_deref(),
         send_only: a.send_only,
         address: a.address.as_deref(),
+        client: a.client.as_ref().map(|c| ClientJson {
+            kind: &c.kind,
+            version: &c.version,
+            since: &c.since,
+        }),
     });
     json_lines(humans.chain(agents))
 }
 
 pub(crate) fn format_agents(r: &proto::ListAgentsResponse) -> String {
-    let mut table: Vec<[String; 8]> = vec![[
+    let mut table: Vec<[String; 9]> = vec![[
         "NAME".into(),
         "KIND".into(),
         "OWNER".into(),
@@ -1000,6 +1016,7 @@ pub(crate) fn format_agents(r: &proto::ListAgentsResponse) -> String {
         "WHERE".into(),
         "STATUS".into(),
         "ADDRESS".into(),
+        "CLIENT".into(),
     ]];
     for h in &r.humans {
         table.push([
@@ -1010,6 +1027,7 @@ pub(crate) fn format_agents(r: &proto::ListAgentsResponse) -> String {
             display_time(&h.active_at),
             String::new(),
             String::new(),
+            "-".into(),
             "-".into(),
         ]);
     }
@@ -1029,12 +1047,15 @@ pub(crate) fn format_agents(r: &proto::ListAgentsResponse) -> String {
             format!("{}:{}", a.hostname, a.pwd),
             a.status.clone().unwrap_or_default(),
             a.address.clone().unwrap_or_else(|| "-".into()),
+            a.client
+                .as_ref()
+                .map_or_else(|| "-".into(), |c| format!("{}/{}", c.kind, c.version)),
         ]);
     }
     render_table(&table)
 }
 
-fn render_table(rows: &[[String; 8]]) -> String {
+fn render_table(rows: &[[String; 9]]) -> String {
     let mut widths: HashMap<usize, usize> = HashMap::new();
     for row in rows {
         for (i, cell) in row.iter().enumerate() {

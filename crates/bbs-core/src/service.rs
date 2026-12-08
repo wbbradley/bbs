@@ -42,6 +42,9 @@ pub struct Caller {
     pub human_token: Option<String>,
     /// Set by the server, never accepted from client-supplied metadata.
     pub require_human_token: bool,
+    /// The client's own report of its kind and version, recorded for agents.
+    pub client_kind: Option<String>,
+    pub client_version: Option<String>,
 }
 
 const NO_CALLER: Caller = Caller {
@@ -49,6 +52,8 @@ const NO_CALLER: Caller = Caller {
     human: None,
     human_token: None,
     require_human_token: false,
+    client_kind: None,
+    client_version: None,
 };
 
 pub fn fmt_time(t: DateTime<Utc>) -> String {
@@ -106,6 +111,10 @@ impl Ctx<'_> {
                 .into());
             }
             db::touch_agent(self.conn, agent.id, &self.now_s, &self.touch_cutoff())?;
+            if let Some(kind) = &self.caller.client_kind {
+                let version = self.caller.client_version.as_deref().unwrap_or_default();
+                db::note_agent_client(self.conn, agent.id, kind, version, &self.now_s)?;
+            }
             return Ok(agent);
         }
         if let Some(token) = &self.caller.human_token {
@@ -2140,10 +2149,19 @@ pub fn list_agents(
                 goal_reported_at: a.goal_reported_at,
                 turn_event: a.turn_event,
                 send_only: a.send_only,
+                client: a.client.map(agent_client),
             })
             .collect();
         Ok(proto::ListAgentsResponse { humans, agents })
     })
+}
+
+fn agent_client(c: db::AgentClient) -> proto::AgentClient {
+    proto::AgentClient {
+        kind: c.kind,
+        version: c.version,
+        since: c.since,
+    }
 }
 
 /// Normalize a client-supplied RFC3339 time to the stored fixed-width form.
@@ -3011,6 +3029,7 @@ pub fn agent_summary(
                 goal: s.goal.as_deref().and_then(goal_from_json),
                 goal_reported_at: s.goal_reported_at,
                 turn_event: s.turn_event,
+                client: s.client.map(agent_client),
             })
             .collect();
         Ok(proto::AgentSummarySnapshot {

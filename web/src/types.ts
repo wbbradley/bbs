@@ -122,6 +122,18 @@ export interface Agent {
   /** Whether its owner marked it send-only: nothing reads its mail
    * (agent-send-only.v1). */
   send_only?: boolean;
+  /** The client it last called with; null until one reports its kind,
+   * absent from older servers (agent-client.v1). */
+  client?: AgentClient | null;
+}
+
+/** The client an agent last called with, as the client reported it. */
+export interface AgentClient {
+  /** "headless" (a `bbs headless run` runner or anything it started) or "cli". */
+  kind: string;
+  version: string;
+  /** When the agent first called with this kind and version. */
+  since: string;
 }
 
 /** A headless runner's goal as it last reported it (agent-goal.v1). */
@@ -164,6 +176,7 @@ export interface AgentSummary {
   goal?: GoalReport | null;
   goal_reported_at?: string | null;
   turn_event?: string | null;
+  client?: AgentClient | null;
 }
 
 export interface Group {

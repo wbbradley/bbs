@@ -48,6 +48,7 @@ fn init_logging() {
 async fn main() -> ExitCode {
     release::init(bbs_core::identity!());
     let cli = cli::Cli::parse().with_headless_token();
+    bbs_core::protocol::set_client_kind(cli.client_kind());
     if let Some(cli::Command::Serve { args }) = &cli.command {
         return serve::exec(args);
     }

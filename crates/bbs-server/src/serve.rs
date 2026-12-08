@@ -630,7 +630,13 @@ impl State {
             if *state.shutdown.borrow() {
                 return Err(Status::unavailable("server is shutting down"));
             }
-            f(&mut conn, &mut record).map_err(status_of)
+            let out = f(&mut conn, &mut record).map_err(status_of);
+            // An agent calling with a new client changes what agent
+            // listings show.
+            if db::take_client_changed() {
+                state.changed();
+            }
+            out
         })
         .await
         .map_err(|err| {
@@ -841,6 +847,8 @@ fn caller<T>(req: &Request<T>, require_human_token: bool) -> Caller {
         human: get("bbs-human"),
         human_token: get("bbs-human-token"),
         require_human_token,
+        client_kind: get("bbs-client-kind").filter(|k| crate::protocol::recordable_client_kind(k)),
+        client_version: get("bbs-client-version"),
     }
 }
 
@@ -3281,6 +3289,50 @@ mod tests {
         proto::ActivityEvent {
             record: record.into(),
         }
+    }
+
+    #[tokio::test]
+    async fn an_agents_new_client_reaches_summary_watchers() {
+        let (addr, token) = activity_board().await;
+        let mut client = proto::bbs_client::BbsClient::connect(addr).await.unwrap();
+        let mut stream = client
+            .watch_agent_summary(with_metadata(
+                proto::AgentSummaryRequest {},
+                "bbs-human",
+                "will",
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        let first = stream.message().await.unwrap().unwrap();
+        assert_eq!(first.agents[0].client, None);
+        // The agent calls as a headless runner would.
+        let mut req = with_metadata(proto::Empty {}, "bbs-token", &token);
+        req.metadata_mut()
+            .insert("bbs-client-kind", "headless".parse().unwrap());
+        req.metadata_mut()
+            .insert("bbs-client-version", "0.41.0".parse().unwrap());
+        client.whoami(req).await.unwrap();
+        let next = stream.message().await.unwrap().unwrap();
+        let seen = next.agents[0].client.clone().unwrap();
+        assert_eq!(
+            (seen.kind.as_str(), seen.version.as_str()),
+            ("headless", "0.41.0")
+        );
+        assert!(!seen.since.is_empty());
+        // A kind this server doesn't know is recorded, not refused: a newer
+        // client may report one.
+        let mut req = with_metadata(proto::Empty {}, "bbs-token", &token);
+        req.metadata_mut()
+            .insert("bbs-client-kind", "robot".parse().unwrap());
+        client.whoami(req).await.unwrap();
+        let next = stream.message().await.unwrap().unwrap();
+        assert_eq!(next.agents[0].client.as_ref().unwrap().kind, "robot");
+        // A malformed one is dropped, and the call still succeeds.
+        let mut req = with_metadata(proto::Empty {}, "bbs-token", &token);
+        req.metadata_mut()
+            .insert("bbs-client-kind", "Robot!".parse().unwrap());
+        client.whoami(req).await.unwrap();
     }
 
     #[tokio::test]
