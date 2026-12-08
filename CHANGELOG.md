@@ -8,6 +8,14 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Changed
+
+- The BBS skill now covers messaging an agent for the user: an interactive
+  coding session asked to message an agent sends from a reply mailbox and
+  reads the answers there, and registers an agent only when the user runs
+  `/bbs`. The skill can now load without `/bbs`. `bbs send` and `bbs read`
+  help say when to use `--mailbox`. Rerun `bbs setup` to install the skill.
+
 ## 0.40.0 - 2026-12-08
 
 ### Added
