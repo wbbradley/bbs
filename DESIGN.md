@@ -1341,6 +1341,8 @@ store holds SQL only.
   decide the writes. That keeps SQLite's one-writer order, so an ID is never
   committed after a higher one and send times rise with IDs, without
   `SERIALIZABLE` retries. At a few writes a minute the lock costs nothing.
+  Migrations, the copy command and `bbs admin` take the same lock, so no
+  writer bypasses the order.
 - *Reads.* Read-only calls run as `REPEATABLE READ READ ONLY` transactions,
   so each sees one snapshot, as a SQLite read transaction does, and take no
   lock.
