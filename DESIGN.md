@@ -1396,8 +1396,10 @@ Status: proposed, not implemented. Will's decisions are on blockers 4160 to
 
 Agents with a goal often wait for arbitrary stretches: `bbs_goal_update(status=
 "waiting", for=...)` accepts up to `goal_max_wait` (24 h) and nothing reviews
-it. A wait longer than 30 minutes now needs the human's approval, through an
-ordinary blocker that the runner files. The agent's side barely changes.
+it. A wait longer than 30 minutes now goes to the human, through an ordinary
+blocker that the runner files. The agent waits from the start, so the blocker
+is a window to deny the wait rather than an approval before it: approving
+changes nothing, denying ends the wait early. The agent's side barely changes.
 
 **Requesting.** The agent calls `bbs_goal_update(status="waiting", until|for,
 reason)` exactly as today, and gets the same reply. The runner sets the goal
@@ -1420,7 +1422,10 @@ blocked goal's blocker, so a restart keeps the request. While the request is
 open, the goal report's reason reads `waiting for approval on blocker #N: <the
 agent's reason>`; the server accepts `blocker_id` only on blocked goals, so the
 reason carries the number, and the server needs no change. Waits of 30 minutes
-or less work exactly as today, with no blocker.
+or less work exactly as today, with no blocker. Back-to-back waits count
+together: a wait the agent asks for in the first goal turn after another wait
+ended adds that wait's length, so a run of short waits can't get past the
+30 minutes.
 
 **Answers.** The runner learns of an answer as it does for a blocked goal: the
 answer mail arriving, or a `get_blocker` check at each turn and on mail.
@@ -1431,20 +1436,27 @@ answer mail arriving, or a `get_blocker` check at each turn and on mail.
   it with "<name> denied the goal wait request: <note>. Continue toward the
   objective." (without ": <note>" when there is none). `<name>` is the human
   who answered.
-- *A note with no choice* counts as Deny, so an unclear answer leaves the agent
-  working rather than idle.
-- *The blocker is cancelled* by anyone else: as Deny with no note.
+- *A note with no choice* ends the wait like Deny, so an unclear answer leaves
+  the agent working rather than idle. The prompt says what happened instead of
+  "denied": "<name> answered the goal wait request without choosing: <note>.
+  Continue toward the objective."
+- *The blocker is cancelled or replaced* by anyone else, including the agent
+  itself (it shares the agent's token): as Deny with no note.
 
 The answer reaches the agent only through that prompt. The server still mails
-the answer or cancel notice to the agent, as for any blocker; the runner knows
-the request's blocker, so it holds that mail back from the agent and archives
-it, and the agent hears the answer once. (For a blocked goal, by contrast, the
-runner delivers the closing mail, because the agent asked the question.)
+the answer or cancel notice to the agent, as for any blocker; this is
+de-duplication, not hiding. The runner matches that mail by the outcome's
+`message_id`, before the agent sees it, and archives it before it forgets the
+request in `state.json`, so a restart in between can't deliver it. (For a
+blocked goal, by contrast, the runner delivers the closing mail, because the
+agent asked the question.)
 
 **Expiry.** If the wait's time comes before an answer, the wait ends as today
 and the runner cancels the blocker, so it leaves the queue (shown under Closed
-as cancelled). An answer that lands in the same moment wins only if the runner
-sees it first; either way the goal is active.
+as cancelled). The server orders an answer and a cancel, so one of them loses.
+When the runner's cancel is refused because the blocker was just answered, it
+reads the outcome: a Deny note (or a note with no choice) goes into the wake
+prompt instead of being lost; an Approve changes nothing.
 
 **Other changes while a request is open.** The runner cancels the blocker when
 the request stops applying:
@@ -1454,7 +1466,9 @@ the request stops applying:
 - the agent itself ends the wait, by calling `bbs_goal_update` with `active`,
   `complete` or `blocked`;
 - the agent asks for a different wait: the new request replaces the old
-  blocker (`replaces`), keeping its place in the queue;
+  blocker (`replaces`), keeping its place in the queue. If the replace is
+  refused because the old request was answered meanwhile, the runner applies
+  that answer first, then files the new request as a new blocker;
 - the deadline passes and the goal expires.
 
 **Unchanged.** The 24 h `goal_max_wait`, the mail note during a wait, blocked
