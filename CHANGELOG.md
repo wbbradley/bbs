@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.40.1 - 2026-12-08
+
 ### Changed
 
 - The BBS skill now covers messaging an agent for the user: an interactive
