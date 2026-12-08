@@ -264,13 +264,13 @@ fn version_reports_identity_without_side_effects() {
             );
             assert_eq!(report["protocol"]["epoch"], 3);
             assert!(report["protocol"]["capabilities"].as_array().unwrap().len() >= 4);
-            assert_eq!(report["schema_version"], 32);
+            assert_eq!(report["schema_version"], 33);
             assert_eq!(report["config_format"], 4);
             assert!(!report["target"].as_str().unwrap().is_empty());
         } else {
             assert!(stdout.starts_with(&format!("bbs {} (", env!("CARGO_PKG_VERSION"))));
             assert!(stdout.contains("\nprotocol bbs.v2, epoch 3: "), "{stdout}");
-            assert!(stdout.contains("\nschema 32, "), "{stdout}");
+            assert!(stdout.contains("\nschema 33, "), "{stdout}");
         }
     }
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
@@ -1276,6 +1276,7 @@ fn drain_starts_reports_waits_and_resumes(mode: Mode) {
             &agent,
             bbs_core::proto::ReportDrainRequest {
                 completed_through: watermark,
+                ..Default::default()
             },
         )
         .unwrap();

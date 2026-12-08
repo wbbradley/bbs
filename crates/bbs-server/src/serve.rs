@@ -2057,7 +2057,10 @@ mod tests {
         async fn report(&self, completed_through: i64) {
             self.server
                 .report_drain(with_metadata(
-                    proto::ReportDrainRequest { completed_through },
+                    proto::ReportDrainRequest {
+                        completed_through,
+                        ..Default::default()
+                    },
                     "bbs-token",
                     &self.token,
                 ))

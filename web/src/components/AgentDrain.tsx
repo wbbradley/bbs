@@ -6,7 +6,7 @@ interface Drain {
   status: "running" | "draining" | "ready" | "timed_out";
   watermark: number;
   deadline: string;
-  agents: { agent_id: number; name: string; unread: number; completed: boolean }[];
+  agents: { agent_id: number; name: string; unread: number; completed: boolean; unconfirmed?: string | null }[];
   send_only?: string[];
 }
 
@@ -77,7 +77,9 @@ export function AgentDrain() {
             {drain.agents.map((agent) => <li key={agent.agent_id}>
               <span>{agent.name}</span>: {agent.unread > 0
                 ? `${agent.unread} unread before the watermark`
-                : agent.completed ? "finished" : "waiting for turn completion"}
+                : agent.completed ? "finished"
+                : agent.unconfirmed ? `can't confirm: ${agent.unconfirmed}. Restart it anyway if it looks idle.`
+                : "waiting for turn completion"}
             </li>)}
           </ul>}
           {!!drain.send_only?.length && <p className="muted">Not waited for, as send-only: {drain.send_only.join(", ")}.</p>}

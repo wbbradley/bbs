@@ -1121,6 +1121,9 @@ message AgentDrainTarget {
   bool completed = 4;
   reserved 5;
   reserved "side_pending";
+  // Why the agent's runner cannot confirm it finished, such as a turn that
+  // failed after the notice; absent when it can, or from an older server.
+  optional string unconfirmed = 6;
 }
 message AgentDrainResponse {
   bool frozen = 1;
@@ -1136,4 +1139,7 @@ message ReportDrainRequest {
   int64 completed_through = 1;
   reserved 2;
   reserved "side_completed_through";
+  // Why the runner cannot confirm it finished: a failed turn may have left
+  // mail unhandled. A report without it clears an earlier one.
+  optional string unconfirmed = 3;
 }

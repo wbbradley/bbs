@@ -109,6 +109,17 @@ pub fn set_send_only(
     })
 }
 
+/// The longest reason kept, in bytes.
+const MAX_UNCONFIRMED: usize = 500;
+
+fn truncate(s: &str, max: usize) -> String {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
 pub fn report_drain(
     conn: &mut Connection,
     caller: &Caller,
@@ -127,10 +138,22 @@ pub fn report_drain_with_changes(
     }
     with_ctx(conn, caller, |ctx| {
         let me = ctx.agent()?;
+        let unconfirmed = req
+            .unconfirmed
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate(s, MAX_UNCONFIRMED));
+        // A finished target needs no reason; an unfinished one shows the
+        // newest the runner reported.
         let updated = ctx.conn.execute(
-            "UPDATE agent_drain_targets SET completed = 1
+            "UPDATE agent_drain_targets SET completed = 1, unconfirmed = NULL
              WHERE agent_id = ?1 AND final_message_id <= ?2 AND completed = 0",
             params![me.id, req.completed_through],
+        )? + ctx.conn.execute(
+            "UPDATE agent_drain_targets SET unconfirmed = ?2
+             WHERE agent_id = ?1 AND completed = 0 AND unconfirmed IS NOT ?2",
+            params![me.id, unconfirmed],
         )?;
         let reconciled = reconcile(ctx)?;
         Ok((proto::Empty {}, updated > 0 || reconciled > 0))
@@ -196,7 +219,8 @@ fn snapshot(ctx: &Ctx<'_>, human: i64) -> Result<proto::AgentDrainResponse> {
                 agent_id: r.get(0)?,
                 name: r.get(1)?,
                 completed: r.get(2)?,
-                unread: r.get(3)?,
+                unconfirmed: r.get(3)?,
+                unread: r.get(4)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -285,7 +309,7 @@ fn reconcile(ctx: &Ctx<'_>) -> Result<usize> {
 /// Each target agent of human ?1's drain not since marked send-only: its id, name, completion, and
 /// unread mail up to the watermark ?2.
 fn targets_sql() -> String {
-    format!("SELECT t.agent_id, a.name, t.completed,
+    format!("SELECT t.agent_id, a.name, t.completed, t.unconfirmed,
         (SELECT count(*) FROM deliveries d WHERE d.recipient_address_id = {} AND d.recipient_run_id = '' AND d.message_id <= ?2 AND d.archived_at IS NULL)
         FROM agent_drain_targets t JOIN agents a ON a.id = t.agent_id WHERE t.human_id = ?1 AND a.send_only = 0 ORDER BY lower(a.name)",
         db::address_sql(EntityKind::Agent, "t.agent_id"))
@@ -395,6 +419,7 @@ mod tests {
                 &self.agent,
                 proto::ReportDrainRequest {
                     completed_through: id,
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -436,6 +461,27 @@ mod tests {
         assert!(!db::has_unread(&b.conn, (&principal, "")).unwrap());
         b.complete(old); // stale completion cannot acknowledge the notice
         assert_eq!(b.drain("").status, "draining");
+        assert_eq!(b.drain("").agents[0].unconfirmed, None);
+        // A runner that cannot confirm says why, and a later report clears it.
+        let unconfirmed = |b: &mut Board, reason: Option<&str>| {
+            report_drain(
+                &mut b.conn,
+                &b.agent,
+                proto::ReportDrainRequest {
+                    completed_through: old,
+                    unconfirmed: reason.map(str::to_string),
+                },
+            )
+            .unwrap();
+            b.drain("").agents[0].unconfirmed.clone()
+        };
+        let reason = "a turn failed at 20:31:00Z: weekly limit";
+        assert_eq!(unconfirmed(&mut b, Some(reason)).as_deref(), Some(reason));
+        assert_eq!(unconfirmed(&mut b, Some("  ")), None);
+        assert_eq!(unconfirmed(&mut b, Some(reason)).as_deref(), Some(reason));
+        // Completing clears it too.
+        b.complete(drain.watermark);
+        assert_eq!(b.drain("").agents[0].unconfirmed, None);
         b.complete(drain.watermark);
         assert_eq!(b.drain("").status, "ready");
         assert_eq!(b.notifications(), 1);
@@ -467,6 +513,7 @@ mod tests {
                 &b.owner,
                 proto::ReportDrainRequest {
                     completed_through: barrier.watermark,
+                    ..Default::default()
                 }
             )
             .is_err()

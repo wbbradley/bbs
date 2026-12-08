@@ -18,6 +18,9 @@ it("starts a drain, distinguishes read from finished, and requires manual resume
   await act(async () => start.resolve(draining));
   expect(screen.getByText(/waiting for turn completion/)).toBeTruthy();
   await act(async () => vi.advanceTimersByTime(5000));
+  await act(async () => api.take("agent_drain").resolve({ ...draining, agents: [{ ...draining.agents[0], unconfirmed: "a turn failed at 20:31:00Z: weekly limit" }] }));
+  expect(screen.getByText(/can't confirm: a turn failed at 20:31:00Z: weekly limit/)).toBeTruthy();
+  await act(async () => vi.advanceTimersByTime(5000));
   await act(async () => api.take("agent_drain").resolve({ ...draining, status: "ready", agents: [{ ...draining.agents[0], completed: true }] }));
   expect(screen.getByRole("status").textContent).toContain("Safe to restart");
   expect(api.pending("agent_drain")).toHaveLength(0);

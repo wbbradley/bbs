@@ -341,9 +341,15 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
         None
     };
     let mut received_through = 0_i64;
-    // Failed/ambiguous turns can leave fetched mail unprocessed. A later
-    // successful turn cannot acknowledge that older work as completed.
-    let mut drain_failed = false;
+    // Failed/ambiguous turns can leave fetched mail unprocessed, so the
+    // runner cannot confirm it finished; this says why. A successful turn
+    // that started after the restart notice confirms the agent is working
+    // again, and clears it.
+    let mut drain_failed: Option<String> = None;
+    // A restart notice arrived since the last failed turn, and whether the
+    // running turn started after it.
+    let mut notice_seen = false;
+    let mut turn_after_notice = false;
     let mut turn: Option<JoinHandle<Result<String>>> = None;
     let mut active_mail = Vec::new();
     let mut active_preamble = None;
@@ -366,21 +372,16 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
         // A read receipt only means the mail reached this process. A restart
         // acknowledgement waits for all queued/steered turns and durable owner
         // replies to finish. Never acknowledge on error or shutdown.
-        if !drain_failed
-            && turn.is_none()
-            && queue.is_empty()
-            && outbox.is_empty()
-            && mail_rx.is_empty()
-        {
-            drain_reports.send_if_modified(|report| {
-                if received_through > report.completed_through {
-                    report.completed_through = received_through;
-                    true
-                } else {
-                    false
-                }
-            });
-        }
+        let idle = turn.is_none() && queue.is_empty() && outbox.is_empty() && mail_rx.is_empty();
+        drain_reports.send_if_modified(|report| {
+            let mut changed = report.unconfirmed != drain_failed;
+            report.unconfirmed.clone_from(&drain_failed);
+            if drain_failed.is_none() && idle && received_through > report.completed_through {
+                report.completed_through = received_through;
+                changed = true;
+            }
+            changed
+        });
         if !delivering && let Some(part) = outbox.ready() {
             if delivery.queue.send(part.clone()).await.is_err() {
                 break Err(anyhow::anyhow!(
@@ -470,6 +471,7 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                 continue;
             }
             turn_tools.clear();
+            turn_after_notice = notice_seen;
             log.event(
                 "prompt",
                 json!({ "text": prompt, "mail_text": format_messages(&active_mail, false)?, "mail_ids": mail_ids(&active_mail), "goal": goal_prompt }),
@@ -531,6 +533,7 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                     }
                     let notice = |m: &proto::Message| owner_direct(m, &owner) && m.body == crate::service::DRAIN_NOTICE;
                     if batch.iter().any(notice) {
+                        notice_seen = true;
                         goal_hold = Some(Instant::now() + goal::RESTART_HOLD);
                         log.event("update", json!({ "kind": "goal prompts held for restart preparation" }));
                     }
@@ -627,6 +630,9 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                 }
                 let message = match done {
                     Ok(Ok(stop)) => {
+                        if turn_after_notice && drain_failed.take().is_some() {
+                            log.event("update", json!({ "kind": "a turn after the restart notice succeeded, so restart completion can be confirmed" }));
+                        }
                         active_mail.clear();
                         active_preamble = None;
                         completed_turn = Some(stop);
@@ -635,7 +641,6 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                         continue;
                     }
                     Ok(Err(err)) => {
-                        drain_failed |= err.downcast_ref::<PromptNotStarted>().is_none();
                         if let Some(uncertain) = err.downcast_ref::<EffortUnconfirmed>() {
                             log.event(if uncertain.prompt_sent { "delivery_uncertain" } else { "unprocessed" }, json!({ "text": format_messages(&active_mail, false)?, "acceptance": if uncertain.prompt_sent { "unknown" } else { "not_sent" } }));
                             active_mail.clear();
@@ -654,8 +659,16 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                         }
                         format!("{err:#}")
                     },
-                    Err(err) => { drain_failed = true; err.to_string() },
+                    Err(err) => err.to_string(),
                 };
+                if !not_started {
+                    // The time makes each failure a new report, so one after
+                    // the notice reaches a drain that began after an earlier one.
+                    let at = chrono::Utc::now().format("%H:%M:%SZ");
+                    drain_failed = Some(format!("a turn failed at {at}: {message}"));
+                    // Only a notice after this failure lets a later turn clear it.
+                    notice_seen = false;
+                }
                 log.event("turn_error", json!({ "message": message }));
                 // Tell a waiting delegate rather than leave it without an answer.
                 if let [m] = active_mail.as_slice()
@@ -1644,11 +1657,16 @@ async fn report_drain(
             changed = reports.changed() => if changed.is_err() { return; },
             _ = retry.tick() => {},
         }
-        let report = *reports.borrow_and_update();
-        if report.completed_through <= sent.completed_through {
+        let report = reports.borrow_and_update().clone();
+        if report == sent {
             continue;
         }
-        match tokio::time::timeout(Duration::from_secs(10), backend.report_drain(report)).await {
+        match tokio::time::timeout(
+            Duration::from_secs(10),
+            backend.report_drain(report.clone()),
+        )
+        .await
+        {
             Ok(Ok(_)) => sent = report,
             Ok(Err(err)) => tracing::warn!("restart completion report: {err:#}"),
             Err(_) => tracing::warn!("restart completion report timed out; retrying"),

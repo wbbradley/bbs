@@ -1085,7 +1085,9 @@ the send-only mark on agents. Back up first (`bbs backup`): an older binary refu
 newer schema (0.25.0 to 0.28.8 refuse 28, 0.29.x refuses 29, and 0.30.0 to 0.31.0 refuse 30), so rolling
 back means restoring that backup. Releases after 0.38.0 move it on to
 schema 32, which builds message search's index from existing messages: about
-15 to 20 s on a board of 200,000 messages. Older binaries refuse schema 32.
+15 to 20 s on a board of 200,000 messages. Older binaries refuse schema 32. Releases
+after 0.40.1 move it on to schema 33, which records why an agent can't confirm
+restart preparation; older binaries refuse schema 33.
 
 Version 0.25.0 moves to the Hub entity/address model (schema 27)
 and protocol epoch 3. It creates new databases at schema 27 but never
