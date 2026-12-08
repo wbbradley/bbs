@@ -5084,6 +5084,8 @@ fn headless_goal_waits_through_mail_until_the_agent_ends_the_wait() {
     // Other mail arrives without the goal, with a note, and the wait goes on.
     bbs.ok(&["--token", &tp, "send", "--to", "Zed", "unrelated news"]);
     eventually("the mail prompt", || goal_prompts(&bbs).get(1).map(|_| ()));
+    // An hour's wait needs no approval: the runner filed no request.
+    assert!(headless_state(&bbs, "Zed")["wait_request"].is_null());
     let mail = &goal_prompts(&bbs)[1];
     assert!(mail.contains("unrelated news"), "{mail}");
     assert!(!mail.contains("[bbs goal"), "{mail}");
@@ -5158,7 +5160,7 @@ fn blocker_json(bbs: &Bbs, id: &str) -> serde_json::Value {
 
 #[test]
 fn headless_goal_long_wait_asks_the_human_and_a_deny_ends_it() {
-    let (bbs, _run) = goal_runner("goal-wait-deny", "wait1h,complete", 50);
+    let (bbs, _run) = goal_runner("goal-wait-deny", "wait2h,complete", 50);
     bbs.ok(&["headless", "goal", "Zed", "set", "Answer the question"]);
     wait_goal_status(&bbs, "waiting");
     let id = wait_request(&bbs);
@@ -5168,7 +5170,7 @@ fn headless_goal_long_wait_asks_the_human_and_a_deny_ends_it() {
         .to_string();
     assert!(
         body.starts_with("Zed asks to wait on its goal until ")
-            && body.contains(" (1h): approval."),
+            && body.contains(" (2h): approval."),
         "{body}"
     );
     assert!(body.contains("\nGoal: Answer the question\n\n"), "{body}");
@@ -5202,7 +5204,7 @@ fn headless_goal_long_wait_asks_the_human_and_a_deny_ends_it() {
 
 #[test]
 fn headless_goal_wait_ends_when_the_agent_replaces_its_request() {
-    let (bbs, _run) = goal_runner("goal-wait-replaced", "wait1h,complete", 50);
+    let (bbs, _run) = goal_runner("goal-wait-replaced", "wait2h,complete", 50);
     bbs.ok(&["headless", "goal", "Zed", "set", "Answer the question"]);
     wait_goal_status(&bbs, "waiting");
     let id = wait_request(&bbs);
@@ -5239,7 +5241,7 @@ fn headless_goal_wait_ends_when_the_agent_replaces_its_request() {
 
 #[test]
 fn headless_goal_approved_wait_goes_on_and_a_pause_cancels_a_request() {
-    let (bbs, _run) = goal_runner("goal-wait-approve", "wait1h,wait1h", 50);
+    let (bbs, _run) = goal_runner("goal-wait-approve", "wait2h,wait2h", 50);
     bbs.ok(&["headless", "goal", "Zed", "set", "Answer the question"]);
     wait_goal_status(&bbs, "waiting");
     let id = wait_request(&bbs);

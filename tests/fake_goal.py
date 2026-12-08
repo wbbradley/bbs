@@ -12,7 +12,8 @@ restart. Once the script runs out, it makes no tool calls. Actions:
   complete       mark the goal complete with evidence
   wait1s         wait for one second
   wait2s         wait for two seconds
-  wait1h         wait for an hour
+  wait1h         wait for an hour (no approval needed)
+  wait2h         wait for two hours (the runner asks the human)
   block          put a blocker in @crew and block the goal on it
   waitcancel     wait for session/cancel, then end the turn cancelled
 
@@ -138,6 +139,8 @@ def main():
                 tool("bbs_goal_update", {"status": "waiting", "for": "2s", "reason": "deploy"})
             elif action == "wait1h":
                 tool("bbs_goal_update", {"status": "waiting", "for": "1h", "reason": "approval"})
+            elif action == "wait2h":
+                tool("bbs_goal_update", {"status": "waiting", "for": "2h", "reason": "approval"})
             elif action == "activate":
                 tool("bbs_goal_update", {"status": "active"})
             elif action == "block":

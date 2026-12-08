@@ -547,9 +547,9 @@ restarting still leaves goal prompts held for the rest of those 20 minutes,
 and a runner not restarted within them starts goal turns again even though it
 already reported itself idle.
 
-**Long waits need the human's approval.** When a wait runs longer than 30
-minutes, counting a wait asked for in the first goal turn after another one
-ended together with it, the runner puts a blocker under the agent's name for
+**Long waits need the human's approval.** When a wait runs longer than an
+hour (in whole minutes, so a wait of exactly `1h` does not), counting a wait
+asked for in the first goal turn after another one ended together with it, the runner puts a blocker under the agent's name for
 its human, with the choices Approve and Deny. The agent waits from the start
 and is told nothing about the blocker. While it is open, the goal's reported
 reason reads `waiting for approval on blocker #N: <reason>`.
