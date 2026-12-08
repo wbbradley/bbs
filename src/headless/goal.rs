@@ -249,7 +249,8 @@ impl Goal {
     }
 
     /// The owner resumed it. A goal stopped at its budget gets a fresh one;
-    /// an expired goal needs a later deadline first.
+    /// an expired goal needs a later deadline first. A waiting goal stops
+    /// waiting now, and its prompt says what it was waiting for.
     pub fn resume(&mut self) -> Result<()> {
         match self.status {
             Status::Active => bail!("the goal is already active"),
@@ -260,9 +261,15 @@ impl Goal {
             }
             _ => {}
         }
+        let ended = (self.status == Status::Waiting).then(|| Ended {
+            until: self.wake_at.clone(),
+            reason: self.reason.clone(),
+            by_mail: false,
+            blocker: None,
+        });
         self.set(Status::Active, Changer::Owner, "resumed by owner");
         self.idle_turns = 0;
-        self.ended = None;
+        self.ended = ended;
         self.next = Next::Restated;
         Ok(())
     }
@@ -480,6 +487,21 @@ impl Goal {
         let date = self.set_at.get(..10).unwrap_or(&self.set_at);
         let lead = match (self.next, &self.ended) {
             (Next::New, _) => "Start working on it now.".to_string(),
+            (
+                Next::Restated,
+                Some(Ended {
+                    until: Some(until),
+                    reason,
+                    ..
+                }),
+            ) => {
+                let reason = reason.trim_end_matches(['.', '?', '!']);
+                format!(
+                    "{} resumed the goal before your wait ended. You were waiting until {until} \
+                     for: {reason}. Continue toward it now.",
+                    self.set_by
+                )
+            }
             (Next::Restated, _) => format!("{} resumed the goal; continue toward it.", self.set_by),
             (Next::Sharper, _) => "Your last turn used no tools and made no progress on the goal. \
                  Take a concrete action now (run a command, edit a file, or call bbs_goal_update)."
@@ -1158,6 +1180,38 @@ mod tests {
         // Clearing the deadline leaves the goal running.
         assert!(!g.set_deadline(None));
         assert_eq!((g.status, g.next_time()), (Status::Active, None));
+    }
+
+    #[test]
+    fn the_owner_ends_a_wait_early() {
+        let mut g = goal();
+        let waiting = UpdateKind::Waiting {
+            wake_at: "2099-11-06T09:00:00Z".into(),
+            reason: "CI runs at 0800Z.".into(),
+        };
+        assert!(g.apply(&update(&g, waiting)));
+        assert_eq!(g.status, Status::Waiting);
+        g.resume().unwrap();
+        assert_eq!(
+            (g.status, g.changed_by, g.next, g.wake_time()),
+            (Status::Active, Changer::Owner, Next::Restated, None)
+        );
+        let text = g.prompt();
+        assert!(
+            text.starts_with("[bbs goal · resumed by owner · "),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "resumed the goal before your wait ended. You were waiting until \
+                 2099-11-06T09:00:00Z for: CI runs at 0800Z. Continue toward it now."
+            ),
+            "{text}"
+        );
+        // The wait is told once: a later restatement is the plain one.
+        assert!(g.pause("paused by owner"));
+        g.resume().unwrap();
+        assert!(g.prompt().contains("resumed the goal; continue toward it."));
     }
 
     #[test]
