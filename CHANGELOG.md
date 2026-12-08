@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.39.1 - 2026-12-08
+
 ### Added
 
 - Web launcher (`Cmd-K`): blockers. The 10 newest blockers whose current
