@@ -5090,6 +5090,152 @@ fn headless_goal_waits_through_mail_until_the_agent_ends_the_wait() {
     assert!(prompts[3].contains("bbs_goal_get"), "{}", prompts[3]);
 }
 
+/// The root of the runner's open wait request, once it has filed one.
+fn wait_request(bbs: &Bbs) -> String {
+    eventually("the wait request", || {
+        headless_state(bbs, "Zed")["wait_request"]["root"]
+            .as_i64()
+            .map(|id| id.to_string())
+    })
+}
+
+fn wait_request_gone(bbs: &Bbs) {
+    eventually("the wait request to close", || {
+        headless_state(bbs, "Zed")["wait_request"]
+            .is_null()
+            .then_some(())
+    });
+}
+
+/// Zed's goal as the runner last reported it to the server.
+fn reported_goal(bbs: &Bbs) -> Option<bbs_core::proto::GoalReport> {
+    let mut conn = bbs_core::db::open(&bbs.home.join(".local/state/bbs/bbs.db")).unwrap();
+    let caller = bbs_core::service::Caller {
+        human: Some("will".into()),
+        ..Default::default()
+    };
+    bbs_core::service::list_agents(&mut conn, &caller, Default::default())
+        .unwrap()
+        .agents
+        .into_iter()
+        .find(|a| a.name == "Zed")?
+        .goal
+}
+
+fn blocker_json(bbs: &Bbs, id: &str) -> serde_json::Value {
+    serde_json::from_str(&bbs.ok(&["blocker", "get", id, "--json"])).unwrap()
+}
+
+#[test]
+fn headless_goal_long_wait_asks_the_human_and_a_deny_ends_it() {
+    let (bbs, _run) = goal_runner("goal-wait-deny", "wait1h,complete", 50);
+    bbs.ok(&["headless", "goal", "Zed", "set", "Answer the question"]);
+    wait_goal_status(&bbs, "waiting");
+    let id = wait_request(&bbs);
+    let body = blocker_json(&bbs, &id)["current"]["body"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        body.starts_with("Zed asks to wait on its goal until ")
+            && body.contains(" (1h): approval."),
+        "{body}"
+    );
+    assert!(body.contains("\nGoal: Answer the question\n\n"), "{body}");
+    // The server shows the request in the goal's reason.
+    let reason = format!("waiting for approval on blocker #{id}: approval");
+    eventually("the reported reason", || {
+        (reported_goal(&bbs)?.reason == reason).then_some(())
+    });
+    bbs.ok(&["blocker", "answer", &id, "--select", "deny", "not now"]);
+    wait_goal_status(&bbs, "complete");
+    // The answer reaches the agent only through the goal prompt.
+    let prompts = goal_prompts(&bbs);
+    assert_eq!(prompts.len(), 2, "{prompts:#?}");
+    assert!(
+        prompts[1].starts_with("[bbs goal · wait ended · turn 2 of 50]\nObjective"),
+        "{}",
+        prompts[1]
+    );
+    assert!(
+        prompts[1]
+            .contains("will denied the goal wait request: not now. Continue toward the objective."),
+        "{}",
+        prompts[1]
+    );
+    let state = headless_state(&bbs, "Zed");
+    assert!(
+        state["wait_request"].is_null() && state["held"].is_null(),
+        "{state}"
+    );
+}
+
+#[test]
+fn headless_goal_wait_ends_when_the_agent_replaces_its_request() {
+    let (bbs, _run) = goal_runner("goal-wait-replaced", "wait1h,complete", 50);
+    bbs.ok(&["headless", "goal", "Zed", "set", "Answer the question"]);
+    wait_goal_status(&bbs, "waiting");
+    let id = wait_request(&bbs);
+    let tz = headless_state(&bbs, "Zed")["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    bbs.ok(&[
+        "--token",
+        &tz,
+        "blocker",
+        "put",
+        "--replaces",
+        &id,
+        "Something else?",
+    ]);
+    // The next mail or turn notices; the owner's message brings mail.
+    bbs.ok(&["send", "--to", "Zed", "hello"]);
+    wait_goal_status(&bbs, "complete");
+    let prompts = goal_prompts(&bbs);
+    assert!(
+        prompts
+            .iter()
+            .any(|p| p.starts_with("[bbs goal · wait ended")
+                && p.contains(
+                    "Zed cancelled the goal wait request. Continue toward the objective."
+                )),
+        "{prompts:#?}"
+    );
+    assert!(headless_state(&bbs, "Zed")["wait_request"].is_null());
+    // The agent's own blocker stays open.
+    assert_eq!(blocker_json(&bbs, &id)["current"]["status"], "open");
+}
+
+#[test]
+fn headless_goal_approved_wait_goes_on_and_a_pause_cancels_a_request() {
+    let (bbs, _run) = goal_runner("goal-wait-approve", "wait1h,wait1h", 50);
+    bbs.ok(&["headless", "goal", "Zed", "set", "Answer the question"]);
+    wait_goal_status(&bbs, "waiting");
+    let id = wait_request(&bbs);
+    bbs.ok(&["blocker", "answer", &id, "--select", "approve"]);
+    wait_request_gone(&bbs);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(goal_status(&bbs).as_deref(), Some("waiting"));
+    assert_eq!(goal_prompts(&bbs).len(), 1, "{:#?}", goal_prompts(&bbs));
+    // The human resumes the goal; its next wait asks again, and pausing the
+    // goal takes that request out of the queue.
+    bbs.ok(&["headless", "goal", "Zed", "resume"]);
+    eventually("the second wait request", || {
+        let next = headless_state(&bbs, "Zed")["wait_request"]["root"].as_i64()?;
+        (next.to_string() != id).then_some(next.to_string())
+    });
+    let second = wait_request(&bbs);
+    bbs.ok(&["headless", "goal", "Zed", "pause"]);
+    wait_goal_status(&bbs, "paused");
+    wait_request_gone(&bbs);
+    assert_eq!(
+        blocker_json(&bbs, &second)["current"]["status"],
+        "cancelled"
+    );
+    assert_eq!(goal_prompts(&bbs).len(), 2, "{:#?}", goal_prompts(&bbs));
+}
+
 #[test]
 fn headless_goal_expires_at_its_deadline_and_a_later_one_resumes_it() {
     let (bbs, _run) = goal_runner("goal-deadline", "wait1h,complete", 0);

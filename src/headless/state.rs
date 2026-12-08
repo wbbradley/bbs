@@ -28,6 +28,13 @@ pub struct State {
     /// thread keeps the tools it started with.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub goal_tool: bool,
+    /// The open blocker that asks the human about a long goal wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_request: Option<super::goal::WaitRequest>,
+    /// Mail the runner keeps from the agent: the answer or cancel notice of a
+    /// wait request, which reaches the agent as a goal prompt instead.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<i64>,
 }
 
 pub struct AgentDir {

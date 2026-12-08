@@ -290,7 +290,7 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                 token.clone(),
                 share_warn.clone(),
             );
-            let _ = reports.send(state.goal.as_ref().map(Goal::report));
+            let _ = reports.send(goal_report(&state));
             (Some(reports), Some(task))
         } else {
             (None, None)
@@ -315,6 +315,10 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
     )
     .await
     {
+        goal_changed(&state, &agent_dir, &mut log, goal_reports.as_ref());
+    }
+    // So may the wait request, or the goal moved on from it.
+    if sync_wait_request(&mut state, &agent, &config, dir, &token, &mut log).await {
         goal_changed(&state, &agent_dir, &mut log, goal_reports.as_ref());
     }
     let mut delivery =
@@ -485,6 +489,7 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                 Some(Ok(mut batch)) => {
                     received_through = batch.iter().map(|m| m.id).max().unwrap_or(0).max(received_through);
                     batch.retain(|m| !taken.remove(&m.id));
+                    drop_held(&mut state.held, &mut batch);
                     // Control messages act now and are not prompts. The server
                     // accepts them only from the agent's owner.
                     for message in &batch {
@@ -538,6 +543,11 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                     if !batch.is_empty() {
                         goal_dirty |= check_blocker(&mut state.goal, &config, dir, &token, received_through, &mut taken, &mut queue, &mut log).await;
                     }
+                    // A wait request's answer arrives as mail too, and the
+                    // controls above may have ended the wait it asks about.
+                    goal_dirty |= sync_wait_request(&mut state, &agent, &config, dir, &token, &mut log).await;
+                    drop_held(&mut state.held, &mut batch);
+                    drop_held(&mut state.held, &mut queue);
                     if goal_dirty {
                         goal_changed(&state, &agent_dir, &mut log, goal_reports.as_ref());
                     }
@@ -601,6 +611,11 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                 // The blocker may have closed during the turn, before the
                 // block took effect, or the agent cancelled it itself.
                 if check_blocker(&mut state.goal, &config, dir, &token, received_through, &mut taken, &mut queue, &mut log).await {
+                    goal_changed(&state, &agent_dir, &mut log, goal_reports.as_ref());
+                }
+                // The agent may have asked for a long wait, or ended one.
+                if sync_wait_request(&mut state, &agent, &config, dir, &token, &mut log).await {
+                    drop_held(&mut state.held, &mut queue);
                     goal_changed(&state, &agent_dir, &mut log, goal_reports.as_ref());
                 }
                 goal_prompt = false;
@@ -692,6 +707,11 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
             _ = tokio::time::sleep_until(ready_at), if throttled => {}
             _ = tokio::time::sleep_until(wake.unwrap_or(ready_at)), if wake.is_some() && turn.is_none() => {
                 if let Some(g) = state.goal.as_mut() && (g.expire() || g.wake()) {
+                    goal_changed(&state, &agent_dir, &mut log, goal_reports.as_ref());
+                }
+                // A wait that ended unanswered leaves the queue.
+                if sync_wait_request(&mut state, &agent, &config, dir, &token, &mut log).await {
+                    drop_held(&mut state.held, &mut queue);
                     goal_changed(&state, &agent_dir, &mut log, goal_reports.as_ref());
                 }
             }
@@ -854,7 +874,7 @@ fn goal_changed(
     }
     log.event("goal", goal_record(state.goal.as_ref()));
     if let Some(reports) = reports {
-        let _ = reports.send(state.goal.as_ref().map(Goal::report));
+        let _ = reports.send(goal_report(state));
     }
 }
 
@@ -1009,6 +1029,243 @@ async fn check_blocker(
         queue.push(mail);
     }
     resumed
+}
+
+/// The most held message IDs kept. Mail held before a restart may already
+/// have been delivered, so its ID stays until it falls off the end.
+const MAX_HELD: usize = 32;
+
+/// Keep the human's wait request in step with the goal (DESIGN.md, "Goal
+/// wait approval"): file it when a wait needs approval, replace it when the
+/// agent asks for another, cancel it when the wait stops applying, and apply
+/// the human's answer or cancel. Returns whether the state changed. A failed
+/// call is logged and leaves the rest for the next mail, turn or wake.
+async fn sync_wait_request(
+    state: &mut State,
+    agent: &str,
+    config: &Config,
+    dir: &Path,
+    token: &str,
+    log: &mut Log,
+) -> bool {
+    let wanted = state
+        .goal
+        .as_ref()
+        .is_some_and(|g| g.needs_approval().is_some());
+    if state.wait_request.is_none() && !wanted {
+        return false;
+    }
+    let mut changed = false;
+    let settle = async {
+        let caller = Caller {
+            token: Some(token.to_string()),
+            ..Default::default()
+        };
+        let mut backend = Backend::open(config, dir, caller).await?;
+        settle_wait_request(state, agent, &mut backend, &mut changed).await
+    };
+    let failed = match tokio::time::timeout(BLOCKER_CHECK_TIMEOUT, settle).await {
+        Ok(Ok(())) => None,
+        Ok(Err(err)) => Some(format!("{err:#}")),
+        Err(_) => Some("timed out".to_string()),
+    };
+    if let Some(err) = failed {
+        let message = format!("goal wait request: {err}");
+        log.event("warning", json!({ "message": message }));
+    }
+    changed
+}
+
+async fn settle_wait_request(
+    state: &mut State,
+    agent: &str,
+    backend: &mut Backend,
+    changed: &mut bool,
+) -> Result<()> {
+    // Each pass takes one step: a close, then a new request, needs two.
+    for _ in 0..4 {
+        let want = state.goal.as_ref().and_then(|g| {
+            let (from, wake_at) = g.needs_approval()?;
+            let body = g.request_body(agent)?;
+            Some((g.set_at.clone(), wake_at.to_string(), from, body))
+        });
+        let Some(request) = state.wait_request.clone() else {
+            let Some((goal, wake_at, from, body)) = want else {
+                return Ok(());
+            };
+            let id = put_wait_request(backend, body, None, from, &wake_at).await?;
+            state.wait_request = Some(goal::WaitRequest {
+                root: id,
+                version: id,
+                goal,
+                wake_at,
+            });
+            *changed = true;
+            return Ok(());
+        };
+        let version = blocker_version(backend, request.version).await?;
+        if version.status() != proto::BlockerStatus::BlockerOpen {
+            *changed |= close_wait_request(state, &request, &version);
+            continue;
+        }
+        match want {
+            Some((goal, wake_at, _, _)) if goal == request.goal && wake_at == request.wake_at => {
+                return Ok(());
+            }
+            // Another wait of the same goal: the new request keeps the
+            // old one's place in the queue.
+            Some((goal, wake_at, from, body)) if goal == request.goal => {
+                let id =
+                    put_wait_request(backend, body, Some(request.version), from, &wake_at).await?;
+                state.wait_request = Some(goal::WaitRequest {
+                    root: request.root,
+                    version: id,
+                    goal,
+                    wake_at,
+                });
+                *changed = true;
+                // The old request may have closed just before the replace;
+                // then its answer applies, and a denial ends the new wait.
+                let old = blocker_version(backend, request.version).await?;
+                if matches!(
+                    old.status(),
+                    proto::BlockerStatus::BlockerAnswered | proto::BlockerStatus::BlockerCancelled
+                ) {
+                    let current = state.wait_request.take();
+                    close_wait_request(state, &request, &old);
+                    state.wait_request = current;
+                }
+            }
+            _ => {
+                let cancel = backend
+                    .cancel_blocker(proto::CancelBlockerRequest {
+                        id: request.version,
+                        request_key: format!("goal-wait-cancel:{}", request.version),
+                    })
+                    .await;
+                match cancel {
+                    Ok(_) => {
+                        state.wait_request = None;
+                        *changed = true;
+                    }
+                    // Refused because the human answered first: the next pass
+                    // applies the answer.
+                    Err(err) => {
+                        let again = blocker_version(backend, request.version).await?;
+                        if again.status() == proto::BlockerStatus::BlockerOpen {
+                            return Err(err);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// File or replace the wait request; its new version's ID.
+async fn put_wait_request(
+    backend: &mut Backend,
+    body: String,
+    replaces: Option<i64>,
+    from: chrono::DateTime<chrono::Utc>,
+    wake_at: &str,
+) -> Result<i64> {
+    let option = |id: &str, label: &str| proto::BlockerOption {
+        id: id.into(),
+        label: label.into(),
+        detail: None,
+    };
+    let mut request = proto::PutBlockerRequest {
+        body,
+        replaces,
+        request_key: format!(
+            "goal-wait:{}:{wake_at}:{}",
+            from.timestamp(),
+            replaces.unwrap_or(0)
+        ),
+        choices: Some(proto::BlockerChoices {
+            mode: proto::BlockerChoiceMode::BlockerSelectOne.into(),
+            options: vec![option(goal::APPROVE, "Approve"), option(goal::DENY, "Deny")],
+            min: None,
+            max: None,
+        }),
+        ..Default::default()
+    };
+    let mut put = backend.put_blocker(request.clone()).await?;
+    let replayed = put.blocker.as_ref().filter(|_| put.replayed);
+    if let Some(old) = replayed.filter(|b| b.status() != proto::BlockerStatus::BlockerOpen) {
+        // The same wait was asked about before, and that request is closed.
+        request.request_key.push_str(&format!(":{}", old.id));
+        put = backend.put_blocker(request).await?;
+    }
+    put.blocker
+        .map(|b| b.id)
+        .context("the server returned no blocker")
+}
+
+/// One version of a blocker, with its own status and outcome.
+async fn blocker_version(backend: &mut Backend, id: i64) -> Result<proto::Blocker> {
+    backend
+        .get_blocker(proto::GetBlockerRequest {
+            id,
+            limit: Some(1),
+            ..Default::default()
+        })
+        .await?
+        .blocker
+        .context("the server returned no blocker")
+}
+
+/// The wait request's version closed, or the agent replaced it: forget
+/// the request, apply its outcome to the goal, and hold the mail that told
+/// the agent. Returns whether the state changed (always: the request goes).
+fn close_wait_request(
+    state: &mut State,
+    request: &goal::WaitRequest,
+    version: &proto::Blocker,
+) -> bool {
+    state.wait_request = None;
+    let outcome = version.outcome.as_ref();
+    if let Some(id) = outcome.and_then(|o| o.message_id) {
+        state.held.push(id);
+        let over = state.held.len().saturating_sub(MAX_HELD);
+        state.held.drain(..over);
+    }
+    let answer = outcome.and_then(goal::Answer::of);
+    if let (Some(g), Some(answer)) = (state.goal.as_mut(), answer) {
+        g.answered(request, answer);
+    }
+    true
+}
+
+/// Drop held mail from `mail`, and forget each held ID once its mail is seen.
+fn drop_held(held: &mut Vec<i64>, mail: &mut Vec<proto::Message>) {
+    mail.retain(|m| match held.iter().position(|id| *id == m.id) {
+        Some(i) => {
+            held.remove(i);
+            false
+        }
+        None => true,
+    });
+}
+
+/// The goal's report. An open wait request shows in the reason, since the
+/// server takes a blocker only on a blocked goal.
+fn goal_report(state: &State) -> Option<proto::GoalReport> {
+    let goal = state.goal.as_ref()?;
+    let mut report = goal.report();
+    if let Some(r) = &state.wait_request
+        && goal.status == goal::Status::Waiting
+        && r.goal == goal.set_at
+        && goal.wake_at.as_deref() == Some(r.wake_at.as_str())
+    {
+        report.reason = format!(
+            "waiting for approval on blocker #{}: {}",
+            r.root, goal.reason
+        );
+    }
+    Some(report)
 }
 
 /// Apply the agent's updates when a turn ends; then, when its prompt carried

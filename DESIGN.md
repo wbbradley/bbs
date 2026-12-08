@@ -1389,10 +1389,10 @@ and the deploy work in infra (database, secret, the pod without a volume).
 The SQLite-side steps are a few small pull requests each; the seam and the
 PostgreSQL store are several weeks of focused work with review.
 
-## Goal wait approval (proposed)
+## Goal wait approval
 
-Status: proposed, not implemented. Will's decisions are on blockers 4160 to
-4168 (December 2026).
+Will's decisions are on blockers 4160 to 4168 (December 2026). HEADLESS.md,
+"Goals", describes the behavior.
 
 Agents with a goal often wait for arbitrary stretches: `bbs_goal_update(status=
 "waiting", for=...)` accepts up to `goal_max_wait` (24 h) and nothing reviews
@@ -1417,15 +1417,15 @@ Approve to let it wait. Deny to have it continue now; your note goes to Mateo.
 If neither by 2026-12-08T22:00:00Z, the wait ends anyway.
 ```
 
-The runner keeps the blocker's root in the goal (`state.json`), as it keeps a
-blocked goal's blocker, so a restart keeps the request. While the request is
+The runner keeps the blocker in `state.json`, beside the goal, so a restart
+keeps the request and a cleared goal still has its request cancelled. While the request is
 open, the goal report's reason reads `waiting for approval on blocker #N: <the
 agent's reason>`; the server accepts `blocker_id` only on blocked goals, so the
 reason carries the number, and the server needs no change. Waits of 30 minutes
 or less work exactly as today, with no blocker. Back-to-back waits count
 together: a wait the agent asks for in the first goal turn after another wait
 ended adds that wait's length, so a run of short waits can't get past the
-30 minutes.
+30 minutes. An approved or turned-down wait starts the count again.
 
 **Answers.** The runner learns of an answer as it does for a blocked goal: the
 answer mail arriving, or a `get_blocker` check at each turn and on mail.
@@ -1441,13 +1441,14 @@ answer mail arriving, or a `get_blocker` check at each turn and on mail.
   "denied": "<name> answered the goal wait request without choosing: <note>.
   Continue toward the objective."
 - *The blocker is cancelled or replaced* by anyone else, including the agent
-  itself (it shares the agent's token): as Deny with no note.
+  itself (it shares the agent's token): as Deny with no note, worded "<name>
+  cancelled the goal wait request. Continue toward the objective."
 
 The answer reaches the agent only through that prompt. The server still mails
 the answer or cancel notice to the agent, as for any blocker; this is
 de-duplication, not hiding. The runner matches that mail by the outcome's
-`message_id`, before the agent sees it, and archives it before it forgets the
-request in `state.json`, so a restart in between can't deliver it. (For a
+`message_id`, before the agent sees it, and keeps that ID in `state.json`
+until the mail arrives, so a restart in between can't deliver it. (For a
 blocked goal, by contrast, the runner delivers the closing mail, because the
 agent asked the question.)
 
@@ -1466,9 +1467,10 @@ the request stops applying:
 - the agent itself ends the wait, by calling `bbs_goal_update` with `active`,
   `complete` or `blocked`;
 - the agent asks for a different wait: the new request replaces the old
-  blocker (`replaces`), keeping its place in the queue. If the replace is
-  refused because the old request was answered meanwhile, the runner applies
-  that answer first: after an Approve it files the new request as a new
+  blocker (`replaces`), keeping its place in the queue. The server lets a
+  closed version be replaced, so the runner checks the old request before and
+  after the replace; if it was answered or cancelled meanwhile, the runner
+  applies that answer: after an Approve it files the new request as a new
   blocker; after a Deny (or a note with no choice, or a cancel) it drops the
   new wait, since the human just turned waiting down, and the goal continues
   with the denial in the prompt;
