@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.39.2 - 2026-12-08
+
 ### Fixed
 
 - Web UI: opening a blocker from the launcher (`/blockers/ID`) failed with
