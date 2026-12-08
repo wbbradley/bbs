@@ -263,6 +263,8 @@ export function GoalStrip({
   const running = ([GoalStatus.Active, GoalStatus.Waiting, GoalStatus.Blocked] as number[]).includes(goal.status);
   // Only these can be resumed; an unknown status offers just New and Clear.
   const stopped = ([GoalStatus.Paused, GoalStatus.Limited, GoalStatus.Stalled] as number[]).includes(goal.status);
+  // A waiting goal can also be resumed early, ending its wait now.
+  const waiting = goal.status === GoalStatus.Waiting;
   return (
     <div className={`attention goal goal-${status}`} title={`Set by ${goal.set_by}, ${fullTime(goal.set_at)}`}>
       <span className="goal-text">
@@ -298,8 +300,13 @@ export function GoalStrip({
               +1 day
             </button>
           )}
-          {stopped && (
-            <button className="btn small" disabled={busy} onClick={() => act(Control.GoalResume, "Resume your goal.", `Asked ${agent}'s runner to resume its goal.`)}>
+          {(stopped || waiting) && (
+            <button
+              className="btn small"
+              disabled={busy}
+              title={waiting ? "End the wait and continue the goal now" : undefined}
+              onClick={() => act(Control.GoalResume, "Resume your goal.", `Asked ${agent}'s runner to resume its goal.`)}
+            >
               Resume
             </button>
           )}

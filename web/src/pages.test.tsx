@@ -14,7 +14,7 @@ import { AgentsPage } from "./pages/Agents";
 import { Conversation } from "./pages/Conversation";
 import { useBoard } from "./store";
 import { Board, ADA, INFO } from "./test/setup";
-import { BlockerStatus, type Agent, type Blocker, type Message, type ServerInfo } from "./types";
+import { BlockerStatus, GoalStatus, type Agent, type Blocker, type Message, type ServerInfo } from "./types";
 import { useState } from "react";
 
 const mail = (id: number, from: string, to: string, extra: Partial<Message> = {}): Message => ({
@@ -284,6 +284,19 @@ describe("goals", () => {
     expect(screen.getByText("Asked Mateo's runner to pause its goal.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     expect(api.take("send").req).toMatchObject({ to: "Mateo", control: 6 });
+    // Blocked on a blocker: answering it resumes the goal, so no Resume.
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
+  it("offer resume while waiting, which ends the wait now", async () => {
+    const wake = new Date(Date.now() + 3_600_000).toISOString();
+    await page({ ...mateo, goal: { ...goal, status: GoalStatus.Waiting, wake_at: wake, reason: "CI runs at 0800Z" } } as Agent);
+    expect(document.querySelector(".attention.goal")!.textContent).toContain("goal · waiting");
+    expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy();
+    const resume = screen.getByRole("button", { name: "Resume" });
+    expect(resume.getAttribute("title")).toBe("End the wait and continue the goal now");
+    fireEvent.click(resume);
+    expect(api.take("send").req).toMatchObject({ to: "Mateo", control: 5 });
   });
 
   it("offer resume once stopped, and no controls to others", async () => {

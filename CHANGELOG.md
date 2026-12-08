@@ -8,6 +8,13 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Changed
+
+- Web UI: the goal strip offers Resume for a waiting goal too, beside Pause.
+  Resuming a waiting goal (from the web or `bbs headless goal <agent> resume`)
+  already ended the wait; the runner's next goal prompt now also says what the
+  agent was waiting for and that the owner resumed it early.
+
 ## 0.39.2 - 2026-12-08
 
 ### Fixed

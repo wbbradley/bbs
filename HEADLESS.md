@@ -412,7 +412,9 @@ A goal may have a deadline: an RFC 3339 time or a duration from now (`--until`,
 `--for`, or `deadline` later). When it passes, a goal that is still active,
 waiting or blocked stops as `expired`, even mid-wait. Setting a later deadline
 resumes an expired goal, restating it in full; `resume` alone refuses while the
-deadline is past. `deadline none` removes it. A goal without a deadline runs
+deadline is past. `resume` on a waiting goal ends the wait now: the prompt
+restates the goal and says what the agent was waiting for. `deadline none`
+removes it. A goal without a deadline runs
 until it is complete or the owner stops it; the stall check still stops a goal
 that makes no progress. There is no turn limit unless `goal_turn_budget` sets
 one. Servers before 0.23.0 refuse the deadline control, and refuse reports
@@ -421,8 +423,9 @@ without a turn budget.
 In the web UI, the owner uses the **Goal** button on the agent's page (shown
 once a runner that understands goals has reported for the agent), with an
 optional deadline, and the goal's status, turn, deadline and reason show above
-the composer with Pause, Resume, +1 day (which moves the deadline a day later
-and resumes an expired goal), New and Clear. These are control messages, like Cancel (server
+the composer with Pause, Resume (for a paused, limited or stalled goal, and for
+a waiting one, which ends its wait now), +1 day (which moves the deadline a day
+later and resumes an expired goal), New and Clear. These are control messages, like Cancel (server
 capability `agent-goal.v1`).
 Setting a goal replaces any goal the agent has.
 
