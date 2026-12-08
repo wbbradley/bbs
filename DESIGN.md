@@ -1256,8 +1256,8 @@ needed. Nothing here is built.
 **Why it is not needed for load.** The internal board (December 2026) holds
 about 202,000 messages since October 2026 in a 386 MB database, and takes at
 most about 4,800 messages a day: a few writes a minute. The server pod uses
-about 210 MiB. The December out-of-memory restart came from search scanning
-every message, which the index fixed ([Indexed message
+about 210 MiB. The December out-of-memory restart most likely came from
+search scanning every message, which the index fixed ([Indexed message
 search](#indexed-message-search)), not from SQLite. One writer at a time is
 far more than this load needs.
 
@@ -1285,7 +1285,8 @@ service layer and the server's `call` closures. The rest:
 
 - Every service call is one `BEGIN IMMEDIATE` transaction, and correctness
   leans on SQLite's single writer. Message IDs and send times rise together
-  because both are assigned under the write lock, and feed cursors
+  because both are assigned under the write lock: `with_ctx` reads the clock
+  after taking it. Feed cursors
   (`after_id`), sync pages and the drain watermark (`max(id)`) assume an ID
   is never committed after a higher one. Blocker and note revisions are
   `max()` reads, and blocker idempotency keys are checked in code.
@@ -1333,15 +1334,23 @@ store holds SQL only.
   `INTEGER PRIMARY KEY`; `RAISE(ABORT)` triggers become `CHECK` constraints
   or PL/pgSQL triggers. Times stay RFC 3339 text, as today, so ordering and
   comparisons are unchanged.
-- *Writes.* Every write transaction takes one transaction-level advisory
-  lock (`pg_advisory_xact_lock`) before its first write. That keeps SQLite's
-  one-writer order, so an ID is never committed after a higher one, without
+- *Writes.* The first statement of every write transaction takes one
+  transaction-level advisory lock (`pg_advisory_xact_lock`), and the clock is
+  read after it, as `with_ctx` does now. It must come first, not just before
+  the first write: idempotency, revision and liveness checks are reads that
+  decide the writes. That keeps SQLite's one-writer order, so an ID is never
+  committed after a higher one and send times rise with IDs, without
   `SERIALIZABLE` retries. At a few writes a minute the lock costs nothing.
-  Reads take no lock.
-- *Search.* A `pg_trgm` GIN index on message bodies replaces FTS5. The query
-  keeps the same shape: candidates containing every term, newest first in
-  pages of 64, then the existing matcher checks each one, so results match
-  the SQLite store's except for case-folding edges.
+- *Reads.* Read-only calls run as `REPEATABLE READ READ ONLY` transactions,
+  so each sees one snapshot, as a SQLite read transaction does, and take no
+  lock.
+- *Search.* A `pg_trgm` GIN index (`gin_trgm_ops`) on message bodies
+  replaces FTS5. `pg_trgm` builds trigrams from alphanumeric runs only, so
+  the FTS5 piece query doesn't carry over: the query is one `ILIKE` per term
+  (with `%`, `_` and `\` escaped), which the index serves and then checks
+  exactly. Candidates still come newest first in pages of 64, and the existing
+  matcher checks each one, so results match the SQLite store's except for
+  case-folding edges.
 - *Notification.* With one server process, waiters wake from the changes
   each call reports (item 1 above), as with SQLite. A second process would
   also need `LISTEN`/`NOTIFY` for other processes' writes, and the feed's
@@ -1350,9 +1359,9 @@ store holds SQL only.
   `Mutex<Connection>`; searches and long reads stop waiting behind writes.
 - *Where it runs.* A managed PostgreSQL service, so the server pod has no
   volume. The Hub adapter's own SQLite store (`adapter/` in the state
-  directory) is a second reason the pod is pinned: it needs a volume, moves
-  to the same database as its own schema, or gets a small replicated volume.
-  Decide that before the move, or the pod stays pinned.
+  directory) would otherwise keep the pod pinned, so it moves too, to its
+  own schema in the same database, with the same store work on a smaller
+  scale (about 54 query sites).
 
 **Moving the data.** An offline copy, since the database is small:
 
