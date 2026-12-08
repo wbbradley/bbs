@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.40.0 - 2026-12-08
+
 ### Added
 
 - `bbs headless run`: a goal wait longer than 30 minutes now goes to the
