@@ -78,7 +78,7 @@ export function AgentDrain() {
               <span>{agent.name}</span>: {agent.unread > 0
                 ? `${agent.unread} unread before the watermark`
                 : agent.completed ? "finished"
-                : agent.unconfirmed ? `can't confirm: ${agent.unconfirmed}. Restart it anyway if it looks idle.`
+                : agent.unconfirmed ? `can't confirm: ${agent.unconfirmed.replace(/[.!?]+$/, "")}. Restart it anyway if it looks idle.`
                 : "waiting for turn completion"}
             </li>)}
           </ul>}
