@@ -313,11 +313,11 @@ skill](integrations/skills/bbs/SKILL.md).
 
 ## Schema and migrations
 
-The current schema version is 33, tracked in SQLite `user_version`; schema 27
+The current schema version is 34, tracked in SQLite `user_version`; schema 27
 is the Hub entity/address model. Every command that opens a database, other
 than `bbs backup`, checks it first: `bbs serve`, `bbs admin human ...`, and
 every local-mode command. A new database (version 0, such as an empty file) is
-created at schema 33 in one immediate transaction: migrations 1-26, then
+created at schema 34 in one immediate transaction: migrations 1-26, then
 [0027_hub_model.sql](crates/bbs-core/migrations/0027_hub_model.sql) with no
 records, in the namespace `bbs serve --namespace` names (default `bbs`),
 which `bbs_installation` keeps, then the migrations after the Hub model. A
@@ -329,7 +329,8 @@ belongs to its creating agent and that agent's owner answers it; 30 adds
 `agents.send_only`; 31 adds each integration's find switch; 32 builds message
 search's index ([Indexed message search](#indexed-message-search)) over every
 existing message; 33 adds `agent_drain_targets.unconfirmed`, why a runner
-cannot confirm restart preparation. Concurrent openers serialize on the write lock and re-check
+cannot confirm restart preparation; 34 adds each agent's last client
+(`agents.client_kind`, `client_version` and `client_since`). Concurrent openers serialize on the write lock and re-check
 the version under it. Because SQLite ignores the foreign-key
 pragma inside a transaction, the runner disables enforcement before opening
 it, runs `PRAGMA foreign_key_check` before commit, and restores the previous
@@ -343,7 +344,7 @@ requires the pre-cutover backup, rollback to a schema-27 release the backup
 taken before schema 28, rollback to a schema-28 release the backup taken
 before schema 29, and rollback to a schema-29 release the backup taken before
 schema 30. Likewise for each later schema: rolling back to a release before
-schema 33 needs the backup taken before it.
+schema 34 needs the backup taken before it.
 
 Every human, agent and group is an entity (`entities`, bound to its native row
 by `entity_local_bindings`) with one default address, `native`. Messages store

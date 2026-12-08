@@ -306,6 +306,7 @@ export function BoardProvider({
           goal: s.goal !== undefined ? s.goal : a.goal,
           goal_reported_at: s.goal_reported_at !== undefined ? s.goal_reported_at : a.goal_reported_at,
           turn_event: s.turn_event !== undefined ? s.turn_event : a.turn_event,
+          client: s.client !== undefined ? s.client : a.client,
         };
       }),
     [listed, summaries],

@@ -50,12 +50,14 @@ pub const CAPABILITIES: &[&str] = &[
     "find.v1",
     "reply-mailboxes.v1",
     "blocker-search.v1",
+    "agent-client.v1",
 ];
 /// The most bytes of capability names a ServerInfo may list, together.
 const MAX_CAPABILITY_BYTES: usize = 8192;
 const MAX_METADATA_BYTES: usize = 1024;
 const MAX_VERSION_BYTES: usize = 128;
 const REQUEST_KEYS: &[&str] = &[
+    "bbs-client-kind",
     "bbs-client-version",
     "bbs-protocol-epoch",
     "bbs-required-capabilities",
@@ -204,6 +206,11 @@ impl Policy {
                 }
             }
         }
+        if get("bbs-client-kind")?.is_some_and(|kind| !CLIENT_KINDS.contains(&kind)) {
+            return Err(Status::invalid_argument(
+                "bbs-client-kind must be headless or cli",
+            ));
+        }
         let version = get("bbs-client-version")?
             .map(parse_version)
             .transpose()
@@ -267,11 +274,34 @@ fn valid_capability(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
 }
 
+/// The kinds of client an agent can call with: a `bbs headless run` runner
+/// and anything it started, or anything else.
+pub const HEADLESS: &str = "headless";
+pub const CLI: &str = "cli";
+const CLIENT_KINDS: &[&str] = &[HEADLESS, CLI];
+
+/// This process's client kind, which the CLI sets once at startup; none for
+/// other clients, such as the server's own.
+static CLIENT_KIND: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// This process's client kind, once set.
+pub fn client_kind() -> Option<&'static str> {
+    CLIENT_KIND.get().copied()
+}
+
+/// Set this process's client kind; the first call wins.
+pub fn set_client_kind(kind: &'static str) {
+    let _ = CLIENT_KIND.set(kind);
+}
+
 pub fn client_metadata(metadata: &mut MetadataMap, capabilities: &[&str]) {
     metadata.insert(
         "bbs-client-version",
         MetadataValue::from_static(release::VERSION),
     );
+    if let Some(kind) = CLIENT_KIND.get() {
+        metadata.insert("bbs-client-kind", MetadataValue::from_static(kind));
+    }
     metadata.insert("bbs-protocol-epoch", MetadataValue::from_static(EPOCH_TEXT));
     if !capabilities.is_empty() {
         metadata.insert(
@@ -350,9 +380,16 @@ mod tests {
         let valid = || {
             let mut m = MetadataMap::new();
             client_metadata(&mut m, CAPABILITIES);
+            m.insert("bbs-client-kind", MetadataValue::from_static(HEADLESS));
             m
         };
         policy.validate(&valid()).unwrap();
+        let mut unknown_kind = valid();
+        unknown_kind.insert("bbs-client-kind", "robot".parse().unwrap());
+        assert_eq!(
+            policy.validate(&unknown_kind).unwrap_err().code(),
+            tonic::Code::InvalidArgument
+        );
         assert_eq!(EPOCH_TEXT, EPOCH.to_string());
         assert_eq!(proto::bbs_server::SERVICE_NAME, format!("{PACKAGE}.Bbs"));
         // Epoch 2 clients predate the Hub model and stop here.

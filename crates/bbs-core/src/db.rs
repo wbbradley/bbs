@@ -62,6 +62,7 @@ const POST_HUB_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0031_integration_find.sql"),
     include_str!("../migrations/0032_message_search_index.sql"),
     include_str!("../migrations/0033_drain_unconfirmed.sql"),
+    include_str!("../migrations/0034_agent_client.sql"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +115,57 @@ pub struct AgentRow {
     pub turn_event: Option<String>,
     /// Whether its owner marked it send-only.
     pub send_only: bool,
+    /// The client it last called with: kind, version and since when.
+    pub client: Option<AgentClient>,
+}
+
+/// The kind (`headless` or `cli`) and version of the client an agent last
+/// called with, and when it started calling with that one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentClient {
+    pub kind: String,
+    pub version: String,
+    pub since: String,
+}
+
+fn agent_client(
+    kind: Option<String>,
+    version: Option<String>,
+    since: Option<String>,
+) -> Option<AgentClient> {
+    Some(AgentClient {
+        kind: kind?,
+        version: version.unwrap_or_default(),
+        since: since.unwrap_or_default(),
+    })
+}
+
+/// Set when an agent's client changed, so the server wakes watchers; the
+/// server takes it after each call on its one connection.
+static CLIENT_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether an agent's client changed since the last call.
+pub fn take_client_changed() -> bool {
+    CLIENT_CHANGED.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Record the client an agent called with; writes only when it differs.
+pub fn note_agent_client(
+    conn: &Connection,
+    id: i64,
+    kind: &str,
+    version: &str,
+    now: &str,
+) -> Result<()> {
+    let changed = conn.execute(
+        "UPDATE agents SET client_kind = ?2, client_version = ?3, client_since = ?4
+         WHERE id = ?1 AND (client_kind IS NOT ?2 OR client_version IS NOT ?3)",
+        params![id, kind, version, now],
+    )?;
+    if changed > 0 {
+        CLIENT_CHANGED.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -877,7 +929,7 @@ pub fn list_agents(conn: &Connection, include_retired: bool) -> Result<Vec<Agent
                 (SELECT event FROM activity
                  WHERE agent_id = a.id AND event IN ('prompt', 'steer', 'tool', 'thought', 'text', 'turn_end', 'turn_error', 'cancel', 'stop')
                  ORDER BY id DESC LIMIT 1),
-                a.send_only
+                a.send_only, a.client_kind, a.client_version, a.client_since
          FROM agents a
          LEFT JOIN agent_owners o ON o.agent_id = a.id
          LEFT JOIN humans h ON h.id = o.human_id
@@ -905,6 +957,7 @@ pub fn list_agents(conn: &Connection, include_retired: bool) -> Result<Vec<Agent
                 goal_reported_at: r.get(14)?,
                 turn_event: r.get(15)?,
                 send_only: r.get(16)?,
+                client: agent_client(r.get(17)?, r.get(18)?, r.get(19)?),
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -2063,6 +2116,7 @@ pub struct AgentSummary {
     /// steer, tool, thought, text, turn_end, turn_error, cancel or stop); None
     /// when there is none.
     pub turn_event: Option<String>,
+    pub client: Option<AgentClient>,
 }
 
 /// Unread mail through the human's inbox index; unseen activity per live
@@ -2082,6 +2136,7 @@ static AGENT_SUMMARIES: LazyLock<String> = LazyLock::new(|| {
         summaries AS MATERIALIZED (
             SELECT g.id AS agent_id, g.name, coalesce(u.n, 0) AS unread, u.oldest AS unread_oldest,
                    g.effort, g.effort_reported_at, g.focused_at, g.goal, g.goal_reported_at,
+                   g.client_kind, g.client_version, g.client_since,
                    (SELECT count(*) FROM activity act
                     WHERE act.agent_id = g.id AND act.id > coalesce(s.seen_id, 0)) AS unseen,
                    -- Ids grow with arrival, so the first unseen is the oldest.
@@ -2109,7 +2164,8 @@ static AGENT_SUMMARIES: LazyLock<String> = LazyLock::new(|| {
             WHERE g.retired_at IS NULL)
         SELECT name, unread, unread_oldest, unseen, unseen_oldest, last_sent, effort,
                effort_reported_at, human_conversation, agent_id, focused_at, goal,
-               goal_reported_at, turn_event FROM summaries
+               goal_reported_at, turn_event, client_kind, client_version, client_since
+        FROM summaries
         ORDER BY lower(name)",
         address_sql(EntityKind::Human, "?1"),
         address_sql(EntityKind::Agent, "g.id"),
@@ -2138,6 +2194,7 @@ pub fn agent_summaries(conn: &Connection, human: i64) -> Result<Vec<AgentSummary
                 goal: r.get(11)?,
                 goal_reported_at: r.get(12)?,
                 turn_event: r.get(13)?,
+                client: agent_client(r.get(14)?, r.get(15)?, r.get(16)?),
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -4450,6 +4507,39 @@ mod tests {
                 "{err}"
             );
         }
+    }
+
+    #[test]
+    fn an_agents_client_is_written_only_when_it_changes() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn).unwrap();
+        conn.execute(
+            "INSERT INTO agents(name, token, pwd, hostname, active_at, created_at)
+             VALUES ('Zed', 't', '/', 'h', 'x', 'x')",
+            [],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        let client = |conn: &Connection| {
+            conn.query_row(
+                "SELECT client_kind, client_version, client_since FROM agents WHERE id = ?1",
+                [id],
+                |r| Ok(agent_client(r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(client(&conn), None);
+        note_agent_client(&conn, id, "cli", "0.41.0", "t1").unwrap();
+        let first = client(&conn).unwrap();
+        assert_eq!((first.kind.as_str(), first.since.as_str()), ("cli", "t1"));
+        // The same client again keeps its since time.
+        note_agent_client(&conn, id, "cli", "0.41.0", "t2").unwrap();
+        assert_eq!(client(&conn).unwrap().since, "t1");
+        // A new kind or version starts a new one.
+        note_agent_client(&conn, id, "headless", "0.41.0", "t3").unwrap();
+        assert_eq!(client(&conn).unwrap().since, "t3");
+        note_agent_client(&conn, id, "headless", "0.41.1", "t4").unwrap();
+        assert_eq!(client(&conn).unwrap().since, "t4");
     }
 
     #[test]

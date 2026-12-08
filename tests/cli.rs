@@ -264,13 +264,13 @@ fn version_reports_identity_without_side_effects() {
             );
             assert_eq!(report["protocol"]["epoch"], 3);
             assert!(report["protocol"]["capabilities"].as_array().unwrap().len() >= 4);
-            assert_eq!(report["schema_version"], 33);
+            assert_eq!(report["schema_version"], 34);
             assert_eq!(report["config_format"], 4);
             assert!(!report["target"].as_str().unwrap().is_empty());
         } else {
             assert!(stdout.starts_with(&format!("bbs {} (", env!("CARGO_PKG_VERSION"))));
             assert!(stdout.contains("\nprotocol bbs.v2, epoch 3: "), "{stdout}");
-            assert!(stdout.contains("\nschema 33, "), "{stdout}");
+            assert!(stdout.contains("\nschema 34, "), "{stdout}");
         }
     }
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
@@ -2050,6 +2050,35 @@ fn agents_lists_status_and_scopes_visibility(mode: Mode) {
     assert_eq!(owner(&seen_by_human, &c), "-");
     assert_eq!(owner(&seen_by_human, &d), "ada");
     assert_eq!(owner(&seen_by_human, "will"), "-");
+    // CLIENT, last: the kind and version each agent last called with.
+    let client = |table: &str, name: &str| {
+        let row = table
+            .lines()
+            .find(|line| line.split_whitespace().next() == Some(name))
+            .unwrap_or_else(|| panic!("{name} missing: {table}"));
+        row.split_whitespace().last().unwrap().to_string()
+    };
+    let cli = format!("cli/{}", env!("CARGO_PKG_VERSION"));
+    assert_eq!(client(&seen_by_human, "NAME"), "CLIENT");
+    assert_eq!(client(&seen_by_human, &a), cli);
+    assert_eq!(client(&seen_by_human, "will"), "-");
+    // An agent's own commands under a headless runner count as headless.
+    let out = bbs.run_with_env(&["whoami"], "", &[("BBS_HEADLESS_TOKEN", &td)]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let listed: Vec<serde_json::Value> = bbs
+        .ok(&["agents", "--json"])
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let of = |name: &str| listed.iter().find(|v| v["name"] == name).unwrap()["client"].clone();
+    assert_eq!(of(&d)["kind"], "headless");
+    assert_eq!(of(&d)["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(of(&a)["kind"], "cli");
+    assert!(of("will").is_null());
 }
 
 fn hook(bbs: &Bbs, event: serde_json::Value) -> Option<serde_json::Value> {

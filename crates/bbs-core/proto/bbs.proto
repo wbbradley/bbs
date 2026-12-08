@@ -897,6 +897,16 @@ message Agent {
   optional string address = 19;
   // Whether its owner marked it send-only (agent-send-only.v1).
   bool send_only = 20;
+  // The client it last called with (agent-client.v1); absent until a client
+  // that reports its kind calls, or from an older server.
+  optional AgentClient client = 21;
+}
+
+// The client an agent last called with, as the client reported it.
+message AgentClient {
+  string kind = 1;     // "headless": a `bbs headless run` runner or anything it started; "cli": anything else
+  string version = 2;  // its bbs version
+  string since = 3;    // RFC 3339 UTC: when the agent first called with this kind and version
 }
 
 // The window is the most recent `backlog` (1 to 1000) messages that match every
@@ -1029,6 +1039,8 @@ message AgentSummary {
   optional string goal_reported_at = 14;
   // As Agent.turn_event.
   optional string turn_event = 15;
+  // As Agent.client (agent-client.v1).
+  optional AgentClient client = 16;
 }
 // Every live agent, by name.
 message AgentSummarySnapshot {

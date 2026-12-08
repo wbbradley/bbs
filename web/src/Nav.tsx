@@ -5,6 +5,7 @@ import { sortAgents, useBoard, type LiveAgent } from "./store";
 import { betweenTurns, FocusMark } from "./components/Focus";
 import { GoalMark } from "./components/Goal";
 import { ago, cap99, same } from "./util";
+import type { AgentClient } from "./types";
 
 /** How often the agents' ages are drawn again; nothing is asked of the server. */
 const AGE_TICK_MS = 30000;
@@ -210,7 +211,7 @@ function AgentLink({
       className={`nav-item${active ? " active" : ""}${agent.send_only ? " send-only" : ""}`}
       title={agent.send_only ? ["send-only", agent.status].filter(Boolean).join(" · ") : (agent.status ?? undefined)}
     >
-      <span className="nav-glyph agent">◆</span>
+      <span className="nav-glyph agent" title={clientTitle(agent.client)}>{clientGlyph(agent.client)}</span>
       <span className="label">
         <span className="agent">{agent.name}</span>
         {qualify && agent.owner && <span className="faint">@{agent.owner}</span>}
@@ -232,4 +233,22 @@ function AgentLink({
       )}
     </Link>
   );
+}
+
+/** The sidebar mark for how an agent runs: its last known client. */
+export const HEADLESS_GLYPH = "⚙";
+export const CLI_GLYPH = "$";
+export const UNKNOWN_GLYPH = "◆";
+
+export function clientGlyph(client: AgentClient | null | undefined): string {
+  if (client?.kind === "headless") return HEADLESS_GLYPH;
+  if (client?.kind === "cli") return CLI_GLYPH;
+  return UNKNOWN_GLYPH;
+}
+
+function clientTitle(client: AgentClient | null | undefined): string | undefined {
+  if (!client) return undefined;
+  const kind = client.kind === "cli" ? "CLI" : client.kind;
+  const since = client.since ? `, since ${new Date(client.since).toLocaleString()}` : "";
+  return `${kind}, bbs ${client.version}${since}`;
 }

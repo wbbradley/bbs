@@ -37,6 +37,24 @@ impl Cli {
         }
         self
     }
+
+    /// The kind of client the server records for an agent: a headless
+    /// runner, or anything its agent runs (which inherits the runner's
+    /// token), is headless; anything else is the CLI.
+    pub fn client_kind(&self) -> &'static str {
+        let runner = matches!(
+            &self.command,
+            Some(Command::Headless {
+                command: HeadlessCommand::Run(_)
+            })
+        );
+        let under_runner = std::env::var(crate::headless::TOKEN_ENV).is_ok_and(|t| !t.is_empty());
+        if runner || under_runner {
+            bbs_core::protocol::HEADLESS
+        } else {
+            bbs_core::protocol::CLI
+        }
+    }
 }
 
 #[derive(Subcommand, Debug)]

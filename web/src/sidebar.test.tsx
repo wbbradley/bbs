@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("./api", () => import("./test/fakeApi"));
 
 import * as api from "./test/fakeApi";
-import { Nav } from "./Nav";
+import { HEADLESS_GLYPH, Nav } from "./Nav";
 import { paths } from "./router";
 import { tallyBlockers, sortAgents, useBoard, type LiveAgent } from "./store";
 import { Board } from "./test/setup";
@@ -99,7 +99,8 @@ function Queue() {
 const rows = () =>
   [...document.querySelectorAll("a.nav-item")]
     .filter((a) => a.getAttribute("href")?.startsWith("/agents/"))
-    .map((a) => a.textContent!.replace("◆", "").trim());
+    // Without the client mark, which comes first.
+    .map((a) => a.textContent!.slice(a.querySelector(".nav-glyph")!.textContent!.length).trim());
 
 beforeEach(() => {
   api.reset();
@@ -129,6 +130,30 @@ async function show(withNav = true) {
 }
 
 describe("the sidebar's agents", () => {
+  it("mark each agent by its last known client, and follow changes from the summary stream", async () => {
+    listings(new Map([[0, page([])]]));
+    await show();
+    const glyphs = () =>
+      [...document.querySelectorAll("a.nav-item .nav-glyph.agent")].map((g) => [g.textContent, g.getAttribute("title")]);
+    // None reported yet: the plain diamond.
+    expect(glyphs().map(([g]) => g)).toEqual(["◆", "◆", "◆"]);
+    const since = "2026-10-27T11:00:00Z";
+    act(() =>
+      api.stream("summary").push({
+        agents: [
+          summary(FRANK, { client: { kind: "headless", version: "0.41.0", since } }),
+          summary(JEFE, { client: { kind: "cli", version: "0.41.0", since } }),
+          summary(ZED),
+        ],
+      }),
+    );
+    const [frank, jefe, zed] = glyphs();
+    expect(frank[0]).toBe(HEADLESS_GLYPH);
+    expect(frank[1]).toContain("headless, bbs 0.41.0, since ");
+    expect(jefe).toEqual(["$", expect.stringContaining("CLI, bbs 0.41.0")]);
+    expect(zed).toEqual(["◆", null]);
+  });
+
   it("flag only the blockers each agent opened, by its id, in alphabetical order", async () => {
     listings(
       new Map([
