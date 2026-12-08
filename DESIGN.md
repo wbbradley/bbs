@@ -1389,6 +1389,84 @@ and the deploy work in infra (database, secret, the pod without a volume).
 The SQLite-side steps are a few small pull requests each; the seam and the
 PostgreSQL store are several weeks of focused work with review.
 
+## Goal wait approval (proposed)
+
+Status: proposed, not implemented. Will's decisions are on blockers 4160 to
+4168 (December 2026).
+
+Agents with a goal often wait for arbitrary stretches: `bbs_goal_update(status=
+"waiting", for=...)` accepts up to `goal_max_wait` (24 h) and nothing reviews
+it. A wait longer than 30 minutes now needs the human's approval, through an
+ordinary blocker that the runner files. The agent's side barely changes.
+
+**Requesting.** The agent calls `bbs_goal_update(status="waiting", until|for,
+reason)` exactly as today, and gets the same reply. The runner sets the goal
+to waiting as now; mail still reaches the agent without goal prompts, and does
+not end the wait. If the wait is longer than 30 minutes, the runner also puts
+a blocker under the agent's name (`put_blocker` with its own token, so only
+its human can answer), with select-one choices Approve and Deny:
+
+```
+Mateo asks to wait on its goal until 2026-12-08T22:00:00Z (4h): waiting for
+the nightly build.
+Goal: Get the integration tests passing on main
+
+Approve to let it wait. Deny to have it continue now; your note goes to Mateo.
+If neither by 2026-12-08T22:00:00Z, the wait ends anyway.
+```
+
+The runner keeps the blocker's root in the goal (`state.json`), as it keeps a
+blocked goal's blocker, so a restart keeps the request. While the request is
+open, the goal report's reason reads `waiting for approval on blocker #N: <the
+agent's reason>`; the server accepts `blocker_id` only on blocked goals, so the
+reason carries the number, and the server needs no change. Waits of 30 minutes
+or less work exactly as today, with no blocker.
+
+**Answers.** The runner learns of an answer as it does for a blocked goal: the
+answer mail arriving, or a `get_blocker` check at each turn and on mail.
+
+- *Approve*: nothing changes and the agent is not told. It wakes at its time
+  with today's "That time has come" prompt.
+- *Deny*: the wait ends now. The goal is active, and the next prompt restates
+  it with "<name> denied the goal wait request: <note>. Continue toward the
+  objective." (without ": <note>" when there is none). `<name>` is the human
+  who answered.
+- *A note with no choice* counts as Deny, so an unclear answer leaves the agent
+  working rather than idle.
+- *The blocker is cancelled* by anyone else: as Deny with no note.
+
+The answer reaches the agent only through that prompt. The server still mails
+the answer or cancel notice to the agent, as for any blocker; the runner knows
+the request's blocker, so it holds that mail back from the agent and archives
+it, and the agent hears the answer once. (For a blocked goal, by contrast, the
+runner delivers the closing mail, because the agent asked the question.)
+
+**Expiry.** If the wait's time comes before an answer, the wait ends as today
+and the runner cancels the blocker, so it leaves the queue (shown under Closed
+as cancelled). An answer that lands in the same moment wins only if the runner
+sees it first; either way the goal is active.
+
+**Other changes while a request is open.** The runner cancels the blocker when
+the request stops applying:
+
+- the human pauses or clears the goal, or resumes it (Resume counts as Deny:
+  the prompt is the resumed-before-the-wait-ended text from #248);
+- the agent itself ends the wait, by calling `bbs_goal_update` with `active`,
+  `complete` or `blocked`;
+- the agent asks for a different wait: the new request replaces the old
+  blocker (`replaces`), keeping its place in the queue;
+- the deadline passes and the goal expires.
+
+**Unchanged.** The 24 h `goal_max_wait`, the mail note during a wait, blocked
+goals, and the tools and instructions the agent sees. Agent-facing text names
+the human rather than saying "owner".
+
+**Compatibility.** Runner-only: no server or schema change, and no new
+capability (it needs `blocker-choices.v1`, which every current server has). A
+runner from before this change keeps today's behavior. The 30-minute threshold
+is a constant; a `goal_wait_approval_over` setting can follow if a different
+value is wanted.
+
 ## Development and future directions
 
 Changes use isolated worktrees and Conventional Commits. BBS pull requests require
