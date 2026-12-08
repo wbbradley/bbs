@@ -1468,7 +1468,10 @@ the request stops applying:
 - the agent asks for a different wait: the new request replaces the old
   blocker (`replaces`), keeping its place in the queue. If the replace is
   refused because the old request was answered meanwhile, the runner applies
-  that answer first, then files the new request as a new blocker;
+  that answer first: after an Approve it files the new request as a new
+  blocker; after a Deny (or a note with no choice, or a cancel) it drops the
+  new wait, since the human just turned waiting down, and the goal continues
+  with the denial in the prompt;
 - the deadline passes and the goal expires.
 
 **Unchanged.** The 24 h `goal_max_wait`, the mail note during a wait, blocked
