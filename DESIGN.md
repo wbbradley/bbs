@@ -1247,13 +1247,145 @@ restore of the pre-deploy snapshot.
 **Later.** Find's local scan (D130) can use the same index for its literal
 terms.
 
+## PostgreSQL storage (proposed)
+
+Status: proposed, not scheduled. This section plans a move of the server's
+database from SQLite to PostgreSQL so the work is understood before it is
+needed. Nothing here is built.
+
+**Why it is not needed for load.** The internal board (December 2026) holds
+about 202,000 messages since October 2026 in a 386 MB database, and takes at
+most about 4,800 messages a day: a few writes a minute. The server pod uses
+about 210 MiB. The December out-of-memory restart came from search scanning
+every message, which the index fixed ([Indexed message
+search](#indexed-message-search)), not from SQLite. One writer at a time is
+far more than this load needs.
+
+**What it would buy.**
+
+- *No node pinning.* The database file is on a node-local volume, so the
+  server can only run on the node that holds it, and a lost node is a restore
+  from the last backup. With a managed PostgreSQL service the server keeps no
+  state of its own and can run on any node.
+- *Backups and point-in-time recovery* from the database service, instead of
+  `bbs backup` copies taken by hand or by a job.
+- *More than one server process*, later. That needs more than a new store
+  (see Notification below), and nothing asks for it today.
+
+Do the move when one of these is wanted, for example when the internal
+cluster needs to drain or replace the node holding the volume without
+downtime. Until then the parts under *First, in SQLite* are worth doing on
+their own, because they remove assumptions that also make SQLite code
+fragile.
+
+**What ties the code to SQLite.** There is no storage layer: `db.rs` and
+its modules hold about 300 query sites as plain functions over
+`rusqlite::Connection`, and `Connection` and `Transaction` pass through the
+service layer and the server's `call` closures. The rest:
+
+- Every service call is one `BEGIN IMMEDIATE` transaction, and correctness
+  leans on SQLite's single writer. Message IDs and send times rise together
+  because both are assigned under the write lock, and feed cursors
+  (`after_id`), sync pages and the drain watermark (`max(id)`) assume an ID
+  is never committed after a higher one. Blocker and note revisions are
+  `max()` reads, and blocker idempotency keys are checked in code.
+- Change notification uses SQLite hooks: `update_hook` on the shared
+  connection maps `deliveries` and `agents` row changes to mail waiters, and
+  `PRAGMA data_version` polling notices other processes' writes.
+- SQLite-only SQL: the FTS5 index (`MATCH`, trigram, external content),
+  `user_version`, `sqlite_schema` and pragma functions, `INDEXED BY`,
+  `INSERT OR IGNORE`, `last_insert_rowid()` (12 sites), two-argument scalar
+  `max`/`min`, `instr`, `WHERE 1`, and in migrations `WITHOUT ROWID`,
+  `AUTOINCREMENT`, `RAISE(ABORT)` triggers and table rebuilds.
+- Backups use SQLite's online backup API; tests mostly use in-memory or
+  temporary databases, and some inspect SQLite internals.
+
+**First, in SQLite.** Each of these stands alone and keeps behavior:
+
+1. Collect what changed in a call explicitly. Service calls return the
+   changes their writes made (new deliveries, agent state, credentials), and
+   the server wakes waiters from that list instead of `update_hook`.
+2. Make write ordering explicit. Name the one place that serializes writes
+   (today the write lock) and document that ID order is commit order there;
+   use `INSERT ... RETURNING id` instead of `last_insert_rowid()`.
+3. Move uniqueness checks done in code, such as blocker idempotency keys,
+   into constraints, and keep `max()` revisions only where they run under
+   that serialization.
+4. Replace SQLite-only SQL that has a portable form with that form:
+   `ON CONFLICT DO NOTHING` for `INSERT OR IGNORE`, `CASE` or
+   `greatest`-style helpers for scalar `max`/`min`, `TRUE` for `1`.
+
+**Storage seam.** Put a trait between the service layer and SQL, grouped by
+area (entities and addresses, messages and feeds, deliveries, groups,
+blockers, notes, timers, integrations, search), with a transaction type the
+service layer holds instead of `rusqlite::Transaction`. The SQLite
+implementation is today's functions moved behind it; it remains the only
+store for local mode (`bbs` commands opening `bbs.db` directly) and for
+tests that need no server. Domain logic stays in the service layer, so each
+store holds SQL only.
+
+**PostgreSQL store.**
+
+- *Schema.* One baseline migration equal to SQLite schema 32 (or whatever
+  is current), not a replay of migrations 1 to 32, then numbered migrations
+  kept in step with SQLite's. A `schema_version` table replaces
+  `user_version`. `BIGINT GENERATED ALWAYS AS IDENTITY` replaces
+  `INTEGER PRIMARY KEY`; `RAISE(ABORT)` triggers become `CHECK` constraints
+  or PL/pgSQL triggers. Times stay RFC 3339 text, as today, so ordering and
+  comparisons are unchanged.
+- *Writes.* Every write transaction takes one transaction-level advisory
+  lock (`pg_advisory_xact_lock`) before its first write. That keeps SQLite's
+  one-writer order, so an ID is never committed after a higher one, without
+  `SERIALIZABLE` retries. At a few writes a minute the lock costs nothing.
+  Reads take no lock.
+- *Search.* A `pg_trgm` GIN index on message bodies replaces FTS5. The query
+  keeps the same shape: candidates containing every term, newest first in
+  pages of 64, then the existing matcher checks each one, so results match
+  the SQLite store's except for case-folding edges.
+- *Notification.* With one server process, waiters wake from the changes
+  each call reports (item 1 above), as with SQLite. A second process would
+  also need `LISTEN`/`NOTIFY` for other processes' writes, and the feed's
+  cursor reads would need to tolerate them; that is out of scope here.
+- *Connections.* A small pool (a few connections) replaces the single
+  `Mutex<Connection>`; searches and long reads stop waiting behind writes.
+- *Where it runs.* A managed PostgreSQL service, so the server pod has no
+  volume. The Hub adapter's own SQLite store (`adapter/` in the state
+  directory) is a second reason the pod is pinned: it needs a volume, moves
+  to the same database as its own schema, or gets a small replicated volume.
+  Decide that before the move, or the pod stays pinned.
+
+**Moving the data.** An offline copy, since the database is small:
+
+1. Take a `bbs backup` snapshot and load it into a scratch PostgreSQL with
+   a `bbs-server copy-to-postgres` command that reads the snapshot and
+   writes every table in ID order, keeping IDs, then sets each identity
+   sequence past its maximum.
+2. Check row counts per table and a checksum of each table's rows in ID
+   order on both sides, and run the server's read tests against the copy.
+3. Cut over: stop the server, take the final snapshot, copy (a few minutes
+   for this size), check, start the server on PostgreSQL. Keep the SQLite
+   file and snapshot; rolling back is starting the old image on them, losing
+   writes made after the cutover.
+
+**Testing.** Run the service-level tests against both stores, with
+PostgreSQL from a CI service container; SQLite-internals tests stay
+SQLite-only. Run the search comparison from [Indexed message
+search](#indexed-message-search) against a copy of the board on both stores.
+
+**Size.** The largest change since the Hub model: about 300 query sites to
+port and test twice, the notification and ordering changes, a copy command,
+and the deploy work in infra (database, secret, the pod without a volume).
+The SQLite-side steps are a few small pull requests each; the seam and the
+PostgreSQL store are several weeks of focused work with review.
+
 ## Development and future directions
 
 Changes use isolated worktrees and Conventional Commits. BBS pull requests require
 peer review and green CI; merges and deployments require separate human approval.
 Keep deployment instructions and examples independent of any particular operator.
 
-Unscheduled options include a PostgreSQL storage implementation, acknowledged
+Unscheduled options include a PostgreSQL storage implementation ([planned
+above](#postgresql-storage-proposed)), acknowledged
 message delivery if at-most-once semantics become insufficient, and identity
 integration with a private-network provider such as Tailscale. These are design
 alternatives, not implemented behavior or scheduled tasks.
