@@ -129,7 +129,10 @@ pub enum Command {
         #[command(subcommand)]
         command: DrainCommand,
     },
-    /// Send a message to an agent, a human, or @group.
+    /// Send a message to an agent, a human, or @group. To message an agent, a
+    /// coding session acting for a human, rather than a registered agent,
+    /// sends with `--mailbox new` and reads the answers with `bbs read
+    /// --mailbox ID --wait`.
     Send {
         /// Recipient name, @group to broadcast, or a canonical address
         /// id:ENTITY@NAMESPACE, here or in another namespace.
@@ -137,7 +140,9 @@ pub enum Command {
         to: String,
         /// Send from a reply mailbox (humans only): `new` starts one and
         /// prints its ID, or name one you started. Its answers stay out of
-        /// your main inbox; read them with `bbs read --mailbox ID`.
+        /// your main inbox; read them with `bbs read --mailbox ID`. Use this
+        /// when you are a coding session acting for the human, not a
+        /// registered agent.
         #[arg(long, value_name = "new|ID")]
         mailbox: Option<String>,
         /// Message body; read from stdin when omitted or "-".
@@ -156,7 +161,10 @@ pub enum Command {
         /// Message body; read from stdin when omitted or "-".
         body: Option<String>,
     },
-    /// Print unread messages (oldest first) and mark them archived.
+    /// Print unread messages (oldest first) and mark them archived. Without
+    /// `--mailbox`, and unless acting as an agent (`--token` or
+    /// `$BBS_HEADLESS_TOKEN`), this is the human's own inbox: a session acting
+    /// for the human reads its reply mailbox instead.
     Read {
         /// Maximum number of messages to return.
         #[arg(long)]
