@@ -259,6 +259,11 @@ kbd {
   color: var(--faint);
 }
 
+/* A color emoji draws larger than the text glyphs beside it. */
+.nav-glyph.emoji {
+  font-size: 0.85em;
+}
+
 .badge {
   font-size: 11px;
   line-height: 1;

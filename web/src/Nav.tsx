@@ -211,7 +211,9 @@ function AgentLink({
       className={`nav-item${active ? " active" : ""}${agent.send_only ? " send-only" : ""}`}
       title={agent.send_only ? ["send-only", agent.status].filter(Boolean).join(" · ") : (agent.status ?? undefined)}
     >
-      <span className="nav-glyph agent" title={clientTitle(agent.client)}>{clientGlyph(agent.client)}</span>
+      <span className={`nav-glyph agent${agent.client?.kind === "headless" ? " emoji" : ""}`} title={clientTitle(agent.client)}>
+        {clientGlyph(agent.client)}
+      </span>
       <span className="label">
         <span className="agent">{agent.name}</span>
         {qualify && agent.owner && <span className="faint">@{agent.owner}</span>}
@@ -236,7 +238,7 @@ function AgentLink({
 }
 
 /** The sidebar mark for how an agent runs: its last known client. */
-export const HEADLESS_GLYPH = "⚙";
+export const HEADLESS_GLYPH = "🤖";
 export const CLI_GLYPH = "$";
 export const UNKNOWN_GLYPH = "◆";
 
