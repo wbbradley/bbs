@@ -744,4 +744,45 @@ async fn restart_drain_does_not_acknowledge_a_failed_turn() {
         assert!(!status.agents[0].completed);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    // The barrier says why the agent cannot confirm.
+    let status = client
+        .agent_drain(Rig::request(proto::AgentDrainRequest::default()))
+        .await
+        .unwrap()
+        .into_inner();
+    let why = status.agents[0].unconfirmed.clone().unwrap_or_default();
+    assert!(why.starts_with("a turn failed at "), "{why:?}");
+}
+
+#[tokio::test]
+async fn restart_drain_confirms_after_a_turn_fails_before_the_notice() {
+    let rig = Rig::new("acp", "drain-recover").await;
+    rig.send("FAIL_BEFORE_DRAIN", None).await;
+    rig.wait_wire(|v| v.iter().any(|e| e["kind"] == "drain_error"))
+        .await;
+    let mut client = rig.client().await;
+    client
+        .agent_drain(Rig::request(proto::AgentDrainRequest {
+            action: "start".into(),
+        }))
+        .await
+        .unwrap();
+    // The notice's own turn succeeds, so the earlier failure no longer stops
+    // the runner from confirming.
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let status = client
+                .agent_drain(Rig::request(proto::AgentDrainRequest::default()))
+                .await
+                .unwrap()
+                .into_inner();
+            if status.status == "ready" {
+                assert_eq!(status.agents[0].unconfirmed, None);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("runner did not confirm after the notice turn succeeded");
 }

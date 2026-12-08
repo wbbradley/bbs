@@ -61,6 +61,7 @@ const POST_HUB_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0030_agent_send_only.sql"),
     include_str!("../migrations/0031_integration_find.sql"),
     include_str!("../migrations/0032_message_search_index.sql"),
+    include_str!("../migrations/0033_drain_unconfirmed.sql"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
