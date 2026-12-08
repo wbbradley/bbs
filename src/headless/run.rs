@@ -1217,7 +1217,7 @@ async fn blocker_version(backend: &mut Backend, id: i64) -> Result<proto::Blocke
         .context("the server returned no blocker")
 }
 
-/// The wait request's version closed, or someone else replaced it: forget
+/// The wait request's version closed, or the agent replaced it: forget
 /// the request, apply its outcome to the goal, and hold the mail that told
 /// the agent. Returns whether the state changed (always: the request goes).
 fn close_wait_request(
@@ -1226,24 +1226,13 @@ fn close_wait_request(
     version: &proto::Blocker,
 ) -> bool {
     state.wait_request = None;
-    let answer = match &version.outcome {
-        Some(outcome) => {
-            if let Some(id) = outcome.message_id {
-                state.held.push(id);
-                let over = state.held.len().saturating_sub(MAX_HELD);
-                state.held.drain(..over);
-            }
-            goal::Answer::of(outcome)
-        }
-        // Replaced by its creator, the agent, through its own tool.
-        None => Some(goal::Answer::Turned(goal::Denial::Cancelled {
-            by: version
-                .creator
-                .as_ref()
-                .map(|c| c.name.clone())
-                .unwrap_or_default(),
-        })),
-    };
+    let outcome = version.outcome.as_ref();
+    if let Some(id) = outcome.and_then(|o| o.message_id) {
+        state.held.push(id);
+        let over = state.held.len().saturating_sub(MAX_HELD);
+        state.held.drain(..over);
+    }
+    let answer = outcome.and_then(goal::Answer::of);
     if let (Some(g), Some(answer)) = (state.goal.as_mut(), answer) {
         g.answered(request, answer);
     }

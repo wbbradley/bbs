@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use bbs_core::blocker_limits::MAX_BODY_BYTES;
+
 use crate::backend::Backend;
 use crate::config::Config;
 use crate::proto;
@@ -33,6 +35,8 @@ pub const RESTART_HOLD: Duration = Duration::from_secs(20 * 60);
 /// Waits longer than this, back-to-back waits counted together, go to the
 /// human as a blocker the runner files (DESIGN.md, "Goal wait approval").
 pub const APPROVAL_OVER: Duration = Duration::from_secs(30 * 60);
+/// The most of the agent's reason a wait request quotes, in bytes.
+const MAX_REQUEST_REASON: usize = 500;
 /// Where the agent's tool leaves updates for the runner.
 pub const UPDATES_FILE: &str = "goal-updates.jsonl";
 const REPORT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -198,7 +202,10 @@ impl Answer {
                 by,
                 note: answer.trim().to_string(),
             }),
-            proto::BlockerStatus::BlockerCancelled => Answer::Turned(Denial::Cancelled { by }),
+            // Replaced by its creator, the agent, through its own tool.
+            proto::BlockerStatus::BlockerCancelled | proto::BlockerStatus::BlockerSuperseded => {
+                Answer::Turned(Denial::Cancelled { by })
+            }
             _ => return None,
         })
     }
@@ -299,6 +306,18 @@ fn now_s() -> String {
     DateTime::from_timestamp_micros(next(last))
         .expect("a set time within chrono's range")
         .to_rfc3339_opts(SecondsFormat::Micros, true)
+}
+
+/// `s`, cut to at most `max` bytes with "…" at the end when cut.
+fn clip(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max.saturating_sub('…'.len_utf8());
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &s[..end])
 }
 
 fn rfc3339(t: DateTime<Utc>) -> String {
@@ -507,25 +526,19 @@ impl Goal {
         let (from, until) = self.needs_approval()?;
         let minutes = ((parse_time(until)? - from).num_seconds().max(0) as u64 + 30) / 60;
         let span = humantime::format_duration(Duration::from_secs(minutes * 60));
-        let mut reason = self.reason.trim().to_string();
-        if reason.len() > 2000 {
-            let mut end = 2000;
-            while !reason.is_char_boundary(end) {
-                end -= 1;
-            }
-            reason.truncate(end);
-            reason.push('…');
-        }
+        let mut reason = clip(self.reason.trim(), MAX_REQUEST_REASON);
         if !reason.ends_with(['.', '?', '!', '…']) {
             reason.push('.');
         }
-        Some(format!(
-            "{agent} asks to wait on its goal until {until} ({span}): {reason}\n\
-             Goal: {}\n\n\
-             Approve to let it wait. Deny to have it continue now; your note goes to {agent}.\n\
-             If neither by {until}, the wait ends anyway.",
-            self.objective.trim()
-        ))
+        let head =
+            format!("{agent} asks to wait on its goal until {until} ({span}): {reason}\nGoal: ");
+        let tail = format!(
+            "\n\nApprove to let it wait. Deny to have it continue now; your note goes to \
+             {agent}.\nIf neither by {until}, the wait ends anyway."
+        );
+        // The objective gets what the server's limit leaves.
+        let room = MAX_BODY_BYTES.saturating_sub(head.len() + tail.len());
+        Some(format!("{head}{}{tail}", clip(self.objective.trim(), room)))
     }
 
     /// The human answered or cancelled `request`. Approval leaves the wait as
@@ -1502,6 +1515,17 @@ mod tests {
                  If neither by {until}, the wait ends anyway."
             )
         );
+        // A long objective and reason are cut to fit the server's limit.
+        let mut long = g.clone();
+        long.objective = "é".repeat(3000);
+        long.reason = "r".repeat(900);
+        let body = long.request_body("Zed").unwrap();
+        assert!(body.len() <= MAX_BODY_BYTES, "{}", body.len());
+        assert!(
+            body.contains(&format!("{}…\nGoal: éé", "r".repeat(497))),
+            "{body}"
+        );
+        assert!(body.contains("é…\n\nApprove to let it wait."), "{body}");
         // A goal turn without a wait starts the count again.
         g.resume().unwrap();
         g.prompt();
@@ -1544,6 +1568,10 @@ mod tests {
         );
         assert_eq!(
             outcome(BlockerCancelled, &[], ""),
+            Answer::Turned(Denial::Cancelled { by: by() })
+        );
+        assert_eq!(
+            outcome(BlockerSuperseded, &[], ""),
             Answer::Turned(Denial::Cancelled { by: by() })
         );
         let open = proto::BlockerOutcome::default();
