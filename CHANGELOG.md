@@ -8,6 +8,11 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Fixed
+
+- Web UI: opening a blocker from the launcher (`/blockers/ID`) failed with
+  `unknown rpc "get_blocker"`; the web API now offers `get_blocker`.
+
 ## 0.39.1 - 2026-12-08
 
 ### Added

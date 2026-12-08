@@ -249,6 +249,64 @@ fn humans_sign_in_with_their_token_and_use_the_api() {
     assert_eq!(refused.status, 400, "{}", refused.body);
     assert!(refused.json()["error"].as_str().unwrap().contains("nobody"));
 
+    // Every RPC the page calls is offered: a service error, never "unknown rpc".
+    let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src");
+    let mut methods = std::collections::BTreeSet::new();
+    let mut dirs = vec![web];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if name != "test" {
+                    dirs.push(path);
+                }
+            } else if (name.ends_with(".ts") || name.ends_with(".tsx")) && !name.contains(".test.")
+            {
+                // Each `rpc("name"` or `rpc<Type>("name"` call's method name.
+                let text = std::fs::read_to_string(&path).unwrap();
+                for (at, _) in text.match_indices("rpc") {
+                    let before = text[..at].chars().next_back();
+                    if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                        continue;
+                    }
+                    let rest = &text[at + 3..];
+                    let rest = match rest.strip_prefix('<') {
+                        Some(generic) => match generic.find(">(") {
+                            Some(end) => &generic[end + 1..],
+                            None => continue,
+                        },
+                        None => rest,
+                    };
+                    let Some(rest) = rest.strip_prefix("(\"") else {
+                        continue;
+                    };
+                    let name: String = rest
+                        .chars()
+                        .take_while(|c| c.is_ascii_lowercase() || *c == '_')
+                        .collect();
+                    if rest[name.len()..].starts_with('"') && !name.is_empty() {
+                        methods.insert(name);
+                    }
+                }
+            }
+        }
+    }
+    assert!(methods.contains("get_blocker"), "{methods:?}");
+    for method in &methods {
+        let r = server.request(
+            "POST",
+            &format!("/api/rpc/{method}"),
+            &[CSRF, &cookie],
+            "{}",
+        );
+        assert!(
+            !r.body.contains("unknown rpc"),
+            "{method} is not offered: {}",
+            r.body
+        );
+    }
+
     let unknown = server.request("POST", "/api/rpc/register", &[CSRF, &cookie], "{}");
     assert_eq!(
         unknown.status, 404,
