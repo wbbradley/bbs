@@ -8,6 +8,14 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- `bbs headless run`: a goal wait longer than 30 minutes now goes to the
+  agent's human as a blocker with Approve and Deny. The agent waits meanwhile.
+  Deny, or a note without a choice, ends the wait, and the next goal prompt
+  carries the human's note. The runner cancels the blocker when the wait ends
+  on its own or the goal moves on. See HEADLESS.md, "Goals".
+
 ### Changed
 
 - Web UI: the goal strip offers Resume for a waiting goal too, beside Pause.
