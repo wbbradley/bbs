@@ -8,6 +8,14 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Fixed
+
+- Restart preparation: one failed turn (for example, a provider usage limit)
+  no longer stops a headless runner from ever confirming it finished. A
+  successful turn after the restart notice lets it confirm again. Until then,
+  Settings and `bbs drain status` show why it can't confirm. Schema 33 adds
+  the column that holds that reason.
+
 ## 0.40.1 - 2026-12-08
 
 ### Changed

@@ -90,6 +90,7 @@ fn format(state: &proto::AgentDrainResponse, json: bool) -> Result<String> {
                 "agent_id": a.agent_id,
                 "unread": a.unread,
                 "completed": a.completed,
+                "unconfirmed": a.unconfirmed,
             })).collect::<Vec<_>>(),
             "send_only": state.send_only,
         });
@@ -107,7 +108,11 @@ fn format(state: &proto::AgentDrainResponse, json: bool) -> Result<String> {
         other => format!("Status: {other}.\n"),
     };
     for a in &state.agents {
-        let done = if a.completed { "finished" } else { "working" };
+        let done = match (&a.unconfirmed, a.completed) {
+            (_, true) => "finished".to_string(),
+            (Some(why), false) => format!("can't confirm: {why}"),
+            (None, false) => "working".to_string(),
+        };
         out.push_str(&format!("  {}: {done}, {} unread\n", a.name, a.unread));
     }
     for name in &state.send_only {

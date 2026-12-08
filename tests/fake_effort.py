@@ -85,6 +85,10 @@ for line in sys.stdin:
             record('drain_error')
             error(mid)
             continue
+        if scenario == 'drain-recover' and 'FAIL_BEFORE_DRAIN' in text:
+            record('drain_error')
+            error(mid)
+            continue
         if kind == 'codex':
             if scenario == 'timeout' and 'effort' in p:
                 time.sleep(30)
