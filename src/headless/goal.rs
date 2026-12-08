@@ -32,9 +32,10 @@ pub const DEFAULT_MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 pub const STALL_TURNS: u32 = 3;
 /// How long the restart notice holds goal prompts: the server's drain deadline.
 pub const RESTART_HOLD: Duration = Duration::from_secs(20 * 60);
-/// Waits longer than this, back-to-back waits counted together, go to the
-/// human as a blocker the runner files (DESIGN.md, "Goal wait approval").
-pub const APPROVAL_OVER: Duration = Duration::from_secs(30 * 60);
+/// Waits longer than this, back-to-back waits counted together and rounded to
+/// whole minutes, go to the human as a blocker the runner files (DESIGN.md,
+/// "Goal wait approval"). A wait of exactly an hour does not.
+pub const APPROVAL_OVER: Duration = Duration::from_secs(60 * 60);
 /// The most of the agent's reason a wait request quotes, in bytes.
 const MAX_REQUEST_REASON: usize = 500;
 /// Where the agent's tool leaves updates for the runner.
@@ -308,6 +309,11 @@ fn now_s() -> String {
         .to_rfc3339_opts(SecondsFormat::Micros, true)
 }
 
+/// `span` rounded to whole minutes; none when negative.
+fn minutes(span: chrono::Duration) -> u64 {
+    (span.num_seconds().max(0) as u64 + 30) / 60
+}
+
 /// `s`, cut to at most `max` bytes with "…" at the end when cut.
 fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
@@ -517,14 +523,17 @@ impl Goal {
     pub fn needs_approval(&self) -> Option<(DateTime<Utc>, &str)> {
         let from = self.wait_from.as_deref().and_then(parse_time)?;
         let until = self.wake_time()?;
-        let over = chrono::Duration::from_std(APPROVAL_OVER).expect("a short duration");
-        (until - from > over).then(|| (from, self.wake_at.as_deref().unwrap_or_default()))
+        // Whole minutes, as the request says: the wait's start and end are
+        // stored to the second, so an hour asked for can measure a second
+        // or two over.
+        (minutes(until - from) > APPROVAL_OVER.as_secs() / 60)
+            .then(|| (from, self.wake_at.as_deref().unwrap_or_default()))
     }
 
     /// The text of the blocker that asks `agent`'s human about the wait.
     pub fn request_body(&self, agent: &str) -> Option<String> {
         let (from, until) = self.needs_approval()?;
-        let minutes = ((parse_time(until)? - from).num_seconds().max(0) as u64 + 30) / 60;
+        let minutes = minutes(parse_time(until)? - from);
         let span = humantime::format_duration(Duration::from_secs(minutes * 60));
         let mut reason = clip(self.reason.trim(), MAX_REQUEST_REASON);
         if !reason.ends_with(['.', '?', '!', '…']) {
@@ -1492,11 +1501,11 @@ mod tests {
     #[test]
     fn long_and_back_to_back_waits_need_approval() {
         let mut g = goal();
-        wait_for(&mut g, 30, "CI");
-        assert!(g.needs_approval().is_none(), "30 minutes is not over");
+        wait_for(&mut g, 60, "CI");
+        assert!(g.needs_approval().is_none(), "an hour is not over");
         // The wait ends, and the first goal turn after it waits again: the
         // two count together.
-        let from = Utc::now() - chrono::Duration::minutes(31);
+        let from = Utc::now() - chrono::Duration::minutes(56);
         g.wait_from = Some(rfc3339(from));
         g.wake_at = Some(rfc3339(Utc::now()));
         assert!(g.wake());
@@ -1509,7 +1518,7 @@ mod tests {
         assert_eq!(
             g.request_body("Zed").unwrap(),
             format!(
-                "Zed asks to wait on its goal until {until} (36m): CI again.\n\
+                "Zed asks to wait on its goal until {until} (1h 1m): CI again.\n\
                  Goal: Ship the release\n\n\
                  Approve to let it wait. Deny to have it continue now; your note goes to Zed.\n\
                  If neither by {until}, the wait ends anyway."
@@ -1530,7 +1539,7 @@ mod tests {
         g.resume().unwrap();
         g.prompt();
         assert!(g.turn_ended(Some(1)));
-        wait_for(&mut g, 20, "CI");
+        wait_for(&mut g, 45, "CI");
         assert!(g.needs_approval().is_none());
         // An approved wait counts no more toward the next.
         let until = wait_for(&mut g, 120, "the nightly build");

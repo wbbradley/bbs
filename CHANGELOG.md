@@ -8,6 +8,12 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Changed
+
+- `bbs headless run`: a goal wait now goes to the human for approval only
+  when it is longer than an hour, not 30 minutes. A wait of exactly `1h`
+  needs no approval.
+
 ## 0.41.0 - 2026-12-08
 
 ### Added

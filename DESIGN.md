@@ -1398,7 +1398,7 @@ Will's decisions are on blockers 4160 to 4168 (December 2026). HEADLESS.md,
 
 Agents with a goal often wait for arbitrary stretches: `bbs_goal_update(status=
 "waiting", for=...)` accepts up to `goal_max_wait` (24 h) and nothing reviews
-it. A wait longer than 30 minutes now goes to the human, through an ordinary
+it. A wait longer than an hour goes to the human, through an ordinary
 blocker that the runner files. The agent waits from the start, so the blocker
 is a window to deny the wait rather than an approval before it: approving
 changes nothing, denying ends the wait early. The agent's side barely changes.
@@ -1406,7 +1406,7 @@ changes nothing, denying ends the wait early. The agent's side barely changes.
 **Requesting.** The agent calls `bbs_goal_update(status="waiting", until|for,
 reason)` exactly as today, and gets the same reply. The runner sets the goal
 to waiting as now; mail still reaches the agent without goal prompts, and does
-not end the wait. If the wait is longer than 30 minutes, the runner also puts
+not end the wait. If the wait is longer than an hour, the runner also puts
 a blocker under the agent's name (`put_blocker` with its own token, so only
 its human can answer), with select-one choices Approve and Deny:
 
@@ -1423,11 +1423,11 @@ The runner keeps the blocker in `state.json`, beside the goal, so a restart
 keeps the request and a cleared goal still has its request cancelled. While the request is
 open, the goal report's reason reads `waiting for approval on blocker #N: <the
 agent's reason>`; the server accepts `blocker_id` only on blocked goals, so the
-reason carries the number, and the server needs no change. Waits of 30 minutes
+reason carries the number, and the server needs no change. Waits of an hour
 or less work exactly as today, with no blocker. Back-to-back waits count
 together: a wait the agent asks for in the first goal turn after another wait
 ended adds that wait's length, so a run of short waits can't get past the
-30 minutes. An approved or turned-down wait starts the count again.
+hour. An approved or turned-down wait starts the count again.
 
 **Answers.** The runner learns of an answer as it does for a blocked goal: the
 answer mail arriving, or a `get_blocker` check at each turn and on mail.
@@ -1484,7 +1484,7 @@ the human rather than saying "owner".
 
 **Compatibility.** Runner-only: no server or schema change, and no new
 capability (it needs `blocker-choices.v1`, which every current server has). A
-runner from before this change keeps today's behavior. The 30-minute threshold
+runner from before this change keeps today's behavior. The one-hour threshold
 is a constant; a `goal_wait_approval_over` setting can follow if a different
 value is wanted.
 
