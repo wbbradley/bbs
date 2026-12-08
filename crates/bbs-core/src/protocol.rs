@@ -206,11 +206,6 @@ impl Policy {
                 }
             }
         }
-        if get("bbs-client-kind")?.is_some_and(|kind| !CLIENT_KINDS.contains(&kind)) {
-            return Err(Status::invalid_argument(
-                "bbs-client-kind must be headless or cli",
-            ));
-        }
         let version = get("bbs-client-version")?
             .map(parse_version)
             .transpose()
@@ -278,7 +273,17 @@ fn valid_capability(value: &str) -> bool {
 /// and anything it started, or anything else.
 pub const HEADLESS: &str = "headless";
 pub const CLI: &str = "cli";
-const CLIENT_KINDS: &[&str] = &[HEADLESS, CLI];
+
+/// Whether a client's reported kind is worth recording. The kind is only
+/// informational, so a server never refuses a call over it: a newer client
+/// may report a kind this server doesn't know, and a malformed one is
+/// dropped.
+pub fn recordable_client_kind(kind: &str) -> bool {
+    (1..=32).contains(&kind.len())
+        && kind
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
 
 /// This process's client kind, which the CLI sets once at startup; none for
 /// other clients, such as the server's own.
@@ -384,12 +389,14 @@ mod tests {
             m
         };
         policy.validate(&valid()).unwrap();
+        // The kind is informational: any value passes.
         let mut unknown_kind = valid();
-        unknown_kind.insert("bbs-client-kind", "robot".parse().unwrap());
-        assert_eq!(
-            policy.validate(&unknown_kind).unwrap_err().code(),
-            tonic::Code::InvalidArgument
-        );
+        unknown_kind.insert("bbs-client-kind", "Robot!".parse().unwrap());
+        policy.validate(&unknown_kind).unwrap();
+        assert!(recordable_client_kind("robot-2"));
+        assert!(!recordable_client_kind("Robot!"));
+        assert!(!recordable_client_kind(""));
+        assert!(!recordable_client_kind(&"a".repeat(33)));
         assert_eq!(EPOCH_TEXT, EPOCH.to_string());
         assert_eq!(proto::bbs_server::SERVICE_NAME, format!("{PACKAGE}.Bbs"));
         // Epoch 2 clients predate the Hub model and stop here.

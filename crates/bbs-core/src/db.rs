@@ -140,13 +140,15 @@ fn agent_client(
     })
 }
 
-/// Set when an agent's client changed, so the server wakes watchers; the
-/// server takes it after each call on its one connection.
-static CLIENT_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    /// Set when an agent's client changed, so the server wakes watchers. The
+    /// server takes it on the same thread, right after the call that set it.
+    static CLIENT_CHANGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
-/// Whether an agent's client changed since the last call.
+/// Whether an agent's client changed in this thread's last call.
 pub fn take_client_changed() -> bool {
-    CLIENT_CHANGED.swap(false, std::sync::atomic::Ordering::SeqCst)
+    CLIENT_CHANGED.with(|c| c.replace(false))
 }
 
 /// Record the client an agent called with; writes only when it differs.
@@ -163,7 +165,7 @@ pub fn note_agent_client(
         params![id, kind, version, now],
     )?;
     if changed > 0 {
-        CLIENT_CHANGED.store(true, std::sync::atomic::Ordering::SeqCst);
+        CLIENT_CHANGED.with(|c| c.set(true));
     }
     Ok(())
 }

@@ -904,7 +904,10 @@ message Agent {
 
 // The client an agent last called with, as the client reported it.
 message AgentClient {
-  string kind = 1;     // "headless": a `bbs headless run` runner or anything it started; "cli": anything else
+  // "headless": a `bbs headless run` runner or anything it started; "cli":
+  // anything else. A newer client may report another kind; the server
+  // records any [a-z0-9-]{1,32} and never refuses a call over it.
+  string kind = 1;
   string version = 2;  // its bbs version
   string since = 3;    // RFC 3339 UTC: when the agent first called with this kind and version
 }

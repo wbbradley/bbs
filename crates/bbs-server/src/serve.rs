@@ -847,7 +847,7 @@ fn caller<T>(req: &Request<T>, require_human_token: bool) -> Caller {
         human: get("bbs-human"),
         human_token: get("bbs-human-token"),
         require_human_token,
-        client_kind: get("bbs-client-kind"),
+        client_kind: get("bbs-client-kind").filter(|k| crate::protocol::recordable_client_kind(k)),
         client_version: get("bbs-client-version"),
     }
 }
@@ -3320,12 +3320,19 @@ mod tests {
             ("headless", "0.41.0")
         );
         assert!(!seen.since.is_empty());
-        // An unknown kind is refused.
+        // A kind this server doesn't know is recorded, not refused: a newer
+        // client may report one.
         let mut req = with_metadata(proto::Empty {}, "bbs-token", &token);
         req.metadata_mut()
             .insert("bbs-client-kind", "robot".parse().unwrap());
-        let err = client.whoami(req).await.unwrap_err();
-        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+        client.whoami(req).await.unwrap();
+        let next = stream.message().await.unwrap().unwrap();
+        assert_eq!(next.agents[0].client.as_ref().unwrap().kind, "robot");
+        // A malformed one is dropped, and the call still succeeds.
+        let mut req = with_metadata(proto::Empty {}, "bbs-token", &token);
+        req.metadata_mut()
+            .insert("bbs-client-kind", "Robot!".parse().unwrap());
+        client.whoami(req).await.unwrap();
     }
 
     #[tokio::test]
