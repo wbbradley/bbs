@@ -8,6 +8,12 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- Web: a blocker shows its earlier versions above the current one, as a
+  conversation. Each earlier question appears with the human's answer, and a
+  rewrite nobody answered is folded away as an edit.
+
 ## 0.41.1 - 2026-12-08
 
 ### Changed

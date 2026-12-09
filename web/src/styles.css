@@ -1504,3 +1504,25 @@ dl.timer-meta dd {
   display: flex;
   flex-direction: column;
 }
+
+/* Earlier versions of a blocker, read as a conversation above the current one. */
+.blocker-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+.blocker-thread > .btn {
+  align-self: flex-start;
+}
+.blocker-thread-item.edited > summary {
+  cursor: pointer;
+  font-size: 12px;
+}
+.blocker-thread-reply {
+  margin: 8px 0 0 16px;
+  padding-left: 10px;
+  border-left: 3px solid var(--border);
+}

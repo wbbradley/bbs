@@ -5,6 +5,7 @@ import { sendsOnEnter } from "../keys";
 import { isCovered } from "../cover";
 import type { PageProps } from "../App";
 import { BlockerBody, BlockerCreator as Creator, BlockerCreatorLink } from "../components/BlockerBody";
+import { BlockerThread } from "../components/BlockerThread";
 import { ClosedBlocker, ClosedBlockers } from "../components/ClosedBlockers";
 import { blocksGoal } from "../components/Goal";
 import { PageHeader } from "../components/PageHeader";
@@ -112,7 +113,7 @@ export function BlockerPage({ id, openNav }: { id: number } & PageProps) {
     <div className="page">
       {error && <div className="notice error" role="alert">{error}</div>}
       {!b && !error && <div className="empty">Loading…</div>}
-      {b && (open ? <BlockerBody b={b} /> : <ClosedBlocker b={b} />)}
+      {b && (open ? <><BlockerThread key={b.id} b={b} /><BlockerBody b={b} /></> : <ClosedBlocker b={b} />)}
     </div>
   </>;
 }
@@ -382,6 +383,7 @@ function BlockerCard({
 
   return (
     <div>
+      <BlockerThread key={b.id} b={b} />
       <BlockerBody b={b} onCopied={onCopied} />
       <div style={{ marginTop: 18 }}>
         {!open && <div className="notice warning">No longer open.</div>}

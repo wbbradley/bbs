@@ -1,8 +1,12 @@
 import { goalDetails, goalLimit } from "../blockerChoices";
 import { Markdown } from "../Markdown";
 import { NameLink, paths } from "../router";
-import { Kind, type Blocker } from "../types";
+import { BlockerStatus, Kind, type Blocker } from "../types";
 import { ago, fullTime } from "../util";
+
+export const statusName = (status: number) => status === BlockerStatus.Answered ? "Answered"
+  : status === BlockerStatus.Cancelled ? "Cancelled"
+  : status === BlockerStatus.Superseded ? "Superseded" : "Closed";
 
 export function BlockerCreator({ b }: { b: Blocker }) {
   if (!b.creator) return <span className="faint">unknown</span>;

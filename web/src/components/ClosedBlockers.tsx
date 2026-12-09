@@ -3,12 +3,10 @@ import { rpc } from "../api";
 import { Markdown } from "../Markdown";
 import { BlockerStatus, Kind, type Blocker, type ListBlockersResponse } from "../types";
 import { ago, fullTime } from "../util";
-import { BlockerBody, BlockerCreator } from "./BlockerBody";
+import { BlockerBody, BlockerCreator, statusName } from "./BlockerBody";
+import { BlockerThread } from "./BlockerThread";
 
 const PAGE = 50;
-export const statusName = (status: number) => status === BlockerStatus.Answered ? "Answered"
-  : status === BlockerStatus.Cancelled ? "Cancelled"
-  : status === BlockerStatus.Superseded ? "Superseded" : "Closed";
 
 /**
  * Closed current versions in the same scope as the open queue, most recently
@@ -89,6 +87,7 @@ export function ClosedBlockers() {
 export function ClosedBlocker({ b }: { b: Blocker }) {
   const outcome = b.outcome;
   return <>
+    <BlockerThread key={b.id} b={b} />
     <BlockerBody b={b} />
     <section className="blocker-outcome" aria-label="Blocker outcome">
       <div className="muted">
