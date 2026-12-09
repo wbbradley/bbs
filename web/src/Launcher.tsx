@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { rpc } from "./api";
 import { BlockerStatus, Kind, type Blocker, type Message, type SearchHit } from "./types";
-import { statusName } from "./components/ClosedBlockers";
+import { statusName } from "./components/BlockerBody";
 import { navigate, paths } from "./router";
 import { useBoard, usePrefs } from "./store";
 import { useCover } from "./cover";
