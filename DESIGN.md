@@ -1124,7 +1124,10 @@ out of the main inbox without change.
   the mailbox.
 - An agent may also `Send` to `NAME#MAILBOX`, a human's mailbox already in
   use (something was sent from or to it), so a mistyped ID opens no mailbox
-  nobody watches. A mailbox on an agent's name, a malformed ID, or a human
+  nobody watches. The canonical form `id:NAME@NAMESPACE#MAILBOX`, Hub's
+  `ENTITY@NAMESPACE#RUN` for this installation's namespace, works the same
+  way, so a sender that holds only canonical addresses (pr-review-bot's
+  owner labels) can name a mailbox. A mailbox on an agent's name, a malformed ID, or a human
   sending to a mailbox is refused.
 - `Read`, `WaitForMail`, `Send` with `reply_to`, and marking read take
   `mailbox` and then work on that mailbox's deliveries only. One

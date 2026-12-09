@@ -8,6 +8,13 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- An agent can send to a human's reply mailbox by its canonical address,
+  `id:NAME@NAMESPACE#MAILBOX` (Hub's run form), under the same rules as
+  `NAME#MAILBOX`: only a mailbox already in use. A run on an agent's address
+  is still refused.
+
 ## 0.41.1 - 2026-12-08
 
 ### Changed
