@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.42.0 - 2026-12-09
+
 ### Added
 
 - Web: a blocker shows its earlier versions above the current one, as a
