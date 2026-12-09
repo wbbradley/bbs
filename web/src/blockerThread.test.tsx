@@ -5,6 +5,7 @@ vi.mock("./api", () => import("./test/fakeApi"));
 
 import * as api from "./test/fakeApi";
 import { BlockerThread, clearBlockerThreads } from "./components/BlockerThread";
+import { ClosedBlockers } from "./components/ClosedBlockers";
 import { BlockerChoiceMode, BlockerStatus, type Blocker } from "./types";
 
 const version = (id: number, status: number, replaces: number | null, extra: Partial<Blocker> = {}): Blocker => ({
@@ -38,7 +39,7 @@ describe("blocker thread", () => {
     const asked = version(1, BlockerStatus.Answered, null, {
       choices: { mode: BlockerChoiceMode.SelectOne, options: [{ id: "ship", label: "Ship it", detail: null }], min: null, max: null },
     });
-    asked.outcome!.selected = ["ship"];
+    asked.outcome = { ...asked.outcome!, selected: ["ship"], answer: "Selected: Ship it [ship]\n\nGo." };
     render(<BlockerThread b={version(3, BlockerStatus.Open, 2)} />);
     const call = api.take("get_blocker");
     expect(call.req).toEqual({ id: 3, before_id: 3, limit: 20 });
@@ -46,8 +47,8 @@ describe("blocker thread", () => {
     await act(async () => call.resolve(history([version(2, BlockerStatus.Superseded, 1), asked])));
     const text = screen.getByRole("region", { name: "Earlier in this blocker" }).textContent!;
     expect(text.indexOf("Question 1?")).toBeLessThan(text.indexOf("#2 · edited"));
-    expect(screen.getByText("Answer to 1")).toBeTruthy();
-    expect(screen.getByText("Selected: Ship it")).toBeTruthy();
+    // The stored answer already names the selection: shown once.
+    expect(screen.getAllByText(/Selected: Ship it/)).toHaveLength(1);
     expect(screen.getByText(/#2 · edited/).closest("details")).toBeTruthy();
   });
 
@@ -78,5 +79,21 @@ describe("blocker thread", () => {
     render(<BlockerThread b={version(2, BlockerStatus.Open, 1)} />);
     await act(async () => api.take("get_blocker").reject(new Error("offline")));
     expect(screen.getByRole("alert").textContent).toContain("offline");
+  });
+
+  it("drops an earlier page that arrives after the closed list moved to another blocker", async () => {
+    const a = { ...version(3, BlockerStatus.Answered, 2), root_id: 1 };
+    const b = { ...version(9, BlockerStatus.Answered, 8), root_id: 7 };
+    api.auto.set("list_blockers", () => ({ blockers: [a, b], active_count: 0, has_more: false, next_before_closed_id: null }));
+    render(<ClosedBlockers />);
+    await act(async () => {});
+    await act(async () => api.take("get_blocker").resolve(history([version(2, BlockerStatus.Answered, 1)], 2)));
+    fireEvent.click(screen.getByRole("button", { name: "Show earlier" }));
+    const late = api.take("get_blocker");
+    fireEvent.click(screen.getByText("Question 9?", { selector: ".preview" }));
+    await act(async () => api.take("get_blocker").resolve(history([{ ...version(8, BlockerStatus.Answered, null), root_id: 7 }])));
+    await act(async () => late.resolve(history([version(1, BlockerStatus.Answered, null)])));
+    expect(screen.getByText("Answer to 8")).toBeTruthy();
+    expect(screen.queryByText("Answer to 1")).toBeNull();
   });
 });

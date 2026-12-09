@@ -87,7 +87,7 @@ export function ClosedBlockers() {
 export function ClosedBlocker({ b }: { b: Blocker }) {
   const outcome = b.outcome;
   return <>
-    <BlockerThread b={b} />
+    <BlockerThread key={b.id} b={b} />
     <BlockerBody b={b} />
     <section className="blocker-outcome" aria-label="Blocker outcome">
       <div className="muted">

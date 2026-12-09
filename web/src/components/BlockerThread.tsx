@@ -103,7 +103,6 @@ function Version({ v }: { v: Blocker }) {
     );
   }
   const o = v.outcome;
-  const labels = (o?.selected ?? []).map((id) => v.choices?.options.find((x) => x.id === id)?.label ?? id);
   return (
     <div className="blocker-thread-item">
       <div className="muted" style={{ fontSize: 12 }}>#{v.id} from <BlockerCreator b={v} />, {when}</div>
@@ -114,7 +113,6 @@ function Version({ v }: { v: Blocker }) {
           {o?.actor && <> by <span className={o.actor.kind === Kind.Agent ? "agent" : "human"}>{o.actor.name}</span></>}
           {o && <> · <span title={fullTime(o.created_at)}>{ago(o.created_at)}</span></>}
         </div>
-        {labels.map((l) => <div key={l}>Selected: {l}</div>)}
         {o?.answer && <Markdown text={o.answer} />}
       </div>
     </div>

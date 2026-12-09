@@ -113,7 +113,7 @@ export function BlockerPage({ id, openNav }: { id: number } & PageProps) {
     <div className="page">
       {error && <div className="notice error" role="alert">{error}</div>}
       {!b && !error && <div className="empty">Loading…</div>}
-      {b && (open ? <><BlockerThread b={b} /><BlockerBody b={b} /></> : <ClosedBlocker b={b} />)}
+      {b && (open ? <><BlockerThread key={b.id} b={b} /><BlockerBody b={b} /></> : <ClosedBlocker b={b} />)}
     </div>
   </>;
 }
@@ -383,7 +383,7 @@ function BlockerCard({
 
   return (
     <div>
-      <BlockerThread b={b} />
+      <BlockerThread key={b.id} b={b} />
       <BlockerBody b={b} onCopied={onCopied} />
       <div style={{ marginTop: 18 }}>
         {!open && <div className="notice warning">No longer open.</div>}
