@@ -1510,9 +1510,7 @@ dl.timer-meta dd {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  margin-bottom: 18px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--border);
+  margin-bottom: 8px;
 }
 .blocker-thread > .btn {
   align-self: flex-start;
@@ -1520,6 +1518,17 @@ dl.timer-meta dd {
 .blocker-thread-item.edited > summary {
   cursor: pointer;
   font-size: 12px;
+}
+.blocker-thread-latest {
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  scroll-margin-top: 18px;
 }
 .blocker-thread-reply {
   margin: 8px 0 0 16px;

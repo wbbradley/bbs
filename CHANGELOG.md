@@ -8,6 +8,12 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Changed
+
+- Web: a blocker with earlier versions opens scrolled to its current version,
+  under a "Latest" marker, instead of at the oldest one. Earlier versions stay
+  above it, oldest first.
+
 ## 0.42.0 - 2026-12-09
 
 ### Added
