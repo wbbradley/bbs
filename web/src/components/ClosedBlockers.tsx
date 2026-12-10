@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { rpc } from "../api";
 import { Markdown } from "../Markdown";
 import { BlockerStatus, Kind, type Blocker, type ListBlockersResponse } from "../types";
-import { ago, fullTime } from "../util";
+import { ago, fullTime, revealDetail } from "../util";
 import { BlockerBody, BlockerCreator, statusName } from "./BlockerBody";
 import { BlockerThread } from "./BlockerThread";
 
@@ -18,6 +18,7 @@ export function ClosedBlockers() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const generation = useRef(0);
+  const detail = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async (before?: number) => {
     const request = ++generation.current;
@@ -67,7 +68,10 @@ export function ClosedBlockers() {
           <button type="button" key={b.root_id}
             className={`blocker-row closed-blocker-row${current?.root_id === b.root_id ? " sel" : ""}`}
             aria-pressed={current?.root_id === b.root_id}
-            onClick={() => setSelected(b.root_id)}>
+            onClick={() => {
+              setSelected(b.root_id);
+              revealDetail(detail.current);
+            }}>
             <div className="meta">#{b.id} · {statusName(b.status)} · <BlockerCreator b={b} /> · {ago(b.outcome?.created_at ?? b.created_at)}</div>
             <div className="preview">{b.body.split("\n")[0].replace(/[*_`#>]/g, "")}</div>
           </button>
@@ -76,7 +80,7 @@ export function ClosedBlockers() {
           <button className="btn small" disabled={busy} onClick={() => load(listing.next_before_closed_id!)}>{busy ? "Loading…" : "Load more"}</button>
         </div>}
       </div>
-      <div className="blocker-detail">
+      <div className="blocker-detail" ref={detail}>
         {current ? <ClosedBlocker b={current} /> : <div className="empty">Select a closed blocker.</div>}
       </div>
     </section>

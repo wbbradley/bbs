@@ -112,4 +112,28 @@ describe("blocker thread", () => {
       delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
     }
   });
+
+  it("brings the detail up after a pick only on a narrow screen", async () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    const narrow = (matches: boolean) => { window.matchMedia = (() => ({ matches })) as unknown as typeof window.matchMedia; };
+    try {
+      api.auto.set("list_blockers", () => ({
+        blockers: [version(1, BlockerStatus.Answered, null), { ...version(5, BlockerStatus.Answered, null), root_id: 5 }],
+        active_count: 0, has_more: false, next_before_closed_id: null,
+      }));
+      render(<ClosedBlockers />);
+      await act(async () => {});
+      narrow(false);
+      fireEvent.click(screen.getByText("Question 5?", { selector: ".preview" }));
+      expect(scroll).not.toHaveBeenCalled();
+      narrow(true);
+      fireEvent.click(screen.getByText("Question 1?", { selector: ".preview" }));
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect((scroll.mock.contexts[0] as Element).className).toBe("blocker-detail");
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+      delete (window as { matchMedia?: unknown }).matchMedia;
+    }
+  });
 });

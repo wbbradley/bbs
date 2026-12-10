@@ -246,3 +246,8 @@ export function saveDraft(key: string, text: string, owner: string | null = draf
   if (text) storage.set(k, text);
   else storage.remove(k);
 }
+
+/** On a narrow screen the blocker list and detail share one scroll: a pick brings the detail up. */
+export function revealDetail(detail: HTMLElement | null) {
+  if (detail && window.matchMedia?.("(max-width: 760px)").matches) detail.scrollIntoView?.({ block: "start" });
+}

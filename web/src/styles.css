@@ -1389,13 +1389,20 @@ mark {
     padding-left: 12px;
     padding-right: 12px;
   }
+  /* The list and the detail share one scroll, so the list scrolls away. */
   .blockers {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 40%) minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    overflow-y: auto;
   }
   .blocker-list {
     border-right: 0;
     border-bottom: 1px solid var(--border);
+    overflow-y: visible;
+  }
+  .blocker-detail {
+    overflow-y: visible;
+    padding: 16px;
   }
   .drawer {
     position: fixed;
