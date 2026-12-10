@@ -63,6 +63,7 @@ const POST_HUB_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0032_message_search_index.sql"),
     include_str!("../migrations/0033_drain_unconfirmed.sql"),
     include_str!("../migrations/0034_agent_client.sql"),
+    include_str!("../migrations/0035_activity_output.sql"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2913,29 +2914,51 @@ pub(crate) fn feed_views(conn: &Connection, ids: Vec<i64>) -> Result<Vec<Message
 // ---- activity (agent-activity.v1) -----------------------------------------
 
 /// Events kept per agent; older ones are trimmed as new ones arrive.
-pub const ACTIVITY_PER_AGENT: i64 = 2000;
+pub const ACTIVITY_PER_AGENT: i64 = 10_000;
 
 pub struct ActivityRow {
     pub id: i64,
     pub created_at: String,
     pub agent: String,
     pub owner: Option<String>,
+    /// The agent's human, who alone may read `output`.
+    pub owner_id: Option<i64>,
     pub record: String,
+    pub output: Option<String>,
 }
 
-/// Store `events` (each its event name and record) for `agent_id`, oldest
-/// first, then keep only the agent's newest `ACTIVITY_PER_AGENT`.
+/// One posted activity record: its event name, the record and any tool result.
+pub struct NewActivity {
+    pub event: String,
+    pub record: String,
+    pub output: Option<String>,
+}
+
+impl NewActivity {
+    /// A record with no tool result.
+    pub fn plain(event: &str, record: impl Into<String>) -> NewActivity {
+        NewActivity {
+            event: event.into(),
+            record: record.into(),
+            output: None,
+        }
+    }
+}
+
+/// Store `events` for `agent_id`, oldest first, then keep only the agent's
+/// newest `ACTIVITY_PER_AGENT`.
 pub fn post_activity(
     conn: &Connection,
     agent_id: i64,
     now: &str,
-    events: &[(String, String)],
+    events: &[NewActivity],
 ) -> Result<()> {
     let mut insert = conn.prepare(
-        "INSERT INTO activity (agent_id, created_at, event, record) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO activity (agent_id, created_at, event, record, output)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
-    for (event, record) in events {
-        insert.execute(params![agent_id, now, event, record])?;
+    for e in events {
+        insert.execute(params![agent_id, now, e.event, e.record, e.output])?;
     }
     conn.execute(
         "DELETE FROM activity WHERE agent_id = ?1 AND id <=
@@ -2962,7 +2985,7 @@ pub fn activity_page(
         filter.push_str(&format!(" AND a.agent_id IN ({})", ids.join(", ")));
     }
     let sql = format!(
-        "SELECT a.id, a.created_at, ag.name, h.name, a.record
+        "SELECT a.id, a.created_at, ag.name, h.name, o.human_id, a.record, a.output
          FROM activity a
          JOIN agents ag ON ag.id = a.agent_id
          LEFT JOIN agent_owners o ON o.agent_id = ag.id
@@ -2978,7 +3001,9 @@ pub fn activity_page(
                 created_at: r.get(1)?,
                 agent: r.get(2)?,
                 owner: r.get(3)?,
-                record: r.get(4)?,
+                owner_id: r.get(4)?,
+                record: r.get(5)?,
+                output: r.get(6)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -3185,6 +3210,11 @@ pub fn data_version(conn: &Connection) -> Result<i64> {
 mod tests {
     use super::*;
 
+    use NewActivity as A;
+    fn plain(event: &str, record: impl Into<String>) -> NewActivity {
+        A::plain(event, record)
+    }
+
     fn human(conn: &Connection, name: &str) -> Principal {
         Principal {
             kind: Kind::Human,
@@ -3257,22 +3287,16 @@ mod tests {
             &conn,
             mateo.id,
             "2026-10-17T09:00:00Z",
-            &[("text".into(), "e".into())],
+            &[plain("text", "e")],
         )
         .unwrap();
         assert_eq!(last_sent("Mateo").as_deref(), Some("2026-10-17T10:00:00Z"));
         // Zed only posts activity.
-        post_activity(
-            &conn,
-            zed.id,
-            "2026-10-17T11:00:00Z",
-            &[("text".into(), "e".into())],
-        )
-        .unwrap();
+        post_activity(&conn, zed.id, "2026-10-17T11:00:00Z", &[plain("text", "e")]).unwrap();
         assert_eq!(last_sent("Zed").as_deref(), Some("2026-10-17T11:00:00Z"));
         // Trimming keeps the newest events, so the max survives it.
-        let events = |n: i64| -> Vec<(String, String)> {
-            (0..n).map(|i| ("text".into(), format!("e{i}"))).collect()
+        let events = |n: i64| -> Vec<NewActivity> {
+            (0..n).map(|i| plain("text", format!("e{i}"))).collect()
         };
         post_activity(
             &conn,
@@ -3359,10 +3383,8 @@ mod tests {
              VALUES (1, 'Mateo', 'a', '/', 'h', 't', 't'), (2, 'Zed', 'b', '/', 'h', 't', 't')",
         )
         .unwrap();
-        let events = |n: i64, tag: &str| -> Vec<(String, String)> {
-            (0..n)
-                .map(|i| ("text".to_string(), format!("{tag}{i}")))
-                .collect()
+        let events = |n: i64, tag: &str| -> Vec<NewActivity> {
+            (0..n).map(|i| plain("text", format!("{tag}{i}"))).collect()
         };
         post_activity(&conn, 2, "t", &events(3, "zed")).unwrap();
         post_activity(&conn, 1, "t", &events(ACTIVITY_PER_AGENT, "a")).unwrap();
@@ -3758,7 +3780,7 @@ mod tests {
         let post = |conn: &Connection, events: &[&str]| {
             let rows: Vec<_> = events
                 .iter()
-                .map(|e| (e.to_string(), format!(r#"{{"event":"{e}"}}"#)))
+                .map(|e| plain(e, format!(r#"{{"event":"{e}"}}"#)))
                 .collect();
             post_activity(conn, 1, "2026-11-09T00:00:00Z", &rows).unwrap();
         };

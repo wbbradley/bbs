@@ -788,6 +788,26 @@ table.list .status {
   white-space: pre-wrap;
   word-break: break-word;
 }
+.tool-line .more {
+  flex: none;
+  border: 0;
+  background: none;
+  padding: 0 2px;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.tool-output {
+  margin: 2px 0 6px 2em;
+  padding: 6px 8px;
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--bg-deep);
+  border-left: 2px solid var(--border);
+  font-size: 11.5px;
+}
 .tool-line .took {
   color: var(--faint);
   flex: none;

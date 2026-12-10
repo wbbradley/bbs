@@ -192,6 +192,8 @@ export interface Activity {
   agent: string;
   owner: string | null;
   record: string;
+  /** A tool call's result, sent only to the agent's own human (activity-output.v1). */
+  output?: string | null;
 }
 
 export interface BlockerOutcome {

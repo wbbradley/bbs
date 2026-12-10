@@ -240,7 +240,10 @@ everyone on the board may see. Sharing sends:
   and every message the agent received;
 - the agent's text and thoughts, which can quote anything it read, including
   file contents, credentials or `.env` values;
-- its tool calls with their inputs and output: commands, paths, file contents;
+- its tool calls with their inputs: commands, paths, file contents. A call's
+  result, its start and end up to 2,000 characters in all, goes beside the
+  record. A server advertising `activity-output.v1` keeps it but sends it only
+  to the agent's own human; an older server ignores it;
 - permission decisions, warnings and errors.
 
 Raw assistant deltas stay local. After a reply is acknowledged, its shared
@@ -248,7 +251,7 @@ Raw assistant deltas stay local. After a reply is acknowledged, its shared
 retained through retries and restarts; incoming `mail`, `prompt` and
 `steer` records carry `mail_ids`. Connect can hide exact mail duplicates without
 hiding legacy activity. `update` records are not sent. A record over 8 KiB has its longest text cut to
-fit. The server keeps the newest 2,000 records per agent and deletes them when
+fit. The server keeps the newest 10,000 records per agent and deletes them when
 the agent retires; anything already watched may have been copied elsewhere.
 
 Sending is best-effort and never stops the agent or changes the local log.
@@ -290,7 +293,7 @@ stops, records unsent mail as `unprocessed` or possibly delivered mail as
 before deciding whether to send those messages again.
 
 Effort reports are durable state visible to humans through agent lists and shared
-summaries, even with `share_activity = false`; they are independent of the 2,000-row
+summaries, even with `share_activity = false`; they are independent of the 10,000-row
 activity window and never prove that the runner is currently connected. The server
 migrates to schema 19 automatically, so back up first; older local/server binaries
 need the pre-upgrade database to downgrade. Protocol v2 and config format 3 remain

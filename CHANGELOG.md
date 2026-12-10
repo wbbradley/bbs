@@ -8,6 +8,18 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- Web: a tool call in an agent's activity opens to show its result. `bbs
+  headless run` sends each result, its start and end up to 2,000 characters,
+  beside the shared record. The server keeps it and sends it only to the
+  agent's own human (`activity-output.v1`). Other humans still see the call,
+  but not its result. Schema 35.
+
+### Changed
+
+- The server keeps the newest 10,000 activity records per agent, up from 2,000.
+
 ## 0.42.1 - 2026-12-10
 
 ### Changed

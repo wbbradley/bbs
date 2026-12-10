@@ -2031,11 +2031,11 @@ mod tests {
         assert_eq!(outbox.ready().unwrap().body, "first last\n");
         delivered(&mut outbox, &mut log, &key, 42).unwrap();
         log.event("turn_end", json!({}));
-        let text: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        let text: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap().record).unwrap();
         assert_eq!(text["mail_id"], 42);
         assert_eq!(text["ts"], emitted_at);
         assert_eq!(text["text"], "first last\n");
-        let end: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        let end: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap().record).unwrap();
         assert_eq!(end["event"], "turn_end");
         assert!(rx.try_recv().is_err());
     }

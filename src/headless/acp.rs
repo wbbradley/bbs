@@ -15,7 +15,10 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use super::effort;
-use super::harness::{EffortUnconfirmed, Event, MAX_INPUT_CHARS, SETUP_TIMEOUT, truncate};
+use super::harness::{
+    EffortUnconfirmed, Event, MAX_INPUT_CHARS, MAX_OUTPUT_CHARS, SETUP_TIMEOUT, head_and_tail,
+    truncate,
+};
 use super::rpc::{Incoming, Process, Rpc};
 use super::settings::{HarnessConfig, McpEnv};
 use super::{context, input};
@@ -662,10 +665,39 @@ fn update_event(update: &Value) -> Option<Event> {
                     truncate(input.to_string(), MAX_INPUT_CHARS).into(),
                 );
             }
+            if let Some(output) = tool_output(update) {
+                fields.insert(
+                    "output".into(),
+                    head_and_tail(output, MAX_OUTPUT_CHARS).into(),
+                );
+            }
             Event::Tool(id, Value::Object(fields))
         }
         other => Event::Other(other.to_string()),
     })
+}
+
+/// A tool call's result as text: its `rawOutput` (a string, or text blocks),
+/// else the text and diffs in its `content`.
+fn tool_output(update: &Value) -> Option<String> {
+    let texts = |blocks: &[Value]| -> Vec<String> {
+        blocks
+            .iter()
+            .filter_map(|b| match b["type"].as_str() {
+                Some("text") => b["text"].as_str().map(str::to_string),
+                Some("content") => b["content"]["text"].as_str().map(str::to_string),
+                Some("diff") => Some(format!("diff {}", b["path"].as_str().unwrap_or("?"))),
+                _ => None,
+            })
+            .collect()
+    };
+    let text = match update.get("rawOutput") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(blocks)) => texts(blocks).join("\n"),
+        Some(v @ Value::Object(_)) => v.to_string(),
+        _ => texts(update["content"].as_array().map_or(&[][..], Vec::as_slice)).join("\n"),
+    };
+    (!text.trim().is_empty()).then_some(text)
 }
 
 #[cfg(test)]
@@ -737,6 +769,45 @@ mod tests {
         assert_eq!(id, "t1");
         assert_eq!(fields["title"], "Run ls");
         assert_eq!(fields["input"], "{\"command\":\"ls\"}");
+        assert!(fields.get("output").is_none());
+        // A result: rawOutput as a string or text blocks, else content.
+        let done = |extra: Value| {
+            let mut u = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed" });
+            u.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            match update_event(&u) {
+                Some(Event::Tool(_, f)) => f.get("output").cloned(),
+                e => panic!("{e:?}"),
+            }
+        };
+        assert_eq!(
+            done(json!({ "rawOutput": "a.txt\nb.txt" })),
+            Some(json!("a.txt\nb.txt"))
+        );
+        assert_eq!(
+            done(
+                json!({ "rawOutput": [{ "type": "text", "text": "one" }, { "type": "image" }, { "type": "text", "text": "two" }] })
+            ),
+            Some(json!("one\ntwo"))
+        );
+        assert_eq!(
+            done(json!({ "content": [
+                { "type": "content", "content": { "type": "text", "text": "done" } },
+                { "type": "diff", "path": "src/a.rs", "oldText": "x", "newText": "y" },
+            ] })),
+            Some(json!("done\ndiff src/a.rs"))
+        );
+        assert_eq!(done(json!({ "rawOutput": "  " })), None);
+        let long =
+            done(json!({ "rawOutput": format!("{}{}", "a".repeat(5000), "z".repeat(5000)) }))
+                .unwrap();
+        let long = long.as_str().unwrap();
+        assert!(
+            long.starts_with("aaa")
+                && long.ends_with("zzz")
+                && long.contains("[8000 characters cut]")
+        );
         assert!(update_event(&json!({ "sessionUpdate": "user_message_chunk" })).is_none());
         assert!(matches!(
             update_event(&json!({ "sessionUpdate": "plan" })),

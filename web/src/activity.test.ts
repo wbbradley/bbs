@@ -116,3 +116,23 @@ describe("goal records", () => {
     ]);
   });
 });
+
+describe("tool results", () => {
+  it("carry a call's result, from a partial update or its completion", () => {
+    const tool = (id: number, record: object, output?: string) => ({ ...rec(id, "2026-12-10T12:00:00Z", { event: "tool", ...record }), output });
+    const entries = buildActivity([
+      tool(1, { id: "a", status: "pending", title: "ls" }),
+      tool(2, { id: "a" }, "a.txt"),
+      tool(3, { id: "b", status: "pending", title: "cat .env" }),
+      tool(4, { id: "b", status: "completed" }),
+      tool(5, { id: "a", status: "completed" }),
+      tool(6, { id: "c", status: "failed", title: "make" }, "error: no rule"),
+    ]);
+    const outputs = entries.map((e) => (e.kind === "tool" ? [e.name, e.status, e.output] : null));
+    expect(outputs).toEqual([
+      ["ls", "completed", "a.txt"],
+      ["cat .env", "completed", ""],
+      ["make", "failed", "error: no rule"],
+    ]);
+  });
+});

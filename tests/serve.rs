@@ -824,6 +824,7 @@ async fn agent_summaries_stream_what_a_human_has_yet_to_read_or_see() {
     client.set_status(as_agent(&a.token, status)).await.unwrap();
     let events = tokio_stream::iter(vec![proto::ActivityEvent {
         record: r#"{"ts":"2026-10-16T12:00:00Z","event":"text"}"#.into(),
+        output: None,
     }]);
     client
         .post_activity(as_agent(&a.token, events))
