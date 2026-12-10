@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.43.0 - 2026-12-10
+
 ### Added
 
 - Web: a tool call in an agent's activity opens to show its result. `bbs
