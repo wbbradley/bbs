@@ -8,6 +8,15 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Changed
+
+- Web: a blocker with earlier versions opens scrolled to its current version,
+  under a "Latest" marker, instead of at the oldest one. Earlier versions stay
+  above it, oldest first.
+- Web: on a narrow screen the blocker list and the open blocker scroll together,
+  so the list scrolls out of view instead of keeping 40% of the height.
+  Picking a blocker scrolls it into view.
+
 ## 0.42.0 - 2026-12-09
 
 ### Added

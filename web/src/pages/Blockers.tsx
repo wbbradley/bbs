@@ -14,7 +14,7 @@ import { MicButton } from "../components/Dictation";
 import { Link, paths } from "../router";
 import { useBoard } from "../store";
 import { BlockerChoiceMode, BlockerStatus, Kind, type Blocker, type BlockerMutationResponse } from "../types";
-import { ago, draftOwnerNow, loadDraft, ownedKey, randomKey, same, saveDraft, storage } from "../util";
+import { ago, draftOwnerNow, loadDraft, ownedKey, randomKey, revealDetail, same, saveDraft, storage } from "../util";
 
 /** After a blocker's text changes under the reader, its actions wait this long. */
 export const REPLACED_GUARD_MS = 1000;
@@ -175,6 +175,7 @@ function OpenBlockers({ active }: { active: boolean }) {
   const target = asked ?? nearest(selected, order.current, roots);
   const current = rows.find((b) => b.root_id === target) ?? null;
   const answerInput = useRef<HTMLTextAreaElement>(null);
+  const detail = useRef<HTMLDivElement>(null);
   // Only a copy scrolls the box into view: the copied command's output is
   // pasted there next.
   const focusAnswer = useCallback(
@@ -286,6 +287,7 @@ function OpenBlockers({ active }: { active: boolean }) {
                 onClick={() => {
                   setSelected(b.root_id);
                   setDone(null);
+                  revealDetail(detail.current);
                   if (b.root_id === target) focusAnswer();
                 }}
               >
@@ -298,7 +300,7 @@ function OpenBlockers({ active }: { active: boolean }) {
             ))}
             {board.blockers?.has_more && <div className="blocker-row faint">More beyond the first 50…</div>}
           </div>
-          <div className="blocker-detail">
+          <div className="blocker-detail" ref={detail}>
             {done && <div className="notice info">{done}</div>}
             {current ? (
               <BlockerCard

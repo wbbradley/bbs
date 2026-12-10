@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { rpc } from "../api";
 import { Markdown } from "../Markdown";
 import { BlockerStatus, Kind, type Blocker } from "../types";
@@ -39,12 +39,15 @@ async function load(id: number, before: number): Promise<Earlier> {
 /**
  * The versions before `b` in its chain, oldest first, as a conversation:
  * each question with the human's answer, and rewrites nobody answered folded
- * away as edits. Nothing for a chain of one.
+ * away as edits. Nothing for a chain of one. When the earlier versions first
+ * appear, the view scrolls to the current one, so it is what the reader sees.
  */
 export function BlockerThread({ b }: { b: Blocker }) {
   const [earlier, setEarlier] = useState<Earlier | null>(() => cache.get(b.id) ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const latest = useRef<HTMLDivElement>(null);
+  const scrolled = useRef(false);
 
   useEffect(() => {
     setEarlier(cache.get(b.id) ?? null);
@@ -61,6 +64,13 @@ export function BlockerThread({ b }: { b: Blocker }) {
       live = false;
     };
   }, [b.id, b.replaces]);
+
+  // Once per version: later pages of older versions keep the reader's place.
+  useLayoutEffect(() => {
+    if (scrolled.current || !earlier?.versions.length) return;
+    scrolled.current = true;
+    latest.current?.scrollIntoView?.({ block: "start" });
+  }, [earlier]);
 
   if (b.replaces === null) return null;
 
@@ -87,6 +97,7 @@ export function BlockerThread({ b }: { b: Blocker }) {
         <button className="btn small" disabled={busy} onClick={more}>{busy ? "Loading…" : "Show earlier"}</button>
       )}
       {earlier?.versions.map((v) => <Version key={v.id} v={v} />)}
+      <div ref={latest} className="blocker-thread-latest">Latest</div>
     </section>
   );
 }

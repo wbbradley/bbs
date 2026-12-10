@@ -96,4 +96,44 @@ describe("blocker thread", () => {
     expect(screen.getByText("Answer to 8")).toBeTruthy();
     expect(screen.queryByText("Answer to 1")).toBeNull();
   });
+
+  it("scrolls to the latest version once the thread first appears, not again for older pages", async () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    try {
+      render(<BlockerThread b={version(3, BlockerStatus.Open, 2)} />);
+      await act(async () => api.take("get_blocker").resolve(history([version(2, BlockerStatus.Answered, 1)], 2)));
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect((scroll.mock.contexts[0] as Element).textContent).toBe("Latest");
+      fireEvent.click(screen.getByRole("button", { name: "Show earlier" }));
+      await act(async () => api.take("get_blocker").resolve(history([version(1, BlockerStatus.Answered, null)])));
+      expect(scroll).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
+  it("brings the detail up after a pick only on a narrow screen", async () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    const narrow = (matches: boolean) => { window.matchMedia = (() => ({ matches })) as unknown as typeof window.matchMedia; };
+    try {
+      api.auto.set("list_blockers", () => ({
+        blockers: [version(1, BlockerStatus.Answered, null), { ...version(5, BlockerStatus.Answered, null), root_id: 5 }],
+        active_count: 0, has_more: false, next_before_closed_id: null,
+      }));
+      render(<ClosedBlockers />);
+      await act(async () => {});
+      narrow(false);
+      fireEvent.click(screen.getByText("Question 5?", { selector: ".preview" }));
+      expect(scroll).not.toHaveBeenCalled();
+      narrow(true);
+      fireEvent.click(screen.getByText("Question 1?", { selector: ".preview" }));
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect((scroll.mock.contexts[0] as Element).className).toBe("blocker-detail");
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+      delete (window as { matchMedia?: unknown }).matchMedia;
+    }
+  });
 });
