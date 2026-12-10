@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use serde_json::{Map, Value, json};
 
+use crate::headless::share::{Shared, capped};
 use crate::service::fmt_time;
 use crate::ui::activity::Activity;
 use crate::ui::to_ansi;
@@ -20,7 +21,7 @@ pub struct Log {
     pending: Option<(&'static str, String)>,
     /// With `share_activity`, where records also go, and how many the full
     /// queue dropped.
-    share: Option<(tokio::sync::mpsc::Sender<String>, u64)>,
+    share: Option<(tokio::sync::mpsc::Sender<Shared>, u64)>,
 }
 
 impl Log {
@@ -42,8 +43,9 @@ impl Log {
         })
     }
 
-    /// Also send each record but `update` to `share`, cut to fit.
-    pub fn share(&mut self, share: tokio::sync::mpsc::Sender<String>) {
+    /// Also send each record but `update` to `share`, cut to fit, with any
+    /// tool `output` taken out and sent beside it.
+    pub fn share(&mut self, share: tokio::sync::mpsc::Sender<Shared>) {
         self.share = Some((share, 0));
     }
 
@@ -74,7 +76,10 @@ impl Log {
         fields["event"] = event.into();
         if let Some((share, dropped)) = &mut self.share
             && share
-                .try_send(crate::headless::share::capped(&fields))
+                .try_send(Shared {
+                    record: capped(&fields),
+                    output: None,
+                })
                 .is_err()
         {
             *dropped += 1;
@@ -111,9 +116,7 @@ impl Log {
         let record = Value::Object(record);
         if let Some((share, dropped)) = &mut self.share
             && event != "update"
-            && share
-                .try_send(crate::headless::share::capped(&record))
-                .is_err()
+            && share.try_send(shared(&record)).is_err()
         {
             *dropped += 1;
             if dropped.is_power_of_two() {
@@ -209,9 +212,42 @@ fn render(line: &str) -> String {
     format!("{ts} {event}:{body}\n")
 }
 
+/// `record` to share: a tool's output goes beside it, only to its human.
+fn shared(record: &Value) -> Shared {
+    let mut record = record.clone();
+    let output = record
+        .as_object_mut()
+        .and_then(|r| r.remove("output"))
+        .and_then(|o| o.as_str().map(str::to_string));
+    Shared {
+        record: capped(&record),
+        output,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_output_is_logged_but_shared_beside_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        let mut log = Log::open(&path).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        log.share(tx);
+        log.event(
+            "tool",
+            json!({ "id": "t1", "status": "completed", "output": "SECRET=1" }),
+        );
+        log.event("tool", json!({ "id": "t2", "status": "pending" }));
+        let first = rx.try_recv().unwrap();
+        assert!(!first.record.contains("SECRET"), "{}", first.record);
+        assert_eq!(first.output.as_deref(), Some("SECRET=1"));
+        assert_eq!(rx.try_recv().unwrap().output, None);
+        let logged = std::fs::read_to_string(&path).unwrap();
+        assert!(logged.contains("\"output\":\"SECRET=1\""), "{logged}");
+    }
 
     #[test]
     fn shares_records_but_updates_and_drops_what_the_queue_cannot_hold() {
@@ -229,8 +265,8 @@ mod tests {
         assert_eq!(log.share.as_ref().unwrap().1, 1);
         log.unshare();
         let mut shared = Vec::new();
-        while let Ok(record) = rx.try_recv() {
-            let record: Value = serde_json::from_str(&record).unwrap();
+        while let Ok(s) = rx.try_recv() {
+            let record: Value = serde_json::from_str(&s.record).unwrap();
             shared.push(record["event"].as_str().unwrap().to_string());
         }
         assert_eq!(shared, ["text", "turn_end"]);
@@ -248,7 +284,7 @@ mod tests {
             "text",
             json!({ "text": "delayed", "mail_id": 7, "ts": "2026-01-01T00:00:00Z" }),
         );
-        let record: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        let record: Value = serde_json::from_str(&rx.try_recv().unwrap().record).unwrap();
         assert_eq!(record["ts"], "2026-01-01T00:00:00Z");
     }
 

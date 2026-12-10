@@ -17,6 +17,8 @@ export type ActivityEntry =
       name: string;
       status: string;
       took: string;
+      /** The call's result, when the server sent it to this human. */
+      output: string;
     }
   | { kind: "prompt"; id: number; at: string; text: string; mailIds: number[] }
   | { kind: "steer"; id: number; at: string; text: string; mailIds: number[] }
@@ -145,14 +147,21 @@ export function buildActivity(records: Activity[]): ActivityEntry[] {
         const callId = str(r, "id");
         const status = str(r, "status");
         const title = str(r, "title");
+        const output = a.output ?? "";
         const known = running.get(callId);
         if (known && title) known.entry.name = toolName(title);
+        if (known && output) {
+          // A new object, so the memoized row redraws.
+          const i = out.indexOf(known.entry);
+          known.entry = { ...known.entry, output };
+          if (i >= 0) out[i] = known.entry;
+        }
         // Partial updates carry output or a title, but no status.
         if (!status) break;
         const ts = Date.parse(str(r, "ts"));
         if (status === "pending" || status === "in_progress") {
           if (!known) {
-            const entry = { ...base, kind: "tool" as const, callId, name: toolName(title), status: "running", took: "" };
+            const entry = { ...base, kind: "tool" as const, callId, name: toolName(title), status: "running", took: "", output };
             running.set(callId, { entry, started: ts });
             out.push(entry);
           }
@@ -165,11 +174,11 @@ export function buildActivity(records: Activity[]): ActivityEntry[] {
           // The finished call takes the place of its running line, a new object
           // so memoized rows redraw.
           const i = out.indexOf(known.entry);
-          const done = { ...known.entry, status, took };
+          const done = { ...known.entry, status, took, output: output || known.entry.output };
           if (i >= 0) out[i] = done;
           else out.push(done);
         } else {
-          out.push({ ...base, kind: "tool", callId, name: toolName(title), status, took });
+          out.push({ ...base, kind: "tool", callId, name: toolName(title), status, took, output });
         }
         break;
       }

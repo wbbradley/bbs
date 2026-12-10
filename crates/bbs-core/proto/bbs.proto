@@ -998,7 +998,13 @@ message SearchResponse {
 
 // One record from the agent's local headless log: a JSON object with a string
 // "event", at most 8 KiB.
-message ActivityEvent { string record = 1; }
+message ActivityEvent {
+  string record = 1;
+  // A tool call's result, at most 8 KiB, kept apart from the record because
+  // only the agent's own human may read it (activity-output.v1). Servers
+  // without the capability ignore it, so it is never shown more widely.
+  optional string output = 2;
+}
 message PostActivityResponse { uint32 accepted = 1; }
 message ActivityRequest {
   uint32 backlog = 1;            // 1 to 1000
@@ -1011,6 +1017,9 @@ message Activity {
   string agent = 3;
   optional string owner = 4;     // the agent's human
   string record = 5;             // as posted
+  // The posted tool result, only when the caller is the agent's own human
+  // (activity-output.v1).
+  optional string output = 6;
 }
 message ActivitySnapshot { repeated Activity events = 1; }
 

@@ -3288,6 +3288,7 @@ mod tests {
     fn event(record: &str) -> proto::ActivityEvent {
         proto::ActivityEvent {
             record: record.into(),
+            output: None,
         }
     }
 

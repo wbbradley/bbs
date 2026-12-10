@@ -1788,6 +1788,7 @@ mod tests {
                 Some(m) => format!(r#"{{"event":"text","text":"copy","mail_id":{m}}}"#),
                 None => r#"{"event":"turn_end","stop_reason":"end_turn"}"#.into(),
             },
+            output: None,
         };
         let push = |stream: &mut Stream, records: Vec<proto::Activity>| {
             let data = Data::Activity {

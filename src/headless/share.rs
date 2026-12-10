@@ -21,6 +21,13 @@ use crate::service::{Caller, MAX_ACTIVITY_BYTES};
 
 /// Records waiting to be sent; more are dropped.
 pub const QUEUE: usize = 256;
+
+/// A record to share, and a tool result sent beside it, never inside it.
+#[derive(Debug)]
+pub struct Shared {
+    pub record: String,
+    pub output: Option<String>,
+}
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// A connection that lasted this long resets the backoff.
@@ -35,7 +42,7 @@ pub fn start(
     dir: PathBuf,
     token: String,
     warn: mpsc::UnboundedSender<String>,
-) -> (mpsc::Sender<String>, JoinHandle<()>) {
+) -> (mpsc::Sender<Shared>, JoinHandle<()>) {
     let (tx, rx) = mpsc::channel(QUEUE);
     (tx, tokio::spawn(send(config, dir, token, rx, warn)))
 }
@@ -46,7 +53,7 @@ async fn send(
     config: Config,
     dir: PathBuf,
     token: String,
-    mut rx: mpsc::Receiver<String>,
+    mut rx: mpsc::Receiver<Shared>,
     warn: mpsc::UnboundedSender<String>,
 ) {
     let mut backoff = MIN_BACKOFF;
@@ -75,7 +82,7 @@ async fn connection(
     config: &Config,
     dir: &std::path::Path,
     token: &str,
-    rx: &mut mpsc::Receiver<String>,
+    rx: &mut mpsc::Receiver<Shared>,
 ) -> Result<()> {
     let caller = Caller {
         token: Some(token.to_string()),
@@ -83,7 +90,10 @@ async fn connection(
     };
     let mut backend = Backend::open(config, dir, caller).await?;
     let (tx, stream) = mpsc::channel(QUEUE);
-    let events = ReceiverStream::new(stream).map(|record| proto::ActivityEvent { record });
+    let events = ReceiverStream::new(stream).map(|s: Shared| proto::ActivityEvent {
+        record: s.record,
+        output: s.output,
+    });
     let post = backend.post_activity(events);
     tokio::pin!(post);
     let mut tx = Some(tx);

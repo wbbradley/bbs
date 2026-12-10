@@ -17,6 +17,12 @@ use super::settings::{HarnessConfig, HarnessType};
 pub const SETUP_TIMEOUT: Duration = Duration::from_secs(120);
 /// Longest tool input kept in an event.
 pub const MAX_INPUT_CHARS: usize = 2000;
+/// Longest tool result kept in an event: its start and its end, where errors
+/// usually are.
+pub const MAX_OUTPUT_CHARS: usize = 2000;
+// Kept results always fit the server's limit: four bytes a character at most,
+// plus the cut marker.
+const _: () = assert!(MAX_OUTPUT_CHARS * 4 + 64 <= crate::service::MAX_ACTIVITY_BYTES);
 
 /// What the harness reported during a session.
 #[derive(Debug)]
@@ -218,6 +224,17 @@ pub fn truncate(mut s: String, max: usize) -> String {
         s.push('…');
     }
     s
+}
+
+/// `s` cut to its first and last `max / 2` characters, marking what went.
+pub fn head_and_tail(s: String, max: usize) -> String {
+    let count = s.chars().count();
+    if count <= max {
+        return s;
+    }
+    let head: String = s.chars().take(max / 2).collect();
+    let tail: String = s.chars().skip(count - (max - max / 2)).collect();
+    format!("{head}\n…[{} characters cut]…\n{tail}", count - max)
 }
 
 /// Definite rejection before a prompt was accepted. Its mail can be retried.

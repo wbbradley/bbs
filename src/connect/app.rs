@@ -9306,6 +9306,7 @@ mod tests {
             agent: "Mateo".into(),
             owner: Some("ada".into()),
             record: record.into(),
+            output: None,
         }
     }
 

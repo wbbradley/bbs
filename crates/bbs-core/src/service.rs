@@ -2838,7 +2838,8 @@ fn goal_json(goal: &proto::GoalReport) -> String {
 pub const MAX_ACTIVITY_BYTES: usize = 8 * 1024;
 
 /// Store a batch of the calling agent's activity in one transaction, trimming
-/// its history. Each record must be a JSON object with a string "event".
+/// its history. Each record must be a JSON object with a string "event"; a
+/// tool result rides beside it, at most `MAX_ACTIVITY_BYTES`.
 pub fn post_activity(
     conn: &mut Connection,
     caller: &Caller,
@@ -2848,7 +2849,21 @@ pub fn post_activity(
         let me = ctx.agent()?;
         let rows = events
             .into_iter()
-            .map(|e| Ok((activity_event(&e.record)?, e.record)))
+            .map(|e| {
+                if let Some(output) = &e.output
+                    && output.len() > MAX_ACTIVITY_BYTES
+                {
+                    bail!(
+                        "activity output is {} bytes; the limit is {MAX_ACTIVITY_BYTES}",
+                        output.len()
+                    );
+                }
+                Ok(db::NewActivity {
+                    event: activity_event(&e.record)?,
+                    record: e.record,
+                    output: e.output,
+                })
+            })
             .collect::<Result<Vec<_>>>()?;
         db::post_activity(ctx.conn, me.id, &ctx.now_s, &rows)?;
         Ok(rows.len() as u32)
@@ -2873,14 +2888,15 @@ fn activity_event(record: &str) -> Result<String> {
 }
 
 /// The newest `backlog` events from every agent, oldest first; with
-/// `after_id`, the oldest `backlog` after it. Humans only.
+/// `after_id`, the oldest `backlog` after it. Humans only; a tool result goes
+/// only to the agent's own human.
 pub fn activity(
     conn: &mut Connection,
     caller: &Caller,
     req: proto::ActivityRequest,
 ) -> Result<proto::ActivitySnapshot> {
     with_ctx(conn, caller, |ctx| {
-        ctx.human()?;
+        let me = ctx.human()?;
         if !(1..=MAX_FEED_WINDOW).contains(&req.backlog) {
             bail!(
                 "activity window must be 1 to {MAX_FEED_WINDOW} events, not {}",
@@ -2910,6 +2926,7 @@ pub fn activity(
                 agent: r.agent,
                 owner: r.owner,
                 record: r.record,
+                output: r.output.filter(|_| r.owner_id == Some(me.id)),
             })
             .collect();
         Ok(proto::ActivitySnapshot { events })
@@ -5014,6 +5031,7 @@ mod tests {
             &agents[1],
             vec![proto::ActivityEvent {
                 record: r#"{"event":"text","text":"working"}"#.into(),
+                output: None,
             }],
         )
         .unwrap();
@@ -6726,6 +6744,51 @@ mod tests {
     }
 
     #[test]
+    fn tool_output_goes_only_to_the_agents_own_human() {
+        let (mut conn, will, [mateo, _, _]) = board();
+        ensure_human(&mut conn, proto::EnsureHumanRequest { name: "ada".into() }).unwrap();
+        let ada = Caller {
+            human: Some("ada".into()),
+            ..Default::default()
+        };
+        let record = r#"{"event":"tool","id":"t1","status":"completed","title":"cat .env"}"#;
+        post_activity(
+            &mut conn,
+            &mateo,
+            vec![proto::ActivityEvent {
+                record: record.into(),
+                output: Some("SECRET=1".into()),
+            }],
+        )
+        .unwrap();
+        let seen = |conn: &mut Connection, who: &Caller| {
+            let events = activity(
+                conn,
+                who,
+                proto::ActivityRequest {
+                    backlog: 10,
+                    after_id: None,
+                    agent: Some("Mateo".into()),
+                },
+            )
+            .unwrap()
+            .events;
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].record, record);
+            events[0].output.clone()
+        };
+        assert_eq!(seen(&mut conn, &will).as_deref(), Some("SECRET=1"));
+        assert_eq!(seen(&mut conn, &ada), None);
+        // A result over the limit is refused, and nothing is stored.
+        let long = proto::ActivityEvent {
+            record: record.into(),
+            output: Some("x".repeat(MAX_ACTIVITY_BYTES + 1)),
+        };
+        assert!(post_activity(&mut conn, &mateo, vec![long]).is_err());
+        assert_eq!(seen(&mut conn, &will).as_deref(), Some("SECRET=1"));
+    }
+
+    #[test]
     fn summaries_count_unread_direct_mail_and_unseen_activity_per_agent() {
         let (mut conn, will, [mateo, zed, _]) = board();
         let summary = |conn: &mut Connection| {
@@ -6771,6 +6834,7 @@ mod tests {
             (0..n)
                 .map(|i| proto::ActivityEvent {
                     record: format!(r#"{{"ts":"2026-10-16T12:00:0{i}Z","event":"text"}}"#),
+                    output: None,
                 })
                 .collect::<Vec<_>>()
         };

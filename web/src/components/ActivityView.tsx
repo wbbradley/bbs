@@ -5,7 +5,7 @@ import { clock, fullTime } from "../util";
 
 type Tool = Extract<ActivityEntry, { kind: "tool" }>;
 
-/** A run of tool calls, one line each; a click shows a call's whole command. */
+/** A run of tool calls, one line each; a click shows a call's whole command and its result. */
 export const ToolRun = memo(function ToolRun({ calls }: { calls: Tool[] }) {
   return (
     <div className="act-tools">
@@ -21,14 +21,22 @@ function ToolLine({ call }: { call: Tool }) {
   const mark = call.status === "completed" ? "✓" : call.status === "failed" ? "✗" : call.status === "running" ? "…" : "•";
   const cls = ["completed", "failed", "running"].includes(call.status) ? call.status : "";
   return (
-    <div className={`tool-line ${cls}${open ? " open" : ""}`} title={fullTime(call.at)}>
-      <span className="mark">{mark}</span>
-      <span className="name" onClick={() => setOpen(!open)}>
-        {open ? call.name : call.name.replace(/\s+/g, " ")}
-      </span>
-      <span className="state">{call.status}</span>
-      {call.took && <span className="took">({call.took})</span>}
-    </div>
+    <>
+      <div className={`tool-line ${cls}${open ? " open" : ""}`} title={fullTime(call.at)}>
+        <span className="mark">{mark}</span>
+        <span className="name" onClick={() => setOpen(!open)}>
+          {open ? call.name : call.name.replace(/\s+/g, " ")}
+        </span>
+        {call.output && (
+          <button type="button" className="more" aria-expanded={open} aria-label={open ? "Hide result" : "Show result"} onClick={() => setOpen(!open)}>
+            {open ? "▾" : "▸"}
+          </button>
+        )}
+        <span className="state">{call.status}</span>
+        {call.took && <span className="took">({call.took})</span>}
+      </div>
+      {open && call.output && <pre className="tool-output">{call.output}</pre>}
+    </>
   );
 }
 

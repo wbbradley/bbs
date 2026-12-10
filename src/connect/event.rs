@@ -2538,7 +2538,9 @@ mod tests {
         crate::db::insert_agent(&conn, &agent_row("Mateo", "a", ada)).unwrap();
         // Mateo is nobody's agent; tests that need an owner add one.
         conn.execute("DELETE FROM agent_owners", []).unwrap();
-        let events = vec![("text".into(), r#"{"event":"text","text":"history"}"#.into()); 500];
+        let events: Vec<_> = (0..500)
+            .map(|_| crate::db::NewActivity::plain("text", r#"{"event":"text","text":"history"}"#))
+            .collect();
         crate::db::post_activity(&conn, 1, "t", &events).unwrap();
         let opener = Opener {
             config: Config::default(),
@@ -2881,7 +2883,10 @@ mod tests {
                 &conn,
                 1,
                 "u",
-                &[("turn_end".into(), r#"{"event":"turn_end"}"#.into())],
+                &[crate::db::NewActivity::plain(
+                    "turn_end",
+                    r#"{"event":"turn_end"}"#,
+                )],
             )
             .unwrap();
             let (mut live, mut history) = (Vec::new(), None);
@@ -2955,7 +2960,10 @@ mod tests {
             &conn,
             1,
             "u",
-            &[("turn_end".into(), r#"{"event":"turn_end"}"#.into())],
+            &[crate::db::NewActivity::plain(
+                "turn_end",
+                r#"{"event":"turn_end"}"#,
+            )],
         )
         .unwrap();
         let Event::Data(Data::Activity {
@@ -2984,7 +2992,7 @@ mod tests {
             &conn,
             1,
             "u",
-            &[("text".into(), r#"{"event":"text"}"#.into())],
+            &[crate::db::NewActivity::plain("text", r#"{"event":"text"}"#)],
         )
         .unwrap();
         let mut progress = ProgressState::default();
