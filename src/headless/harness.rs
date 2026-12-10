@@ -20,6 +20,9 @@ pub const MAX_INPUT_CHARS: usize = 2000;
 /// Longest tool result kept in an event: its start and its end, where errors
 /// usually are.
 pub const MAX_OUTPUT_CHARS: usize = 2000;
+// Kept results always fit the server's limit: four bytes a character at most,
+// plus the cut marker.
+const _: () = assert!(MAX_OUTPUT_CHARS * 4 + 64 <= crate::service::MAX_ACTIVITY_BYTES);
 
 /// What the harness reported during a session.
 #[derive(Debug)]
