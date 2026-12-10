@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.42.1 - 2026-12-10
+
 ### Changed
 
 - Web: a blocker with earlier versions opens scrolled to its current version,
