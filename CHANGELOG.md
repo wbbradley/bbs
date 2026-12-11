@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.44.0 - 2026-12-11
+
 ### Added
 
 - Web: a "Later" queue on each agent's page, for messages to send the agent
