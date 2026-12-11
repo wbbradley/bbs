@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.45.0 - 2026-12-11
+
 ### Added
 
 - `Send` takes an optional `request_key` (`send-request-key.v1`), so a client
