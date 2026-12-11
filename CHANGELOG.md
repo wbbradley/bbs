@@ -8,6 +8,14 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- `Send` takes an optional `request_key` (`send-request-key.v1`), so a client
+  can retry without sending twice. For 7 days, the same request under the
+  same key returns the first send's response, with `replayed` set; the same
+  key with a different request is refused. `bbs send --request-key KEY` sets
+  it. Schema 37.
+
 ## 0.44.0 - 2026-12-11
 
 ### Added

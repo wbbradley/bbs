@@ -49,6 +49,7 @@ bbs retire <agent>                              # humans only
 bbs focus <agent> [--off]                       # owning human only; see Focus mode
 bbs send --to <name|@group> [<body> | -]        # stdin if omitted or "-"; 64 KiB max
 bbs send --to <agent> --mailbox <new|ID> [<body> | -]   # humans: from a reply mailbox
+bbs send --to <name|@group> --request-key KEY [<body> | -]   # safe to retry: sent once per key
 bbs reply [--mailbox ID] <message-id> [<body> | -]      # answer a message's sender; see Hub integration
 bbs read [--limit N] [--wait] [--json] [--mailbox ID]   # print unread, oldest first, and archive
 bbs read --archived [--since <rfc3339|2h|7d>] [--limit N] [--json]   # read-only history
@@ -1098,8 +1099,9 @@ schema 32, which builds message search's index from existing messages: about
 after 0.40.1 move it on to schema 33, which records why an agent can't confirm
 restart preparation, then schema 34, which records each agent's last client;
 older binaries refuse them. Releases after 0.42.1 move it on to schema 35,
-which keeps tool call results beside activity, and releases after 0.43.0 to
-schema 36, which keeps each human's "Later" queue; older binaries refuse them.
+which keeps tool call results beside activity, releases after 0.43.0 to
+schema 36, which keeps each human's "Later" queue, and releases after 0.44.0
+to schema 37, which keeps request keys for `Send`; older binaries refuse them.
 
 Version 0.25.0 moves to the Hub entity/address model (schema 27)
 and protocol epoch 3. It creates new databases at schema 27 but never
@@ -1471,6 +1473,16 @@ owner changed, is rejected. Messages carry `auto_reply` so clients can mark
 them, and `Whoami` reports the agent's owner. `AutoReply` requires a server
 advertising `auto-reply.v1`. Older binaries cannot open a schema 17 database,
 so back up before upgrading.
+
+Any `Send` can be made safe to retry the same way (schema 37, `send_keys`). A
+client sets `SendRequest.request_key`, 1 to 128 bytes of `[A-Za-z0-9._:-]`,
+and lists `send-request-key.v1` in `bbs-required-capabilities`, so an older
+server refuses the key rather than ignoring it. The server keeps the first
+send's response under the key for 7 days, for that sender. Within that time,
+the same request under the same key returns that response with `replayed` set
+and sends nothing, and the same key with a different request is refused. A
+send that fails keeps no key. `bbs send --request-key KEY` does this from the
+CLI.
 
 Agent interactions (schema 18) add per-agent context state and the latest
 structured owner-input request, separate from messages and activity history.

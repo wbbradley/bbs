@@ -42,6 +42,7 @@ pub const BLOCKER_CHOICES: &str = "blocker-choices.v1";
 /// Goal proposals: blockers whose approval sets the agent's goal.
 pub const BLOCKER_GOALS: &str = "blocker-goals.v1";
 pub const AGENT_NOTES: &str = "agent-notes.v1";
+pub const SEND_REQUEST_KEY: &str = "send-request-key.v1";
 /// Replicating the caller's whole personal history with `FeedRequest.sync`.
 pub const FEED_SYNC: &str = "feed-sync.v1";
 pub const AGENT_FOCUS: &str = "agent-focus.v1";
@@ -549,22 +550,35 @@ impl Backend {
                     | proto::Control::GoalDeadline)
             )
         });
+        // A keyed send also needs the server to keep the key, or a retry
+        // would send again: an older server refuses it rather than ignore it.
+        let keyed = req.request_key.is_some();
+        let caps = |base: &[&'static str]| -> Vec<&'static str> {
+            let mut caps = base.to_vec();
+            if keyed {
+                caps.push(SEND_REQUEST_KEY);
+            }
+            caps
+        };
         match self {
             Backend::Local(l) => service::send(&mut l.conn, &l.caller, req),
-            Backend::Remote(r) if effort => rpc!(r, send, req, &[AGENT_CONTROL, AGENT_EFFORT])
-                .map_err(|e| missing_rpc(e, AGENT_EFFORT)),
-            Backend::Remote(r) if goal => rpc!(r, send, req, &[AGENT_CONTROL, AGENT_GOAL])
+            Backend::Remote(r) if effort => {
+                rpc!(r, send, req, &caps(&[AGENT_CONTROL, AGENT_EFFORT]))
+                    .map_err(|e| missing_rpc(e, AGENT_EFFORT))
+            }
+            Backend::Remote(r) if goal => rpc!(r, send, req, &caps(&[AGENT_CONTROL, AGENT_GOAL]))
                 .map_err(|e| missing_rpc(e, AGENT_GOAL)),
             Backend::Remote(r) if req.control.is_some() => {
-                rpc!(r, send, req, &[AGENT_CONTROL]).map_err(|e| missing_rpc(e, AGENT_CONTROL))
+                rpc!(r, send, req, &caps(&[AGENT_CONTROL]))
+                    .map_err(|e| missing_rpc(e, AGENT_CONTROL))
             }
             Backend::Remote(r) if req.new_mailbox || req.mailbox.is_some() => {
-                rpc!(r, send, req, &[MAILBOXES]).map_err(|e| missing_rpc(e, MAILBOXES))
+                rpc!(r, send, req, &caps(&[MAILBOXES])).map_err(|e| missing_rpc(e, MAILBOXES))
             }
             Backend::Remote(r) if req.reply_to.is_some() => {
-                rpc!(r, send, req).map_err(replies_unsupported)
+                rpc!(r, send, req, &caps(&[])).map_err(replies_unsupported)
             }
-            Backend::Remote(r) => rpc!(r, send, req),
+            Backend::Remote(r) => rpc!(r, send, req, &caps(&[])),
         }
     }
 

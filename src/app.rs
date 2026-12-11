@@ -333,7 +333,12 @@ async fn dispatch(backend: &mut Backend, command: Command) -> Result<String> {
                 (true, false) => format!("{} is not send-only.\n", r.agent),
             }
         }
-        Command::Send { to, mailbox, body } => {
+        Command::Send {
+            to,
+            mailbox,
+            request_key,
+            body,
+        } => {
             let new_mailbox = mailbox.as_deref() == Some("new");
             let req = proto::SendRequest {
                 to,
@@ -343,6 +348,7 @@ async fn dispatch(backend: &mut Backend, command: Command) -> Result<String> {
                 not_to_owner: false,
                 mailbox: mailbox.filter(|_| !new_mailbox),
                 new_mailbox,
+                request_key,
             };
             let r = backend.send(req).await?;
             let mut out = match (r.recipients, &r.mailbox) {
@@ -350,6 +356,9 @@ async fn dispatch(backend: &mut Backend, command: Command) -> Result<String> {
                 (None, Some(mailbox)) => format!("Sent to {} from mailbox {mailbox}.\n", r.to),
                 (None, None) => format!("Sent to {}.\n", r.to),
             };
+            if r.replayed {
+                out = format!("Already sent with this request key; not sent again. {out}");
+            }
             if !r.skipped.is_empty() {
                 let _ = writeln!(
                     out,
@@ -903,6 +912,7 @@ pub(crate) fn reply_request(id: i64, body: String) -> proto::SendRequest {
         not_to_owner: false,
         mailbox: None,
         new_mailbox: false,
+        request_key: None,
     }
 }
 

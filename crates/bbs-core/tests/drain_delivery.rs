@@ -76,6 +76,7 @@ impl Board {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             },
         )
         .unwrap()
@@ -201,6 +202,7 @@ fn cancellation_still_requires_the_owner_while_frozen() {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             },
         );
         assert!(result.is_err());

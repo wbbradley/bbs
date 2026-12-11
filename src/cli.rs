@@ -163,6 +163,12 @@ pub enum Command {
         /// registered agent.
         #[arg(long, value_name = "new|ID")]
         mailbox: Option<String>,
+        /// A key for this send, so running the same command again (after a
+        /// timeout, say) doesn't send it twice: within 7 days, the same key
+        /// and message return the first send's result. 1 to 128 of
+        /// [A-Za-z0-9._:-]. Needs a server with send-request-key.v1.
+        #[arg(long, value_name = "KEY")]
+        request_key: Option<String>,
         /// Message body; read from stdin when omitted or "-".
         body: Option<String>,
     },

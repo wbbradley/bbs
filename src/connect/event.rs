@@ -537,6 +537,7 @@ pub async fn serve(
                             not_to_owner: false,
                             mailbox: None,
                             new_mailbox: false,
+                            request_key: None,
                         })
                         .await
                         .map(|r| r.id)
@@ -3068,6 +3069,7 @@ mod tests {
                     not_to_owner: false,
                     mailbox: None,
                     new_mailbox: false,
+                    request_key: None,
                 },
             })
             .unwrap();
@@ -3168,6 +3170,7 @@ mod tests {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             },
         )
         .unwrap();

@@ -596,6 +596,12 @@ message SendRequest {
   bool new_mailbox = 6;
   // Humans only (reply-mailboxes.v1): send from this existing mailbox ID.
   optional string mailbox = 7;
+  // A key the client chooses for this send (send-request-key.v1), 1 to 128
+  // bytes of [A-Za-z0-9._:-], so it can retry safely. The first send under a
+  // key is kept for 7 days, for this sender: the same request with the same
+  // key returns that response, with `replayed` set, and sends nothing; the
+  // same key with a different request is refused.
+  optional string request_key = 8;
 }
 message SendResponse {
   string to = 1;                   // canonical recipient: "Juliana" or "@acme"
@@ -606,6 +612,8 @@ message SendResponse {
   repeated string skipped = 4;
   // The mailbox the message was sent from, when one was used.
   optional string mailbox = 5;
+  // This is the response kept for the request's key: nothing was sent now.
+  bool replayed = 6;
 }
 
 // Auto-replies to the owning human (auto-reply.v1). The destination is the
