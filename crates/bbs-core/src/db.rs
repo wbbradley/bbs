@@ -1752,8 +1752,6 @@ pub fn find_auto_reply(
         .optional()?)
 }
 
-/// Record an accepted auto-reply. The primary key rejects a conflicting
-/// duplicate; callers treat that as a replay after re-reading.
 /// The request hash and response kept for `sender`'s request key.
 pub fn find_send_key(
     conn: &Connection,
@@ -1799,6 +1797,8 @@ pub fn prune_send_keys(conn: &Connection, cutoff: &str) -> Result<()> {
     Ok(())
 }
 
+/// Record an accepted auto-reply. The primary key rejects a conflicting
+/// duplicate; callers treat that as a replay after re-reading.
 pub fn insert_auto_reply(
     conn: &Connection,
     agent_id: i64,
