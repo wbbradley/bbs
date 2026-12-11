@@ -32,6 +32,8 @@ pub use drain::{
     check_agent_drains, report_drain, report_drain_with_changes, set_send_only,
 };
 mod later;
+#[cfg(test)]
+mod send_key_tests;
 pub use later::{MAX_LATER_PER_AGENT, add_later, delete_later, list_later, send_later};
 mod notes;
 pub use notes::{MAX_NOTE_BYTES, list_agent_notes, put_agent_note};
@@ -1037,6 +1039,7 @@ fn send_control(
         id: Some(msg),
         skipped: Vec::new(),
         mailbox: None,
+        replayed: false,
     })
 }
 
@@ -1672,114 +1675,176 @@ pub fn send(
 ) -> Result<proto::SendResponse> {
     with_ctx(conn, caller, |ctx| {
         let me = ctx.actor()?;
-        let (to, body) = (req.to.as_str(), req.body.as_str());
-        validate_body(body)?;
-        let mut run = mailbox_run(&me, req.mailbox.as_deref())?.to_string();
-        if req.new_mailbox {
-            if !run.is_empty() || req.reply_to.is_some() {
-                return Err(integration::InvalidRequest(
-                    "a new mailbox starts a conversation: send no `mailbox` or `reply_to` with it"
-                        .into(),
-                )
-                .into());
-            }
-            require_human_mailbox(&me)?;
-            run = db::new_mailbox_id(ctx.conn, me.id)?;
+        match req.request_key.as_deref() {
+            None => send_as(ctx, me, &req),
+            Some(key) => send_keyed(ctx, me, key, &req),
         }
-        if let Some(id) = req.reply_to {
-            if !to.is_empty() || req.control.is_some() {
-                return Err(integration::InvalidRequest(
-                    "a reply goes to the sender of the message it answers: leave `to` empty \
-                     and send no control"
-                        .into(),
-                )
-                .into());
-            }
-            return reply(ctx, (&me, &run), id, body, req.not_to_owner);
+    })
+}
+
+/// The most time a request key is kept: a retry after it is a new send.
+pub const SEND_KEY_DAYS: i64 = 7;
+
+/// A send with a client's request key (send-request-key.v1): the first one
+/// is sent and its response kept under the key, for the sender alone; a
+/// repeat of the same request returns that response, marked replayed,
+/// without sending again; the same key with a different request is refused.
+fn send_keyed(
+    ctx: &Ctx,
+    me: db::Principal,
+    key: &str,
+    req: &proto::SendRequest,
+) -> Result<proto::SendResponse> {
+    validate_request_key(key)?;
+    let hash = send_request_hash(req);
+    let cutoff = fmt_time(ctx.now - chrono::Duration::days(SEND_KEY_DAYS));
+    db::prune_send_keys(ctx.conn, &cutoff)?;
+    if let Some((stored, response)) = db::find_send_key(ctx.conn, &me, key)? {
+        if stored != hash {
+            bail!("request key {key:?} was used for a different send; use a new key");
         }
-        if !run.is_empty()
-            && (req.control.is_some() || to.starts_with('@') || to.starts_with("id:"))
-        {
+        let mut response = <proto::SendResponse as prost::Message>::decode(&response[..])?;
+        response.replayed = true;
+        return Ok(response);
+    }
+    let response = send_as(ctx, me.clone(), req)?;
+    let encoded = prost::Message::encode_to_vec(&response);
+    db::insert_send_key(ctx.conn, &me, key, &hash, &encoded, &ctx.now_s)?;
+    Ok(response)
+}
+
+fn validate_request_key(key: &str) -> Result<()> {
+    let ok = !key.is_empty()
+        && key.len() <= 128
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b));
+    if !ok {
+        return Err(integration::InvalidRequest(
+            "request key must be 1 to 128 bytes of [A-Za-z0-9._:-]".into(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// SHA-256 of the request as encoded, without its key: what makes a repeat
+/// the same send.
+fn send_request_hash(req: &proto::SendRequest) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let mut unkeyed = req.clone();
+    unkeyed.request_key = None;
+    Sha256::digest(prost::Message::encode_to_vec(&unkeyed)).to_vec()
+}
+
+fn send_as(ctx: &Ctx, me: db::Principal, req: &proto::SendRequest) -> Result<proto::SendResponse> {
+    let (to, body) = (req.to.as_str(), req.body.as_str());
+    validate_body(body)?;
+    let mut run = mailbox_run(&me, req.mailbox.as_deref())?.to_string();
+    if req.new_mailbox {
+        if !run.is_empty() || req.reply_to.is_some() {
             return Err(integration::InvalidRequest(
-                "a reply mailbox sends direct messages to agents by name only: \
-                 no groups, controls or id: references"
+                "a new mailbox starts a conversation: send no `mailbox` or `reply_to` with it"
                     .into(),
             )
             .into());
         }
-        if let Some(control) = req.control {
-            return send_control(ctx, &me, to, body, control);
+        require_human_mailbox(&me)?;
+        run = db::new_mailbox_id(ctx.conn, me.id)?;
+    }
+    if let Some(id) = req.reply_to {
+        if !to.is_empty() || req.control.is_some() {
+            return Err(integration::InvalidRequest(
+                "a reply goes to the sender of the message it answers: leave `to` empty \
+                 and send no control"
+                    .into(),
+            )
+            .into());
         }
-        if let Some(reference) = to.strip_prefix("id:") {
-            let address = entity::parse_remote(reference)?;
-            if address.address.entity.namespace == db::namespace(ctx.conn)? {
-                return send_local_id(ctx, &me, reference, &address, body);
-            }
-            let (id, to) = integration::send_remote(ctx, &me, reference, body, None)?;
-            return Ok(proto::SendResponse {
-                to,
-                recipients: None,
-                id: Some(id),
-                skipped: Vec::new(),
-                mailbox: None,
-            });
+        return reply(ctx, (&me, &run), id, body, req.not_to_owner);
+    }
+    if !run.is_empty() && (req.control.is_some() || to.starts_with('@') || to.starts_with("id:")) {
+        return Err(integration::InvalidRequest(
+            "a reply mailbox sends direct messages to agents by name only: \
+             no groups, controls or id: references"
+                .into(),
+        )
+        .into());
+    }
+    if let Some(control) = req.control {
+        return send_control(ctx, &me, to, body, control);
+    }
+    if let Some(reference) = to.strip_prefix("id:") {
+        let address = entity::parse_remote(reference)?;
+        if address.address.entity.namespace == db::namespace(ctx.conn)? {
+            return send_local_id(ctx, &me, reference, &address, body);
         }
+        let (id, to) = integration::send_remote(ctx, &me, reference, body, None)?;
+        return Ok(proto::SendResponse {
+            to,
+            recipients: None,
+            id: Some(id),
+            skipped: Vec::new(),
+            mailbox: None,
+            replayed: false,
+        });
+    }
 
-        if let Some(group) = to.strip_prefix('@') {
-            let gid = require_group(ctx.conn, group)?;
-            if me.kind == db::Kind::Agent {
-                if !db::is_member(ctx.conn, gid, me.id)? {
-                    bail!("you are not a member of @{group}");
-                }
-                if !db::is_writer(ctx.conn, gid, me.id)? {
-                    let writers = db::group_writers(ctx.conn, gid)?;
-                    let denied =
-                        format!("you lack write access to @{group}; only a human can grant it");
-                    if writers.is_empty() {
-                        bail!("{denied}. @{group} has no agent writers.");
-                    }
-                    bail!(
-                        "{denied}. Writers: {} (message one of them to reach the group).",
-                        writers.join(", ")
-                    );
-                }
+    if let Some(group) = to.strip_prefix('@') {
+        let gid = require_group(ctx.conn, group)?;
+        if me.kind == db::Kind::Agent {
+            if !db::is_member(ctx.conn, gid, me.id)? {
+                bail!("you are not a member of @{group}");
             }
-            check_focus(ctx, &me, None)?;
-            let (count, visible, skipped) = broadcast(ctx, &me, gid, body)?;
-            tracing::info!(
-                from = me.name,
-                to,
-                recipients = count,
-                bytes = body.len(),
-                "sent broadcast"
-            );
-            return Ok(proto::SendResponse {
-                to: format!("@{group}"),
-                recipients: Some(visible as u32),
-                id: None,
-                skipped,
-                mailbox: None,
-            });
-        }
-
-        if let Some((name, mailbox)) = to.split_once('#') {
-            return send_to_mailbox(ctx, &me, name, mailbox, body);
-        }
-        let target = match db::find_human(ctx.conn, to)? {
-            Some(h) => h,
-            None => match db::live_agent_by_name(ctx.conn, to)? {
-                Some(a) => a,
-                None if db::retired_agent_exists(ctx.conn, to)? => {
-                    bail!("{to} is offline (retired)")
+            if !db::is_writer(ctx.conn, gid, me.id)? {
+                let writers = db::group_writers(ctx.conn, gid)?;
+                let denied =
+                    format!("you lack write access to @{group}; only a human can grant it");
+                if writers.is_empty() {
+                    bail!("{denied}. @{group} has no agent writers.");
                 }
-                None => bail!("no such agent or human: {to}"),
-            },
-        };
-        if !run.is_empty() {
-            check_mailbox_target(ctx, &target)?;
+                bail!(
+                    "{denied}. Writers: {} (message one of them to reach the group).",
+                    writers.join(", ")
+                );
+            }
         }
-        send_direct(ctx, (&me, &run), (target, ""), body, None)
-    })
+        check_focus(ctx, &me, None)?;
+        let (count, visible, skipped) = broadcast(ctx, &me, gid, body)?;
+        tracing::info!(
+            from = me.name,
+            to,
+            recipients = count,
+            bytes = body.len(),
+            "sent broadcast"
+        );
+        return Ok(proto::SendResponse {
+            to: format!("@{group}"),
+            recipients: Some(visible as u32),
+            id: None,
+            skipped,
+            mailbox: None,
+            replayed: false,
+        });
+    }
+
+    if let Some((name, mailbox)) = to.split_once('#') {
+        return send_to_mailbox(ctx, &me, name, mailbox, body);
+    }
+    let target = match db::find_human(ctx.conn, to)? {
+        Some(h) => h,
+        None => match db::live_agent_by_name(ctx.conn, to)? {
+            Some(a) => a,
+            None if db::retired_agent_exists(ctx.conn, to)? => {
+                bail!("{to} is offline (retired)")
+            }
+            None => bail!("no such agent or human: {to}"),
+        },
+    };
+    if !run.is_empty() {
+        check_mailbox_target(ctx, &target)?;
+    }
+    send_direct(ctx, (&me, &run), (target, ""), body, None)
 }
 
 /// An agent's send to a human's existing reply mailbox, `NAME#MAILBOX`: one
@@ -1895,6 +1960,7 @@ fn reply(
                 id: Some(id),
                 skipped: Vec::new(),
                 mailbox: None,
+                replayed: false,
             })
         }
         db::ReplyTarget::Native(target, target_run) => {
@@ -1974,6 +2040,7 @@ fn send_direct(
         id: Some(msg),
         skipped: Vec::new(),
         mailbox: (!me_run.is_empty()).then(|| me_run.to_string()),
+        replayed: false,
     })
 }
 
@@ -4051,6 +4118,7 @@ mod tests {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             },
         )
         .unwrap()
@@ -4088,6 +4156,7 @@ mod tests {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             },
         )
         .unwrap()
@@ -4105,6 +4174,7 @@ mod tests {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             },
         )
         .unwrap()
@@ -4129,6 +4199,7 @@ mod tests {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             },
         )
         .unwrap();
@@ -4150,6 +4221,7 @@ mod tests {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             },
         )
         .unwrap()
@@ -4379,6 +4451,7 @@ mod tests {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             },
         )
         .unwrap();
@@ -4657,6 +4730,7 @@ mod tests {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             },
         )
         .unwrap();
@@ -4772,6 +4846,7 @@ mod tests {
                     not_to_owner: false,
                     mailbox: None,
                     new_mailbox: false,
+                    request_key: None,
                 },
             )
         };
@@ -4936,6 +5011,7 @@ mod tests {
                     not_to_owner: false,
                     mailbox: None,
                     new_mailbox: false,
+                    request_key: None,
                 },
             )
         };
@@ -5090,6 +5166,7 @@ mod tests {
             not_to_owner: false,
             mailbox: None,
             new_mailbox: false,
+            request_key: None,
         };
         send(&mut conn, &will, req).unwrap();
         let t = add(&mut conn, &will, "Lu", "in 1m").unwrap();
@@ -6306,6 +6383,7 @@ mod tests {
                     not_to_owner: false,
                     mailbox: None,
                     new_mailbox: false,
+                    request_key: None,
                 },
             )
             .unwrap();
@@ -6514,6 +6592,7 @@ mod tests {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             };
             send(conn, from, req)
         };
@@ -6688,6 +6767,7 @@ mod tests {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             };
             send(&mut conn, agent, req).unwrap();
         }
@@ -6821,6 +6901,7 @@ mod tests {
             not_to_owner: false,
             mailbox: None,
             new_mailbox: false,
+            request_key: None,
         };
         send(&mut conn, &mateo, dm).unwrap();
         let shout = proto::SendRequest {
@@ -6831,6 +6912,7 @@ mod tests {
             not_to_owner: false,
             mailbox: None,
             new_mailbox: false,
+            request_key: None,
         };
         send(&mut conn, &will, shout).unwrap();
         let record = |n: usize| {
@@ -6936,6 +7018,7 @@ mod tests {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             },
         )
         .unwrap();

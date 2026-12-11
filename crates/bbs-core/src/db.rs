@@ -66,6 +66,7 @@ const POST_HUB_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0034_agent_client.sql"),
     include_str!("../migrations/0035_activity_output.sql"),
     include_str!("../migrations/0036_later_messages.sql"),
+    include_str!("../migrations/0037_send_keys.sql"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1749,6 +1750,51 @@ pub fn find_auto_reply(
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?)
+}
+
+/// The request hash and response kept for `sender`'s request key.
+pub fn find_send_key(
+    conn: &Connection,
+    sender: &Principal,
+    key: &str,
+) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
+    Ok(conn
+        .query_row(
+            "SELECT request_sha256, response FROM send_keys
+             WHERE sender_kind = ?1 AND sender_id = ?2 AND key = ?3",
+            params![sender.kind.as_str(), sender.id, key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
+pub fn insert_send_key(
+    conn: &Connection,
+    sender: &Principal,
+    key: &str,
+    request_sha256: &[u8],
+    response: &[u8],
+    now: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO send_keys (sender_kind, sender_id, key, request_sha256, response, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            sender.kind.as_str(),
+            sender.id,
+            key,
+            request_sha256,
+            response,
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+/// Forget request keys kept since before `cutoff`.
+pub fn prune_send_keys(conn: &Connection, cutoff: &str) -> Result<()> {
+    conn.execute("DELETE FROM send_keys WHERE created_at < ?1", [cutoff])?;
+    Ok(())
 }
 
 /// Record an accepted auto-reply. The primary key rejects a conflicting

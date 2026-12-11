@@ -768,6 +768,7 @@ mod tests {
                     not_to_owner: false,
                     mailbox: None,
                     new_mailbox: false,
+                    request_key: None,
                 },
             )
             .unwrap();

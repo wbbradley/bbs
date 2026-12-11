@@ -176,6 +176,7 @@ impl Bbs {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             })
             .await
             .unwrap()

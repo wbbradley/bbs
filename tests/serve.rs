@@ -147,6 +147,7 @@ async fn incompatible_requests_do_not_touch_state_or_claim_stream_slots() {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             },
         ))
         .await
@@ -478,6 +479,7 @@ async fn serve_round_trip_and_wait_for_mail() {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             },
         ))
         .await
@@ -524,6 +526,7 @@ async fn serve_round_trip_and_wait_for_mail() {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             },
         ))
         .await
@@ -674,6 +677,7 @@ async fn watch_feed_snapshots_on_change_for_humans_only() {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             },
         ))
         .await
@@ -731,6 +735,7 @@ async fn humans_mark_an_agents_mail_read_and_only_a_change_refreshes_feeds() {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             },
         )
     };
@@ -807,6 +812,7 @@ async fn agent_summaries_stream_what_a_human_has_yet_to_read_or_see() {
         not_to_owner: false,
         mailbox: None,
         new_mailbox: false,
+        request_key: None,
     };
     client.send(as_agent(&a.token, dm)).await.unwrap();
     let s = next().await;
@@ -851,6 +857,7 @@ async fn agent_summaries_stream_what_a_human_has_yet_to_read_or_see() {
         not_to_owner: false,
         mailbox: None,
         new_mailbox: false,
+        request_key: None,
     };
     client.send(as_human("will", reply)).await.unwrap();
     let s = next().await;
@@ -859,6 +866,65 @@ async fn agent_summaries_stream_what_a_human_has_yet_to_read_or_see() {
         .clone()
         .expect("a conversation");
     assert!(answered > asked, "{s:?}");
+}
+
+#[tokio::test]
+async fn keyed_sends_are_advertised_and_sent_once() {
+    let server = Server::start("send-key");
+    let mut client = server.client().await;
+    let info = client
+        .server_info(proto::Empty {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(info.capabilities.iter().any(|c| c == "send-request-key.v1"));
+    let agent = register(&mut client).await;
+    let send = |body: &str, key: &str| {
+        let mut req = as_agent(
+            &agent.token,
+            proto::SendRequest {
+                to: "will".into(),
+                body: body.into(),
+                request_key: Some(key.into()),
+                ..Default::default()
+            },
+        );
+        req.metadata_mut().insert(
+            "bbs-required-capabilities",
+            "send-request-key.v1".parse().unwrap(),
+        );
+        req
+    };
+    let first = client
+        .send(send("notice", "n-1"))
+        .await
+        .unwrap()
+        .into_inner();
+    let again = client
+        .send(send("notice", "n-1"))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!first.replayed && again.replayed && again.id == first.id);
+    let conflict = client.send(send("other", "n-1")).await.unwrap_err();
+    // As AutoReply's: the key's request is a precondition.
+    assert_eq!(conflict.code(), tonic::Code::FailedPrecondition);
+    assert!(conflict.message().contains("different send"));
+
+    // Two callers racing one key: both get the same message, sent once.
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    let (x, y) = tokio::join!(a.send(send("raced", "race")), b.send(send("raced", "race")));
+    let (x, y) = (x.unwrap().into_inner(), y.unwrap().into_inner());
+    assert_eq!(x.id, y.id);
+    assert!(x.replayed != y.replayed);
+    let mail = client
+        .read(as_human("will", proto::ReadRequest::default()))
+        .await
+        .unwrap()
+        .into_inner();
+    let bodies: Vec<_> = mail.messages.iter().map(|m| m.body.as_str()).collect();
+    assert_eq!(bodies, ["notice", "raced"]);
 }
 
 #[tokio::test]
@@ -1011,6 +1077,7 @@ async fn group_deliveries_opt_in_over_the_wire_and_follow_live() {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             },
         ))
         .await
@@ -1171,6 +1238,7 @@ async fn feed_filters_are_advertised_and_applied_server_side() {
                     not_to_owner: false,
                     mailbox: None,
                     new_mailbox: false,
+                    request_key: None,
                 },
             ))
             .await
@@ -1256,6 +1324,7 @@ async fn feed_filters_are_advertised_and_applied_server_side() {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             },
         ))
         .await
@@ -2117,6 +2186,7 @@ async fn search_is_advertised_and_returns_bounded_hits_over_the_wire() {
                 not_to_owner: false,
                 mailbox: None,
                 new_mailbox: false,
+                request_key: None,
             },
         ))
         .await
