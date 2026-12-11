@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { logout } from "./api";
 import { Link, navigate, paths, usePath } from "./router";
-import { sortAgents, useBoard, type LiveAgent } from "./store";
+import { laterFor, sortAgents, useBoard, type LiveAgent } from "./store";
 import { betweenTurns, FocusMark } from "./components/Focus";
 import { GoalMark } from "./components/Goal";
 import { ago, cap99, same } from "./util";
@@ -125,7 +125,14 @@ export function Nav({ onSearch }: { onSearch: () => void }) {
           {mine.length === 0 && <div className="nav-item faint">{board.agentsLoaded ? "none live" : "loading…"}</div>}
           {mine.length > 0 && shown.length === 0 && <div className="nav-item faint">none active</div>}
           {shown.map((a) => (
-            <AgentLink key={a.name} agent={a} blockers={created(a)} active={same(path, paths.agent(a.name))} activity />
+            <AgentLink
+              key={a.name}
+              agent={a}
+              blockers={created(a)}
+              later={laterFor(board.later, a.id)}
+              active={same(path, paths.agent(a.name))}
+              activity
+            />
           ))}
         </div>
 
@@ -142,6 +149,7 @@ export function Nav({ onSearch }: { onSearch: () => void }) {
                     key={a.name}
                     agent={a}
                     blockers={created(a)}
+                    later={laterFor(board.later, a.id)}
                     active={same(path, paths.agent(a.name))}
                     qualify
                   />
@@ -195,12 +203,15 @@ export function Nav({ onSearch }: { onSearch: () => void }) {
 function AgentLink({
   agent,
   blockers,
+  later,
   active,
   qualify,
   activity,
 }: {
   agent: LiveAgent;
   blockers: number;
+  /** Messages you saved to send it later. */
+  later: number;
   active: boolean;
   qualify?: boolean;
   activity?: boolean;
@@ -221,6 +232,11 @@ function AgentLink({
       <FocusMark owner={agent.owner} since={agent.focused_at ?? null} turnEvent={agent.turn_event} />
       <GoalMark goal={agent.goal} />
       {blockers > 0 && <span className="badge warn">⚑{blockers}</span>}
+      {later > 0 && (
+        <span className="badge quiet" title={`${later} saved to send later`}>
+          ⏲{cap99(later)}
+        </span>
+      )}
       {activity ? (
         agent.last_sent_at && (
           <span className="badge quiet" title={agent.last_sent_at}>

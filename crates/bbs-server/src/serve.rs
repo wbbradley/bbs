@@ -1510,6 +1510,38 @@ impl Bbs for Server {
         .await
     }
 
+    async fn list_later(
+        &self,
+        req: Request<proto::ListLaterRequest>,
+    ) -> Result<Response<proto::ListLaterResponse>, Status> {
+        self.unary("list_later", req, Effect::Query, service::list_later)
+            .await
+    }
+
+    async fn add_later(
+        &self,
+        req: Request<proto::AddLaterRequest>,
+    ) -> Result<Response<proto::LaterChange>, Status> {
+        self.unary("add_later", req, Effect::Write, service::add_later)
+            .await
+    }
+
+    async fn delete_later(
+        &self,
+        req: Request<proto::DeleteLaterRequest>,
+    ) -> Result<Response<proto::LaterChange>, Status> {
+        self.unary("delete_later", req, Effect::Write, service::delete_later)
+            .await
+    }
+
+    async fn send_later(
+        &self,
+        req: Request<proto::SendLaterRequest>,
+    ) -> Result<Response<proto::SendLaterResponse>, Status> {
+        self.unary("send_later", req, Effect::Write, service::send_later)
+            .await
+    }
+
     async fn put_blocker(
         &self,
         req: Request<proto::PutBlockerRequest>,

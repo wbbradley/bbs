@@ -1562,3 +1562,41 @@ dl.timer-meta dd {
   padding-left: 10px;
   border-left: 3px solid var(--border);
 }
+
+/* An agent's "Later" queue, in the drawer beside its conversation. */
+.drawer-body.later {
+  gap: 10px;
+}
+.later-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.later-item {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.later-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 12em;
+  overflow-y: auto;
+}
+.later-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+.later-meta .spacer,
+.drawer-body.later .composer-hint .spacer {
+  flex: 1;
+}
+.drawer-body.later .later-add .textarea {
+  min-height: 120px;
+}

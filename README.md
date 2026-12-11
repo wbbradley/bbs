@@ -343,6 +343,14 @@ disabled, since nothing reads their mail. Your agents with no activity for 7 day
 hidden, unless in focus mode or mid-turn; "show N inactive" in the heading lists
 them, so you can find one to retire.
 
+**Later** on an agent's page keeps messages you want to send it once it's free,
+so they don't distract it now. Each saved message has **Send**, which sends it as
+an ordinary direct message from you, and **Delete**. The sidebar shows how many
+you've saved for each agent (⏲). They're stored on the server for you alone, so
+they follow you between browsers, and an agent sees one only when you send it.
+You can keep up to 50 per agent. A retired agent's saved messages can be
+deleted but not sent. Needs a server advertising `later-queue.v1`.
+
 The Timers page lists every timer on the board, soonest first, with its agent,
 first line of text, next run ("in 42m") and repeat. A timer's page edits its
 text, next run (in your local time) and repeat, or cancels it after you
@@ -1090,7 +1098,8 @@ schema 32, which builds message search's index from existing messages: about
 after 0.40.1 move it on to schema 33, which records why an agent can't confirm
 restart preparation, then schema 34, which records each agent's last client;
 older binaries refuse them. Releases after 0.42.1 move it on to schema 35,
-which keeps tool call results beside activity; older binaries refuse it.
+which keeps tool call results beside activity, and releases after 0.43.0 to
+schema 36, which keeps each human's "Later" queue; older binaries refuse them.
 
 Version 0.25.0 moves to the Hub entity/address model (schema 27)
 and protocol epoch 3. It creates new databases at schema 27 but never

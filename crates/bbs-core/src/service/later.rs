@@ -1,0 +1,316 @@
+//! A human's "Later" queue (later-queue.v1): messages saved for an agent, to
+//! send when it is free. The human is always the authenticated caller; no
+//! request field names one. A saved message is not mail: no agent sees it
+//! until it is sent.
+
+use anyhow::{Result, bail};
+use rusqlite::Connection;
+
+use super::{Caller, send_direct, validate_body, with_ctx};
+use crate::db::{self, later as store};
+use crate::proto;
+
+/// The most messages one human may keep for one agent.
+pub const MAX_LATER_PER_AGENT: i64 = 50;
+
+fn message(row: store::Row) -> proto::LaterMessage {
+    proto::LaterMessage {
+        id: row.id,
+        agent_id: row.agent_id,
+        agent: row.agent,
+        retired: row.retired,
+        body: row.body,
+        created_at: row.created_at,
+    }
+}
+
+/// Every message the caller has saved, retired agents' included.
+pub fn list_later(
+    conn: &mut Connection,
+    caller: &Caller,
+    _req: proto::ListLaterRequest,
+) -> Result<proto::ListLaterResponse> {
+    with_ctx(conn, caller, |ctx| {
+        let me = ctx.human()?;
+        Ok(proto::ListLaterResponse {
+            messages: store::list(ctx.conn, me.id)?
+                .into_iter()
+                .map(message)
+                .collect(),
+            revision: store::revision(ctx.conn, me.id)? as u64,
+        })
+    })
+}
+
+/// Save a message for one live agent.
+pub fn add_later(
+    conn: &mut Connection,
+    caller: &Caller,
+    req: proto::AddLaterRequest,
+) -> Result<proto::LaterChange> {
+    validate_body(&req.body)?;
+    with_ctx(conn, caller, |ctx| {
+        let me = ctx.human()?;
+        if req.agent_id <= 0 || !db::agent_is_live(ctx.conn, req.agent_id)? {
+            bail!("a message for later needs a live agent; this one is unknown or retired");
+        }
+        if store::count(ctx.conn, me.id, req.agent_id)? >= MAX_LATER_PER_AGENT {
+            bail!(
+                "you already have {MAX_LATER_PER_AGENT} messages saved for this agent; \
+                 send or discard one first"
+            );
+        }
+        let (id, revision) = store::add(ctx.conn, me.id, req.agent_id, &req.body, &ctx.now_s)?;
+        let row = store::get(ctx.conn, me.id, id)?.expect("just saved");
+        Ok(proto::LaterChange {
+            message: Some(message(row)),
+            revision: revision as u64,
+        })
+    })
+}
+
+/// Discard one of the caller's saved messages.
+pub fn delete_later(
+    conn: &mut Connection,
+    caller: &Caller,
+    req: proto::DeleteLaterRequest,
+) -> Result<proto::LaterChange> {
+    with_ctx(conn, caller, |ctx| {
+        let me = ctx.human()?;
+        let Some(revision) = store::remove(ctx.conn, me.id, req.id)? else {
+            bail!(
+                "no saved message {}; it was already sent or discarded",
+                req.id
+            );
+        };
+        Ok(proto::LaterChange {
+            message: None,
+            revision: revision as u64,
+        })
+    })
+}
+
+/// Send one of the caller's saved messages to its agent, as an ordinary
+/// direct message, and remove it in the same transaction, so a repeated
+/// request finds it gone rather than sending it twice.
+pub fn send_later(
+    conn: &mut Connection,
+    caller: &Caller,
+    req: proto::SendLaterRequest,
+) -> Result<proto::SendLaterResponse> {
+    with_ctx(conn, caller, |ctx| {
+        let me = ctx.human()?;
+        let Some(row) = store::get(ctx.conn, me.id, req.id)? else {
+            bail!(
+                "no saved message {}; it was already sent or discarded",
+                req.id
+            );
+        };
+        if row.retired {
+            bail!("{} retired; discard the message instead", row.agent);
+        }
+        let target = db::Principal {
+            kind: db::Kind::Agent,
+            id: row.agent_id,
+            name: row.agent,
+        };
+        let sent = send_direct(ctx, (&me, ""), (target, ""), &row.body, None)?;
+        let revision = store::remove(ctx.conn, me.id, row.id)?.expect("read above");
+        Ok(proto::SendLaterResponse {
+            sent: Some(sent),
+            revision: revision as u64,
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service;
+
+    struct Board {
+        conn: Connection,
+        will: Caller,
+        ada: Caller,
+        mateo: (Caller, i64),
+    }
+
+    fn human(conn: &mut Connection, name: &str) -> Caller {
+        service::ensure_human(conn, proto::EnsureHumanRequest { name: name.into() }).unwrap();
+        Caller {
+            human: Some(name.into()),
+            ..Default::default()
+        }
+    }
+
+    fn agent(conn: &mut Connection, owner: &Caller, name: &str) -> (Caller, i64) {
+        let token = service::register(
+            conn,
+            owner,
+            proto::RegisterRequest {
+                name: Some(name.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .token;
+        let caller = Caller {
+            token: Some(token),
+            ..Default::default()
+        };
+        let id = service::whoami(conn, &caller).unwrap().id;
+        (caller, id)
+    }
+
+    impl Board {
+        fn new() -> Board {
+            let mut conn = Connection::open_in_memory().unwrap();
+            db::migrate(&mut conn).unwrap();
+            let will = human(&mut conn, "will");
+            let ada = human(&mut conn, "ada");
+            let mateo = agent(&mut conn, &will, "Mateo");
+            Board {
+                conn,
+                will,
+                ada,
+                mateo,
+            }
+        }
+
+        fn add(&mut self, who: &Caller, agent_id: i64, body: &str) -> Result<proto::LaterChange> {
+            add_later(
+                &mut self.conn,
+                who,
+                proto::AddLaterRequest {
+                    agent_id,
+                    body: body.into(),
+                },
+            )
+        }
+
+        fn list(&mut self, who: &Caller) -> proto::ListLaterResponse {
+            list_later(&mut self.conn, who, proto::ListLaterRequest {}).unwrap()
+        }
+
+        fn send(&mut self, who: &Caller, id: i64) -> Result<proto::SendLaterResponse> {
+            send_later(&mut self.conn, who, proto::SendLaterRequest { id })
+        }
+
+        fn delete(&mut self, who: &Caller, id: i64) -> Result<proto::LaterChange> {
+            delete_later(&mut self.conn, who, proto::DeleteLaterRequest { id })
+        }
+
+        fn summary_revision(&mut self, who: &Caller) -> Option<u64> {
+            service::agent_summary(&mut self.conn, who, proto::AgentSummaryRequest {})
+                .unwrap()
+                .later_revision
+        }
+
+        /// The bodies of the agent's unread mail.
+        fn inbox(&mut self, agent: &Caller) -> Vec<String> {
+            service::read(&mut self.conn, agent, proto::ReadRequest::default())
+                .unwrap()
+                .messages
+                .into_iter()
+                .map(|m| m.body)
+                .collect()
+        }
+    }
+
+    #[test]
+    fn saved_messages_are_private_and_reach_no_agent_until_sent() {
+        let mut b = Board::new();
+        let (will, ada) = (b.will.clone(), b.ada.clone());
+        let (mateo, mateo_id) = b.mateo.clone();
+        assert_eq!(b.summary_revision(&will), Some(0));
+        let first = b.add(&will, mateo_id, "after the release").unwrap();
+        b.add(&will, mateo_id, "then the docs").unwrap();
+        // Another human's agents, too: a human may save for any live agent.
+        b.add(&ada, mateo_id, "ada's").unwrap();
+        let mine = b.list(&will);
+        let bodies: Vec<_> = mine.messages.iter().map(|m| m.body.as_str()).collect();
+        assert_eq!(bodies, ["after the release", "then the docs"]);
+        assert_eq!(mine.revision, 2);
+        assert_eq!(b.summary_revision(&will), Some(2));
+        assert_eq!(b.list(&ada).messages.len(), 1);
+        assert!(b.inbox(&mateo).is_empty());
+        // Agents can't use the queue at all.
+        assert!(b.add(&mateo, mateo_id, "x").is_err());
+        assert!(list_later(&mut b.conn, &mateo, proto::ListLaterRequest {}).is_err());
+        // Nor can another human send or discard Will's message.
+        let id = first.message.unwrap().id;
+        assert!(b.send(&ada, id).is_err());
+        assert!(b.delete(&ada, id).is_err());
+        assert_eq!(b.list(&will).messages.len(), 2);
+    }
+
+    #[test]
+    fn sending_delivers_once_and_removes_the_message() {
+        let mut b = Board::new();
+        let will = b.will.clone();
+        let (mateo, mateo_id) = b.mateo.clone();
+        let id = b
+            .add(&will, mateo_id, "now you're free")
+            .unwrap()
+            .message
+            .unwrap()
+            .id;
+        let sent = b.send(&will, id).unwrap();
+        assert!(sent.sent.unwrap().id.is_some());
+        assert_eq!(sent.revision, 2);
+        assert_eq!(b.inbox(&mateo), ["now you're free"]);
+        assert!(b.list(&will).messages.is_empty());
+        // A second Send (a double click, another tab) finds it gone.
+        let again = b.send(&will, id).unwrap_err();
+        assert!(
+            format!("{again:#}").contains("already sent or discarded"),
+            "{again:#}"
+        );
+        assert!(b.inbox(&mateo).is_empty());
+    }
+
+    #[test]
+    fn discarding_removes_and_retirement_blocks_sending() {
+        let mut b = Board::new();
+        let will = b.will.clone();
+        let (mateo, mateo_id) = b.mateo.clone();
+        let keep = b.add(&will, mateo_id, "keep").unwrap().message.unwrap().id;
+        let drop = b.add(&will, mateo_id, "drop").unwrap().message.unwrap().id;
+        assert_eq!(b.delete(&will, drop).unwrap().revision, 3);
+        assert!(b.delete(&will, drop).is_err());
+        service::bye(&mut b.conn, &mateo).unwrap();
+        let listed = b.list(&will).messages;
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].retired);
+        let err = b.send(&will, keep).unwrap_err();
+        assert!(format!("{err:#}").contains("retired"), "{err:#}");
+        // Still listed after the refusal, and it can be discarded.
+        assert_eq!(b.list(&will).messages.len(), 1);
+        b.delete(&will, keep).unwrap();
+        assert!(b.list(&will).messages.is_empty());
+        // A retired agent takes no new messages.
+        assert!(b.add(&will, mateo_id, "late").is_err());
+    }
+
+    #[test]
+    fn bodies_and_counts_are_bounded() {
+        let mut b = Board::new();
+        let will = b.will.clone();
+        let mateo_id = b.mateo.1;
+        assert!(b.add(&will, mateo_id, "  ").is_err());
+        assert!(
+            b.add(&will, mateo_id, &"x".repeat(service::MAX_BODY_BYTES + 1))
+                .is_err()
+        );
+        assert!(b.add(&will, 0, "x").is_err());
+        assert!(b.add(&will, 999, "x").is_err());
+        for i in 0..MAX_LATER_PER_AGENT {
+            b.add(&will, mateo_id, &format!("m{i}")).unwrap();
+        }
+        let err = b.add(&will, mateo_id, "one more").unwrap_err();
+        assert!(
+            format!("{err:#}").contains("send or discard one first"),
+            "{err:#}"
+        );
+    }
+}

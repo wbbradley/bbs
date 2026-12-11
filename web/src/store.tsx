@@ -7,6 +7,7 @@ import {
   type AgentSummary,
   type Group,
   type Human,
+  type LaterMessage,
   type ListBlockersResponse,
   type Principal,
   type ServerInfo,
@@ -46,6 +47,10 @@ interface Board {
   notesLoaded: boolean;
   notesError: string | null;
   syncNotes: () => void;
+  /** Your saved messages, oldest first; null until listed. */
+  later: LaterMessage[] | null;
+  laterError: string | null;
+  syncLater: () => void;
   has: (capability: string) => boolean;
   agent: (name: string) => LiveAgent | undefined;
   refreshAgents: () => void;
@@ -130,6 +135,8 @@ export function BoardProvider({
   const [notes, setNotes] = useState<Map<number, AgentNote>>(new Map());
   const [notesLoaded, setNotesLoaded] = useState(false);
   const [notesError, setNotesError] = useState<string | null>(null);
+  const [later, setLater] = useState<LaterMessage[] | null>(null);
+  const [laterError, setLaterError] = useState<string | null>(null);
   const knownNames = useRef("");
 
   // Until the server says what it offers, nothing that needs a capability is.
@@ -228,6 +235,38 @@ export function BoardProvider({
     }
   }, []);
 
+  // The queue is listed whole; one listing runs at a time, and one asked
+  // for meanwhile (a newer revision, a change here) runs after it.
+  const laterRevision = useRef(-1);
+  const laterBusy = useRef(false);
+  const laterAgain = useRef(false);
+  const syncLater = useCallback(async () => {
+    if (laterBusy.current) {
+      laterAgain.current = true;
+      return;
+    }
+    laterBusy.current = true;
+    try {
+      do {
+        laterAgain.current = false;
+        const r = await rpc<{ messages: LaterMessage[]; revision: number }>("list_later", {});
+        if (!live.current) return;
+        laterRevision.current = r.revision;
+        setLater(r.messages);
+        setLaterError(null);
+      } while (laterAgain.current);
+    } catch (e) {
+      if (live.current) setLaterError(e instanceof Error ? e.message : String(e));
+    } finally {
+      laterBusy.current = false;
+    }
+  }, []);
+
+  const laterSupported = has("later-queue.v1");
+  useEffect(() => {
+    if (laterSupported) syncLater();
+  }, [laterSupported, syncLater]);
+
   const setNote = useCallback((note: AgentNote) => {
     setNotes((old) => mergeNotes(old, [note]));
   }, []);
@@ -241,6 +280,7 @@ export function BoardProvider({
     agents: AgentSummary[];
     notes_revision: number | null;
     blockers_revision?: number | null;
+    later_revision?: number | null;
   }>(
     "summary",
     {},
@@ -253,9 +293,13 @@ export function BoardProvider({
       if (names !== knownNames.current) {
         knownNames.current = names;
         refreshAgents();
+        // A retired agent's saved messages can no longer be sent.
+        if (has("later-queue.v1")) syncLater();
       }
       const revision = snap.notes_revision ?? 0;
       if (has("agent-notes.v1") && revision > notesCursor.current) syncNotes();
+      const laterRev = snap.later_revision ?? 0;
+      if (has("later-queue.v1") && laterRev > laterRevision.current) syncLater();
       // A blocker changed: list them now rather than on the next poll.
       const blockers = snap.blockers_revision ?? null;
       if (blockers !== null && blockers !== blockersRevision.current) {
@@ -331,6 +375,9 @@ export function BoardProvider({
     notesLoaded,
     notesError,
     syncNotes,
+    later,
+    laterError,
+    syncLater,
     has,
     agent,
     refreshAgents,
@@ -343,6 +390,11 @@ export function BoardProvider({
 
 function sameCounts(a: Map<number, number> | null, b: Map<number, number>): boolean {
   return a !== null && a.size === b.size && [...b].every(([k, n]) => a.get(k) === n);
+}
+
+/** How many messages you have saved for later for the agent `agentId`. */
+export function laterFor(later: { agent_id: number }[] | null, agentId: number | null): number {
+  return later && agentId !== null ? later.filter((m) => m.agent_id === agentId).length : 0;
 }
 
 /** Notes by agent, keeping whichever copy of each is the newer revision. */
