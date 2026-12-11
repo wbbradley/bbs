@@ -52,6 +52,7 @@ pub const CAPABILITIES: &[&str] = &[
     "blocker-search.v1",
     "agent-client.v1",
     "activity-output.v1",
+    "later-queue.v1",
 ];
 /// The most bytes of capability names a ServerInfo may list, together.
 const MAX_CAPABILITY_BYTES: usize = 8192;

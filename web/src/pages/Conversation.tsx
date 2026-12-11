@@ -9,6 +9,7 @@ import { EffortControl } from "../components/Effort";
 import { GoalDialog, GoalStrip } from "../components/Goal";
 import { FocusMark, FocusToggle } from "../components/Focus";
 import { MessageView } from "../components/MessageView";
+import { LaterDrawer } from "../components/LaterDrawer";
 import { NoteDrawer, type NoteHandle } from "../components/NoteDrawer";
 import { PageHeader } from "../components/PageHeader";
 import { Timeline } from "../components/Timeline";
@@ -17,7 +18,7 @@ import { isCovered, useCovered } from "../cover";
 import { empty, mergeWindow, type Held } from "../merge";
 import { SeekNote } from "../components/SeekNote";
 import { useMessages } from "../useMessages";
-import { useBoard, usePrefs } from "../store";
+import { laterFor, useBoard, usePrefs } from "../store";
 import { Control, ContextSource, InputStatus, Kind, type Activity, type SideReport } from "../types";
 import { ago, same } from "../util";
 
@@ -42,6 +43,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
   const [show, setShow] = useState<Show>("all");
   const [following, setFollowing] = useState(true);
   const [noteOpen, setNoteOpen] = useState(false);
+  const [laterOpen, setLaterOpen] = useState(false);
   const [answering, setAnswering] = useState(false);
   const [side, setSide] = useState<SideReport | null>(null);
   const [sideError, setSideError] = useState<string | null>(null);
@@ -54,8 +56,20 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
   const note = useRef<NoteHandle>(null);
   // Closing the note stores a change first, and keeps it open if it cannot.
   const toggleNote = async () => {
-    if (!noteOpen) return setNoteOpen(true);
+    if (!noteOpen) {
+      setLaterOpen(false);
+      return setNoteOpen(true);
+    }
     if (!note.current || (await note.current.requestClose())) setNoteOpen(false);
+  };
+  // One drawer at a time: the note closes first, and stays if it cannot.
+  const toggleLater = async () => {
+    if (laterOpen) return setLaterOpen(false);
+    if (noteOpen) {
+      if (note.current && !(await note.current.requestClose())) return;
+      setNoteOpen(false);
+    }
+    setLaterOpen(true);
   };
 
   useEffect(() => {
@@ -128,7 +142,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
   // overlay, nor while a found message holds the view, nor before a
   // reconnected stream has sent what is new.
   const covered = useCovered();
-  const reading = visible && following && !covered && !noteOpen && seekId === null;
+  const reading = visible && following && !covered && !noteOpen && !laterOpen && seekId === null;
   const markedRead = useRef(0);
   useEffect(() => {
     if (!reading || !feedLoaded || feed.state !== "live") return;
@@ -261,6 +275,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
   };
 
   const noteId = info?.id ?? null;
+  const laterCount = noteId === null ? 0 : laterFor(board.later, noteId);
   const context = contextLabel(side);
   const streamTrouble =
     (feed.state === "retrying" || feed.state === "failed")
@@ -309,6 +324,15 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
             {noteId !== null && board.has("agent-notes.v1") && (
               <button className={`btn small${noteOpen ? " primary" : ""}`} onClick={toggleNote}>
                 Note{board.notes.get(noteId)?.body ? " •" : ""}
+              </button>
+            )}
+            {noteId !== null && board.has("later-queue.v1") && (
+              <button
+                className={`btn small${laterOpen ? " primary" : ""}`}
+                onClick={toggleLater}
+                title="Messages to send this agent once it's free"
+              >
+                Later{laterCount > 0 ? ` (${laterCount})` : ""}
               </button>
             )}
             {owned && info && !info.goal && info.goal_reported_at && board.has("agent-goal.v1") && (
@@ -411,6 +435,9 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
         </div>
         {noteOpen && noteId !== null && (
           <NoteDrawer ref={note} agentId={noteId} agent={agent} onClose={() => setNoteOpen(false)} />
+        )}
+        {laterOpen && noteId !== null && (
+          <LaterDrawer agentId={noteId} agent={agent} onClose={() => setLaterOpen(false)} />
         )}
       </div>
       {goalOpen && (

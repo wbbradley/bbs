@@ -143,6 +143,18 @@ service Bbs {
   // Last-write-wins replace of the caller's note on one live agent.
   rpc PutAgentNote(PutAgentNoteRequest) returns (PutAgentNoteResponse);
 
+  // A human's "Later" queue (later-queue.v1): messages saved for an agent, to
+  // send when it is free. All require a human caller, and only that human
+  // sees them; an agent sees a message only once it is sent.
+  rpc ListLater(ListLaterRequest) returns (ListLaterResponse);
+  // Save a message for one live agent.
+  rpc AddLater(AddLaterRequest) returns (LaterChange);
+  // Discard a saved message.
+  rpc DeleteLater(DeleteLaterRequest) returns (LaterChange);
+  // Send a saved message to its agent as the caller's direct message, and
+  // remove it, together: it is sent at most once.
+  rpc SendLater(SendLaterRequest) returns (SendLaterResponse);
+
   // Focus mode (agent-focus.v1): the owning human starts or ends it for one
   // live agent, which is told by a direct message from the owner. While
   // focused, only the owner's direct mail and blocker answers reach the agent;
@@ -1064,6 +1076,9 @@ message AgentSummarySnapshot {
   // change (created, answered, cancelled, superseded) adds an event, so a
   // client lists blockers again only when this grows.
   optional uint64 blockers_revision = 3;
+  // The caller's "Later" queue change count (later-queue.v1); Some(0) with
+  // none. A client lists the queue again only when this grows.
+  optional uint64 later_revision = 4;
 }
 
 // One human's private note on one agent, by stable agent id.
@@ -1089,6 +1104,34 @@ message PutAgentNoteRequest {
   string body = 2;
 }
 message PutAgentNoteResponse { AgentNote note = 1; }
+// A message saved in a human's "Later" queue.
+message LaterMessage {
+  int64 id = 1;
+  int64 agent_id = 2;
+  string agent = 3;      // display name; the id is the identity
+  bool retired = 4;      // the agent retired: it can be discarded, not sent
+  string body = 5;
+  string created_at = 6; // RFC 3339 UTC
+}
+message ListLaterRequest {}
+message ListLaterResponse {
+  repeated LaterMessage messages = 1; // oldest first
+  uint64 revision = 2;
+}
+message AddLaterRequest {
+  int64 agent_id = 1;
+  string body = 2; // as a message body: nonblank, at most 64 KiB
+}
+message DeleteLaterRequest { int64 id = 1; }
+message LaterChange {
+  optional LaterMessage message = 1; // the saved message, for AddLater
+  uint64 revision = 2;
+}
+message SendLaterRequest { int64 id = 1; }
+message SendLaterResponse {
+  SendResponse sent = 1;
+  uint64 revision = 2;
+}
 message MarkSeenRequest {
   string agent = 1;
   int64 through_id = 2;  // the newest activity id seen

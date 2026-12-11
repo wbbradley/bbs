@@ -31,6 +31,8 @@ pub use drain::{
     NOTICE as DRAIN_NOTICE, agent_drain, agent_drain_status, agent_drain_with_changes,
     check_agent_drains, report_drain, report_drain_with_changes, set_send_only,
 };
+mod later;
+pub use later::{MAX_LATER_PER_AGENT, add_later, delete_later, list_later, send_later};
 mod notes;
 pub use notes::{MAX_NOTE_BYTES, list_agent_notes, put_agent_note};
 
@@ -3053,6 +3055,7 @@ pub fn agent_summary(
             agents,
             notes_revision: Some(db::notes::max_revision(ctx.conn, me.id)? as u64),
             blockers_revision: Some(db::blockers::revision(ctx.conn)? as u64),
+            later_revision: Some(db::later::revision(ctx.conn, me.id)? as u64),
         })
     })
 }

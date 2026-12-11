@@ -259,6 +259,16 @@ export interface AgentNote {
   updated_at: string;
 }
 
+/** A message saved in your "Later" queue for one agent (later-queue.v1). */
+export interface LaterMessage {
+  id: number;
+  agent_id: number;
+  agent: string;
+  retired: boolean;
+  body: string;
+  created_at: string;
+}
+
 export interface InputOption {
   value: string;
   label: string | null;

@@ -12,6 +12,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, pa
 pub mod blockers;
 mod hub_model;
 pub mod integration;
+pub mod later;
 pub mod notes;
 
 pub use hub_model::{
@@ -64,6 +65,7 @@ const POST_HUB_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0033_drain_unconfirmed.sql"),
     include_str!("../migrations/0034_agent_client.sql"),
     include_str!("../migrations/0035_activity_output.sql"),
+    include_str!("../migrations/0036_later_messages.sql"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

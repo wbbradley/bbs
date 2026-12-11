@@ -8,6 +8,14 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- Web: a "Later" queue on each agent's page, for messages to send the agent
+  once it's free. Each has Send, which sends it as an ordinary direct message,
+  and Delete, and the sidebar counts them (⏲). Saved messages are kept on the
+  server for their human alone, up to 50 per agent (`later-queue.v1`; RPCs
+  `ListLater`, `AddLater`, `DeleteLater` and `SendLater`). Schema 36.
+
 ## 0.43.0 - 2026-12-10
 
 ### Added

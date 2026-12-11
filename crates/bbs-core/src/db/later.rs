@@ -1,0 +1,102 @@
+//! A human's "Later" queue: messages saved for an agent until the human sends
+//! or discards them.
+
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension, params};
+
+pub struct Row {
+    pub id: i64,
+    pub agent_id: i64,
+    pub agent: String,
+    pub retired: bool,
+    pub body: String,
+    pub created_at: String,
+}
+
+const SELECT: &str = "SELECT l.id, l.agent_id, a.name, a.retired_at IS NOT NULL, l.body,
+    l.created_at FROM later_messages l JOIN agents a ON a.id = l.agent_id";
+
+fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
+    Ok(Row {
+        id: r.get(0)?,
+        agent_id: r.get(1)?,
+        agent: r.get(2)?,
+        retired: r.get(3)?,
+        body: r.get(4)?,
+        created_at: r.get(5)?,
+    })
+}
+
+/// The human's change count, 0 before any change.
+pub fn revision(conn: &Connection, human: i64) -> Result<i64> {
+    Ok(conn
+        .query_row(
+            "SELECT revision FROM later_revisions WHERE human_id = ?1",
+            [human],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+fn bump(conn: &Connection, human: i64) -> Result<i64> {
+    Ok(conn.query_row(
+        "INSERT INTO later_revisions (human_id, revision) VALUES (?1, 1)
+         ON CONFLICT (human_id) DO UPDATE SET revision = revision + 1
+         RETURNING revision",
+        [human],
+        |r| r.get(0),
+    )?)
+}
+
+/// Every message the human has saved, oldest first.
+pub fn list(conn: &Connection, human: i64) -> Result<Vec<Row>> {
+    let mut query = conn.prepare(&format!("{SELECT} WHERE l.human_id = ?1 ORDER BY l.id"))?;
+    Ok(query
+        .query_map([human], read)?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn get(conn: &Connection, human: i64, id: i64) -> Result<Option<Row>> {
+    Ok(conn
+        .query_row(
+            &format!("{SELECT} WHERE l.human_id = ?1 AND l.id = ?2"),
+            params![human, id],
+            read,
+        )
+        .optional()?)
+}
+
+/// How many messages the human has saved for `agent`.
+pub fn count(conn: &Connection, human: i64, agent: i64) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM later_messages WHERE human_id = ?1 AND agent_id = ?2",
+        params![human, agent],
+        |r| r.get(0),
+    )?)
+}
+
+/// Save a message, returning its id and the human's new revision.
+pub fn add(conn: &Connection, human: i64, agent: i64, body: &str, now: &str) -> Result<(i64, i64)> {
+    conn.execute(
+        "INSERT INTO later_messages (human_id, agent_id, body, created_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![human, agent, body, now],
+    )?;
+    let id = conn.last_insert_rowid();
+    Ok((id, bump(conn, human)?))
+}
+
+/// Remove one of the human's messages, returning the new revision, or None
+/// when there is no such message.
+pub fn remove(conn: &Connection, human: i64, id: i64) -> Result<Option<i64>> {
+    let n = conn.execute(
+        "DELETE FROM later_messages WHERE human_id = ?1 AND id = ?2",
+        params![human, id],
+    )?;
+    Ok(if n == 0 {
+        None
+    } else {
+        Some(bump(conn, human)?)
+    })
+}
