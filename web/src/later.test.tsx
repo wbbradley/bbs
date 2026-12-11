@@ -108,6 +108,18 @@ describe("later queue", () => {
     await waitFor(() => expect(screen.queryByText("sent in another tab")).toBeNull());
   });
 
+  it("sends once on a double click", async () => {
+    server([message(1, "only once")]);
+    api.auto.delete("send_later");
+    drawer();
+    await screen.findByText("only once");
+    const send = screen.getByText("Send");
+    fireEvent.click(send);
+    fireEvent.click(send);
+    expect(api.pending("send_later")).toHaveLength(1);
+    await act(async () => api.take("send_later").resolve({ sent: { to: "Mateo", id: 1 }, revision: 1 }));
+  });
+
   it("never offers Send for a retired agent's message", async () => {
     server([{ ...message(1, "too late"), retired: true }]);
     drawer();

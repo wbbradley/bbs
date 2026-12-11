@@ -19,6 +19,8 @@ export function LaterDrawer({ agentId, agent, onClose }: { agentId: number; agen
   // The message being sent or discarded, or "add" while saving one.
   const [busy, setBusy] = useState<number | "add" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Set at once, unlike `busy`, so a fast second click can't start another call.
+  const running = useRef(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const bytes = new TextEncoder().encode(text).length;
 
@@ -28,7 +30,8 @@ export function LaterDrawer({ agentId, agent, onClose }: { agentId: number; agen
   };
 
   const run = async (what: number | "add", call: () => Promise<unknown>) => {
-    if (busy !== null) return;
+    if (running.current) return;
+    running.current = true;
     setBusy(what);
     setError(null);
     try {
@@ -40,6 +43,7 @@ export function LaterDrawer({ agentId, agent, onClose }: { agentId: number; agen
     } finally {
       // Listed again whether it worked or not: another tab may have sent it.
       board.syncLater();
+      running.current = false;
       setBusy(null);
     }
   };
