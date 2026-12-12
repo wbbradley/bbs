@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.46.0 - 2026-12-12
+
 ### Changed
 
 - `bbs headless run`: a goal wait now goes to the human for approval only
