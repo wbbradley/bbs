@@ -34,8 +34,8 @@ pub const STALL_TURNS: u32 = 3;
 pub const RESTART_HOLD: Duration = Duration::from_secs(20 * 60);
 /// Waits longer than this, back-to-back waits counted together and rounded to
 /// whole minutes, go to the human as a blocker the runner files (DESIGN.md,
-/// "Goal wait approval"). A wait of exactly an hour does not.
-pub const APPROVAL_OVER: Duration = Duration::from_secs(60 * 60);
+/// "Goal wait approval"). A wait of exactly 12 hours does not.
+pub const APPROVAL_OVER: Duration = Duration::from_secs(12 * 60 * 60);
 /// The most of the agent's reason a wait request quotes, in bytes.
 const MAX_REQUEST_REASON: usize = 500;
 /// Where the agent's tool leaves updates for the runner.
@@ -259,6 +259,11 @@ pub struct Goal {
     /// None once the human approved or turned down a wait.
     #[serde(default)]
     pub wait_from: Option<String>,
+    /// The end of the wait the human last approved (RFC 3339): a wait the
+    /// agent asks for again, ending no later, needs no new approval. Kept
+    /// while the goal waits, through the first goal turn after a wait ends.
+    #[serde(default)]
+    pub approved_until: Option<String>,
 }
 
 /// An update the agent made with `bbs_goal_update`.
@@ -355,6 +360,7 @@ impl Goal {
             ended: None,
             blocker: None,
             wait_from: None,
+            approved_until: None,
         }
     }
 
@@ -370,6 +376,7 @@ impl Goal {
         }
         if !matches!(status, Status::Waiting | Status::Active) {
             self.wait_from = None;
+            self.approved_until = None;
         }
     }
 
@@ -408,6 +415,7 @@ impl Goal {
         self.set(Status::Active, Changer::Owner, "resumed by owner");
         self.idle_turns = 0;
         self.wait_from = None;
+        self.approved_until = None;
         self.ended = ended;
         self.next = Next::Restated;
         Ok(())
@@ -523,6 +531,15 @@ impl Goal {
     pub fn needs_approval(&self) -> Option<(DateTime<Utc>, &str)> {
         let from = self.wait_from.as_deref().and_then(parse_time)?;
         let until = self.wake_time()?;
+        // Asked again, perhaps while handling mail: approved already.
+        if self
+            .approved_until
+            .as_deref()
+            .and_then(parse_time)
+            .is_some_and(|approved| until <= approved)
+        {
+            return None;
+        }
         // Whole minutes, as the request says: the wait's start and end are
         // stored to the second, so an hour asked for can measure a second
         // or two over.
@@ -562,11 +579,17 @@ impl Goal {
         }
         let denial = match answer {
             Answer::Approved => {
+                // The wait asked about, or one the agent has since shortened.
                 let approved = self.status == Status::Waiting
-                    && self.wake_at.as_deref() == Some(request.wake_at.as_str());
+                    && self
+                        .wake_time()
+                        .zip(parse_time(&request.wake_at))
+                        .is_some_and(|(wake, asked)| wake <= asked);
                 if approved {
-                    // The approved wait counts no more toward the next.
+                    // The approved wait counts no more toward the next, and
+                    // asking for it again needs no new approval.
                     self.wait_from = None;
+                    self.approved_until = Some(request.wake_at.clone());
                 }
                 return approved;
             }
@@ -588,6 +611,7 @@ impl Goal {
             self.set(Status::Active, Changer::Runner, reason);
             self.idle_turns = 0;
             self.wait_from = None;
+            self.approved_until = None;
             self.next = Next::Denied;
             return true;
         }
@@ -661,8 +685,10 @@ impl Goal {
         if self.status != Status::Active {
             return false;
         }
-        // A goal turn passed without a wait: the next wait starts a new run.
+        // A goal turn passed without a wait: the next wait starts a new run,
+        // and needs its own approval.
         self.wait_from = None;
+        self.approved_until = None;
         if tools == Some(0) {
             self.idle_turns += 1;
             if self.idle_turns >= STALL_TURNS {
@@ -1501,11 +1527,11 @@ mod tests {
     #[test]
     fn long_and_back_to_back_waits_need_approval() {
         let mut g = goal();
-        wait_for(&mut g, 60, "CI");
-        assert!(g.needs_approval().is_none(), "an hour is not over");
+        wait_for(&mut g, 12 * 60, "CI");
+        assert!(g.needs_approval().is_none(), "12 hours is not over");
         // The wait ends, and the first goal turn after it waits again: the
         // two count together.
-        let from = Utc::now() - chrono::Duration::minutes(56);
+        let from = Utc::now() - chrono::Duration::minutes(12 * 60 - 4);
         g.wait_from = Some(rfc3339(from));
         g.wake_at = Some(rfc3339(Utc::now()));
         assert!(g.wake());
@@ -1518,7 +1544,7 @@ mod tests {
         assert_eq!(
             g.request_body("Zed").unwrap(),
             format!(
-                "Zed asks to wait on its goal until {until} (1h 1m): CI again.\n\
+                "Zed asks to wait on its goal until {until} (12h 1m): CI again.\n\
                  Goal: Ship the release\n\n\
                  Approve to let it wait. Deny to have it continue now; your note goes to Zed.\n\
                  If neither by {until}, the wait ends anyway."
@@ -1542,12 +1568,33 @@ mod tests {
         wait_for(&mut g, 45, "CI");
         assert!(g.needs_approval().is_none());
         // An approved wait counts no more toward the next.
-        let until = wait_for(&mut g, 120, "the nightly build");
+        let until = wait_for(&mut g, 13 * 60, "the nightly build");
         assert!(g.needs_approval().is_some());
         let approved = outcome(proto::BlockerStatus::BlockerAnswered, &[APPROVE], "x");
-        assert!(g.answered(&request(&g, &until), approved));
+        assert!(g.answered(&request(&g, &until), approved.clone()));
         assert_eq!(g.status, Status::Waiting);
         assert!(g.needs_approval().is_none());
+        // Restating the approved wait, or waiting less, asks nothing more.
+        let same = UpdateKind::Waiting {
+            wake_at: until.clone(),
+            reason: "still the nightly build".into(),
+        };
+        assert!(g.apply(&update(&g, same)));
+        assert!(g.needs_approval().is_none());
+        wait_for(&mut g, 60, "sooner");
+        assert!(g.needs_approval().is_none());
+        // Waiting past the approved time asks again.
+        let later = wait_for(&mut g, 14 * 60, "the weekly build");
+        assert!(g.needs_approval().is_some());
+        // An approval answered after a shorter restatement still holds.
+        let shorter = wait_for(&mut g, 13 * 60 + 30, "the weekly build, sooner");
+        assert!(g.answered(&request(&g, &later), approved));
+        assert_eq!(g.wake_at.as_deref(), Some(shorter.as_str()));
+        assert!(g.needs_approval().is_none());
+        // The owner resuming the goal clears the approval.
+        g.resume().unwrap();
+        wait_for(&mut g, 13 * 60, "the nightly build");
+        assert!(g.needs_approval().is_some());
     }
 
     #[test]

@@ -550,14 +550,16 @@ restarting still leaves goal prompts held for the rest of those 20 minutes,
 and a runner not restarted within them starts goal turns again even though it
 already reported itself idle.
 
-**Long waits need the human's approval.** When a wait runs longer than an
-hour (in whole minutes, so a wait of exactly `1h` does not), counting a wait
+**Long waits need the human's approval.** When a wait runs longer than 12
+hours (in whole minutes, so a wait of exactly `12h` does not), counting a wait
 asked for in the first goal turn after another one ended together with it, the runner puts a blocker under the agent's name for
 its human, with the choices Approve and Deny. The agent waits from the start
 and is told nothing about the blocker. While it is open, the goal's reported
 reason reads `waiting for approval on blocker #N: <reason>`.
 
-- Approve: the wait goes on, and the agent is not told.
+- Approve: the wait goes on, and the agent is not told. Until the goal next
+  has a turn without a wait, a wait ending no later than the approved time
+  asks nothing more, so the agent can restate or shorten it.
 - Deny, or an answer with a note and no choice: the wait ends now, and the
   next goal prompt restates the goal with what the human said, such as `will
   denied the goal wait request: not now. Continue toward the objective.`
@@ -568,7 +570,8 @@ since the goal prompt carries it. The runner cancels the blocker when the wait
 stops applying: its time comes (an answer that arrived just then goes into the
 wake prompt), the human pauses, resumes or clears the goal (resume counts as
 Deny), the agent ends the wait or completes or blocks the goal, or the goal
-expires. A different wait replaces the blocker, keeping its place in the queue;
+expires. A wait ending no later than the one asked for keeps the blocker as it is; a
+later one replaces it, keeping its place in the queue;
 if the human turned the earlier one down meanwhile, the new wait ends too. The
 blocker is kept in `state.json`, so a restart keeps the request.
 

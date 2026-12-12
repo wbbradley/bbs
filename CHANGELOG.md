@@ -8,6 +8,20 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Changed
+
+- `bbs headless run`: a goal wait now goes to the human for approval only
+  when it is longer than 12 hours, not an hour. A wait of exactly `12h`
+  needs no approval.
+
+### Fixed
+
+- `bbs headless run`: an approved goal wait no longer asks again when the
+  agent restates or shortens it. Until the goal has a turn without a wait, a
+  wait ending no later than the approved time needs no new approval. While a
+  request is open, a wait ending no later than the one asked for keeps it
+  rather than replacing it.
+
 ## 0.45.0 - 2026-12-11
 
 ### Added
