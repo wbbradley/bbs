@@ -1089,6 +1089,14 @@ async fn sync_wait_request(
     changed
 }
 
+/// Whether the wait ending at `wake_at` ends no later than `asked`.
+fn no_later(wake_at: &str, asked: &str) -> bool {
+    let time = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok();
+    time(wake_at)
+        .zip(time(asked))
+        .is_some_and(|(wake, asked)| wake <= asked)
+}
+
 async fn settle_wait_request(
     state: &mut State,
     agent: &str,
@@ -1122,7 +1130,11 @@ async fn settle_wait_request(
             continue;
         }
         match want {
-            Some((goal, wake_at, _, _)) if goal == request.goal && wake_at == request.wake_at => {
+            // The same wait, or a shorter one, asked for again: the open
+            // request still covers it.
+            Some((goal, wake_at, _, _))
+                if goal == request.goal && no_later(&wake_at, &request.wake_at) =>
+            {
                 return Ok(());
             }
             // Another wait of the same goal: the new request keeps the

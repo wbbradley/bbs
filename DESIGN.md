@@ -1402,7 +1402,7 @@ Will's decisions are on blockers 4160 to 4168 (December 2026). HEADLESS.md,
 
 Agents with a goal often wait for arbitrary stretches: `bbs_goal_update(status=
 "waiting", for=...)` accepts up to `goal_max_wait` (24 h) and nothing reviews
-it. A wait longer than an hour goes to the human, through an ordinary
+it. A wait longer than 12 hours goes to the human, through an ordinary
 blocker that the runner files. The agent waits from the start, so the blocker
 is a window to deny the wait rather than an approval before it: approving
 changes nothing, denying ends the wait early. The agent's side barely changes.
@@ -1410,28 +1410,30 @@ changes nothing, denying ends the wait early. The agent's side barely changes.
 **Requesting.** The agent calls `bbs_goal_update(status="waiting", until|for,
 reason)` exactly as today, and gets the same reply. The runner sets the goal
 to waiting as now; mail still reaches the agent without goal prompts, and does
-not end the wait. If the wait is longer than an hour, the runner also puts
+not end the wait. If the wait is longer than 12 hours, the runner also puts
 a blocker under the agent's name (`put_blocker` with its own token, so only
 its human can answer), with select-one choices Approve and Deny:
 
 ```
-Mateo asks to wait on its goal until 2026-12-08T22:00:00Z (4h): waiting for
+Mateo asks to wait on its goal until 2026-12-09T08:00:00Z (14h): waiting for
 the nightly build.
 Goal: Get the integration tests passing on main
 
 Approve to let it wait. Deny to have it continue now; your note goes to Mateo.
-If neither by 2026-12-08T22:00:00Z, the wait ends anyway.
+If neither by 2026-12-09T08:00:00Z, the wait ends anyway.
 ```
 
 The runner keeps the blocker in `state.json`, beside the goal, so a restart
 keeps the request and a cleared goal still has its request cancelled. While the request is
 open, the goal report's reason reads `waiting for approval on blocker #N: <the
 agent's reason>`; the server accepts `blocker_id` only on blocked goals, so the
-reason carries the number, and the server needs no change. Waits of an hour
+reason carries the number, and the server needs no change. Waits of 12 hours
 or less work exactly as today, with no blocker. Back-to-back waits count
 together: a wait the agent asks for in the first goal turn after another wait
-ended adds that wait's length, so a run of short waits can't get past the
-hour. An approved or turned-down wait starts the count again.
+ended adds that wait's length, so a run of short waits can't get past 12
+hours. An approved or turned-down wait starts the count again. An approval
+also covers the agent restating the wait: until the goal has a turn without
+a wait, a wait ending no later than the approved time asks nothing more.
 
 **Answers.** The runner learns of an answer as it does for a blocked goal: the
 answer mail arriving, or a `get_blocker` check at each turn and on mail.
@@ -1472,7 +1474,8 @@ the request stops applying:
   the prompt is the resumed-before-the-wait-ended text from #248);
 - the agent itself ends the wait, by calling `bbs_goal_update` with `active`,
   `complete` or `blocked`;
-- the agent asks for a different wait: the new request replaces the old
+- the agent asks for a wait ending later than the one asked for (one ending
+  no later keeps the open request): the new request replaces the old
   blocker (`replaces`), keeping its place in the queue. The server lets a
   closed version be replaced, so the runner checks the old request before and
   after the replace; if it was answered or cancelled meanwhile, the runner
@@ -1488,7 +1491,7 @@ the human rather than saying "owner".
 
 **Compatibility.** Runner-only: no server or schema change, and no new
 capability (it needs `blocker-choices.v1`, which every current server has). A
-runner from before this change keeps today's behavior. The one-hour threshold
+runner from before this change keeps today's behavior. The 12-hour threshold
 is a constant; a `goal_wait_approval_over` setting can follow if a different
 value is wanted.
 
