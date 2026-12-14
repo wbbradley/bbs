@@ -5394,8 +5394,8 @@ fn headless_acp_takes_the_preamble_as_a_system_prompt(mode: Mode) {
     let log = bbs.home.join(".local/state/bbs/headless/zed/log.jsonl");
     let (_, peer) = bbs.register();
 
-    // New and resumed sessions both get it, with the prompt file after the
-    // preamble; the first prompt no longer carries either.
+    // New and resumed sessions both get the preamble as a system prompt. The
+    // prompt file goes only into a new session's first prompt.
     let args = ["--prompt-file", prompt_file.to_str().unwrap()];
     let run = RunGuard::start_with(&bbs, "Zed", &args);
     opened(1);
@@ -5403,12 +5403,19 @@ fn headless_acp_takes_the_preamble_as_a_system_prompt(mode: Mode) {
     eventually("first turn", || {
         std::fs::read_to_string(&log)
             .ok()
-            .filter(|s| s.contains("\"event\":\"turn_end\""))
+            .filter(|s| s.matches("\"event\":\"turn_end\"").count() >= 1)
     });
     run.stop();
     let run = RunGuard::start_with(&bbs, "Zed", &args);
-    let opens = opened(2);
+    opened(2);
+    bbs.ok(&["--token", &peer, "send", "--to", "Zed", "SECOND"]);
+    eventually("second turn", || {
+        std::fs::read_to_string(&log)
+            .ok()
+            .filter(|s| s.matches("\"event\":\"turn_end\"").count() >= 2)
+    });
     run.stop();
+    let opens = opened(2);
     let methods: Vec<&str> = opens
         .iter()
         .map(|o| o["method"].as_str().unwrap())
@@ -5417,10 +5424,8 @@ fn headless_acp_takes_the_preamble_as_a_system_prompt(mode: Mode) {
     for open in &opens {
         assert_eq!(open["systemPrompt"]["mode"], "append");
         let text = open["systemPrompt"]["content"][0]["text"].as_str().unwrap();
-        assert!(
-            text.find("owning human is will").unwrap() < text.find("CUSTOM INSTRUCTIONS").unwrap(),
-            "{text}"
-        );
+        assert!(text.contains("owning human is will"), "{text}");
+        assert!(!text.contains("CUSTOM"), "{text}");
     }
     let prompts: Vec<String> = std::fs::read_to_string(&log)
         .unwrap()
@@ -5429,12 +5434,10 @@ fn headless_acp_takes_the_preamble_as_a_system_prompt(mode: Mode) {
         .filter(|record| record["event"] == "prompt")
         .map(|record| record["text"].as_str().unwrap().to_string())
         .collect();
-    assert!(prompts[0].contains("FIRST"));
-    assert!(
-        prompts
-            .iter()
-            .all(|p| !p.contains("owning human") && !p.contains("CUSTOM"))
-    );
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[0].find("CUSTOM INSTRUCTIONS").unwrap() < prompts[0].find("FIRST").unwrap());
+    assert!(prompts[1].contains("SECOND") && !prompts[1].contains("CUSTOM"));
+    assert!(prompts.iter().all(|p| !p.contains("owning human")));
     assert!(
         std::fs::read_to_string(&log)
             .unwrap()

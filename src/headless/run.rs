@@ -204,7 +204,9 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
         }
     };
     let timers = server_has(&config, dir, crate::backend::TIMERS).await;
-    let system_prompt = preamble(&agent, &owner, instructions.as_deref(), timers);
+    // The runner's own rules. The --prompt-file text is for bringing an agent
+    // up, so it never joins them; it goes in a new session's first prompt.
+    let system_prompt = preamble(&agent, &owner, None, timers);
     let started = tokio::select! {
         started = Harness::start(
             &harness_config,
@@ -264,10 +266,16 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
     );
 
     let steer = mid_turn == MidTurn::Steer && agent_harness.can_steer();
-    // Without a system prompt, a new session gets the preamble in its first
-    // prompt, and a resumed one already has it.
-    let mut preamble = (!agent_harness.system_prompt_set() && !agent_harness.session_resumed())
-        .then_some(system_prompt);
+    // A new session's first prompt carries the --prompt-file text, after the
+    // preamble when the harness took no system prompt. A resumed session
+    // already had both.
+    let mut preamble = if agent_harness.session_resumed() {
+        None
+    } else if agent_harness.system_prompt_set() {
+        instructions.map(|text| format!("{}\n\n", text.trim_end()))
+    } else {
+        Some(preamble(&agent, &owner, instructions.as_deref(), timers))
+    };
     let (effort_reports, reporting) = effort::reporter(
         config.clone(),
         dir.to_path_buf(),
