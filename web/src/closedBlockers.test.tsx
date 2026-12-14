@@ -6,6 +6,7 @@ vi.mock("./api", () => import("./test/fakeApi"));
 
 import * as api from "./test/fakeApi";
 import { BlockersPage } from "./pages/Blockers";
+import { useBoard } from "./store";
 import { Board, INFO } from "./test/setup";
 import { BLOCKER_CHOICES } from "./blockerChoices";
 import { BlockerChoiceMode, BlockerStatus, type Blocker } from "./types";
@@ -24,18 +25,25 @@ const listing = (blockers: Blocker[]) => ({
   blockers, active_count: 2, has_more: false, next_before_closed_id: null, next_after_root_id: null,
 });
 
+function RefreshOpen() {
+  const board = useBoard();
+  return <button onClick={board.refreshBlockers}>Refresh open queue</button>;
+}
+
 /** The page, with `open` as the open queue; each closed listing waits for the test. */
 async function page(open: Blocker[] = [row(1), row(2)], { strict = false, closedOrder = true } = {}) {
   let rows = open;
+  let count: number | null = null;
   api.auto.set("list_blockers", (req) => {
-    if (!req.closed_only) return listing(rows);
+    if (!req.closed_only) return { ...listing(rows), active_count: count ?? rows.length };
     return new Promise((resolve, reject) => api.calls.push({ method: "list_blockers", req, resolve, reject }));
   });
   const caps = [...INFO.capabilities, BLOCKER_CHOICES, ...(closedOrder ? ["blockers-closed-order.v1"] : [])];
-  const content = <Board info={{ ...INFO, capabilities: caps }}><BlockersPage openNav={() => {}} /></Board>;
+  const content = <Board info={{ ...INFO, capabilities: caps }}><RefreshOpen /><BlockersPage openNav={() => {}} /></Board>;
   const view = render(strict ? <StrictMode>{content}</StrictMode> : content);
   await act(async () => {});
-  return { view, setOpen: (next: Blocker[]) => { rows = next; } };
+  const refresh = () => act(async () => fireEvent.click(screen.getByText("Refresh open queue")));
+  return { view, refresh, setOpen: (next: Blocker[], total: number | null = null) => { rows = next; count = total; } };
 }
 
 const list = () => within(document.querySelector(".blocker-list") as HTMLElement);
@@ -138,11 +146,39 @@ describe("recently closed blockers", () => {
     expect(api.take("answer_blocker").req).toEqual(pending.req);
   });
 
-  it("reports a load error in the list and leaves the open queue working", async () => {
+  it("reports a load error in the list, leaves the open queue working, and retries", async () => {
     await page([row(1)]);
     await act(async () => api.take("list_blockers").reject(new Error("unavailable")));
     expect(list().getByRole("alert").textContent).toContain("unavailable");
     expect(answer()).toBeTruthy();
+    fireEvent.click(within(list().getByRole("alert")).getByRole("button", { name: "Retry" }));
+    await act(async () => api.take("list_blockers").resolve(listing([row(9, BlockerStatus.Answered)])));
+    expect(list().queryByRole("alert")).toBeNull();
+    expect(closedRow(9)).toBeTruthy();
+  });
+
+  it("reloads when the open count drops, even for a blocker beyond the listed page", async () => {
+    const { setOpen, refresh } = await page([row(1)]);
+    setOpen([row(1)], 60);
+    await refresh();
+    await act(async () => api.take("list_blockers").resolve(listing([])));
+    setOpen([row(1)], 59);
+    await refresh();
+    const reload = api.take("list_blockers");
+    expect(reload.req).toEqual({ mine: true, closed_only: true, limit: 50 });
+  });
+
+  it("opens a closed thread being read in the queue when it gets a new open version", async () => {
+    const { setOpen, refresh } = await page([row(1)]);
+    await act(async () => api.take("list_blockers").resolve(listing([row(9, BlockerStatus.Answered)])));
+    fireEvent.click(closedRow(9));
+    expect(detail().getByText("Saved answer")).toBeTruthy();
+    setOpen([row(1), { ...row(10), root_id: 9, replaces: 9, body: "Question 10, again?" }]);
+    await refresh();
+    await act(async () => api.take("list_blockers").resolve(listing([])));
+    expect(list().getByText("Question 10, again?").closest(".blocker-row")!.className).toContain("sel");
+    expect(detail().getByRole("button", { name: "Send answer" })).toBeTruthy();
+    expect(detail().getAllByText("Question 10, again?").length).toBeGreaterThan(0);
   });
 
   it("asks once under StrictMode, and drops a listing that a newer one replaced", async () => {

@@ -164,18 +164,23 @@ function Queue() {
   // to the closed one.
   const closed = useClosedBlockers(
     board.has("blockers-closed-order.v1") && board.blockers !== null,
-    listed.map((b) => b.id).join(","),
+    `${board.blockers?.active_count}:${listed.map((b) => b.id).join(",")}`,
   );
   const closedRows = (closed.rows ?? []).filter((b) => !roots.includes(b.root_id));
   // A closed thread the human chose to read; choosing an open one clears it.
   const [reading, setReading] = useState<number | null>(null);
   const read = closedRows.find((b) => b.root_id === reading) ?? null;
+  // A closed thread being read that gets a new open version opens there.
+  const reopened = reading !== null && roots.includes(reading) ? reading : null;
+  useEffect(() => {
+    if (reopened !== null) setReading(null);
+  }, [reopened]);
   // The open blocker's card stays mounted under a closed one, keeping its draft.
   const active = !read;
 
   const order = useRef<number[]>([]);
   const asked = wanted.current !== null && roots.includes(wanted.current) ? wanted.current : null;
-  const target = asked ?? nearest(selected, order.current, roots);
+  const target = asked ?? reopened ?? nearest(selected, order.current, roots);
   const current = rows.find((b) => b.root_id === target) ?? null;
   const answerInput = useRef<HTMLTextAreaElement>(null);
   const detail = useRef<HTMLDivElement>(null);
@@ -304,7 +309,12 @@ function Queue() {
             ))}
             {board.blockers?.has_more && <div className="blocker-row faint">More beyond the first 50…</div>}
             {(closedRows.length > 0 || closed.error) && <div className="blocker-list-title">Recently closed</div>}
-            {closed.error && <div className="notice error" role="alert">Could not load closed blockers: {closed.error}</div>}
+            {closed.error && (
+              <div className="notice error" role="alert">
+                Could not load closed blockers: {closed.error}{" "}
+                <button className="btn small" onClick={closed.retry}>Retry</button>
+              </div>
+            )}
             {closedRows.map((b) => (
               <button type="button" key={b.root_id}
                 className={`blocker-row closed${read?.root_id === b.root_id ? " sel" : ""}`}
