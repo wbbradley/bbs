@@ -19,8 +19,6 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use bbs_core::blocker_limits::MAX_BODY_BYTES;
-
 use crate::backend::Backend;
 use crate::config::Config;
 use crate::proto;
@@ -32,12 +30,6 @@ pub const DEFAULT_MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 pub const STALL_TURNS: u32 = 3;
 /// How long the restart notice holds goal prompts: the server's drain deadline.
 pub const RESTART_HOLD: Duration = Duration::from_secs(20 * 60);
-/// Waits longer than this, back-to-back waits counted together and rounded to
-/// whole minutes, go to the human as a blocker the runner files (DESIGN.md,
-/// "Goal wait approval"). A wait of exactly 12 hours does not.
-pub const APPROVAL_OVER: Duration = Duration::from_secs(12 * 60 * 60);
-/// The most of the agent's reason a wait request quotes, in bytes.
-const MAX_REQUEST_REASON: usize = 500;
 /// Where the agent's tool leaves updates for the runner.
 pub const UPDATES_FILE: &str = "goal-updates.jsonl";
 const REPORT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -86,7 +78,9 @@ pub enum Next {
     /// The goal was just set.
     #[default]
     New,
-    /// The last turn ended with the goal still active.
+    /// The last turn ended with the goal still active. Earlier runners may
+    /// have saved `denied` in state.json; it loads as this.
+    #[serde(alias = "denied")]
     Continue,
     /// The last turn used no tools.
     Sharper,
@@ -94,8 +88,6 @@ pub enum Next {
     Resumed,
     /// The owner resumed a stopped goal: restate it in full.
     Restated,
-    /// The human turned down the wait request: restate it in full.
-    Denied,
 }
 
 /// The wait or block a resumed goal came out of, for its prompt.
@@ -109,107 +101,6 @@ pub struct Ended {
     /// Blocked on a blocker: the blocker and how it closed.
     #[serde(default)]
     pub blocker: Option<Closed>,
-    /// Waiting: how the human turned down the wait request, if they did.
-    #[serde(default)]
-    pub denied: Option<Denial>,
-}
-
-/// How the human turned down a wait request.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Denial {
-    /// Chose Deny, with any note.
-    Denied { by: String, note: String },
-    /// Answered with a note and no choice.
-    Unchosen { by: String, note: String },
-    /// Cancelled or replaced the blocker.
-    Cancelled { by: String },
-}
-
-impl Denial {
-    /// The sentence the agent reads.
-    fn text(&self) -> String {
-        let sentence = |s: String| {
-            if s.ends_with(['.', '?', '!']) {
-                s
-            } else {
-                format!("{s}.")
-            }
-        };
-        match self {
-            Denial::Denied { by, note } if note.is_empty() => {
-                format!("{by} denied the goal wait request.")
-            }
-            Denial::Denied { by, note } => {
-                sentence(format!("{by} denied the goal wait request: {note}"))
-            }
-            Denial::Unchosen { by, note } => sentence(format!(
-                "{by} answered the goal wait request without choosing: {note}"
-            )),
-            Denial::Cancelled { by } => format!("{by} cancelled the goal wait request."),
-        }
-    }
-}
-
-/// The blocker the runner filed to ask the human about a long wait. It lives
-/// in `state.json` beside the goal, so it outlasts a cleared goal until the
-/// runner cancels it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WaitRequest {
-    /// The blocker's root, and the version the runner put last.
-    pub root: i64,
-    pub version: i64,
-    /// The goal (its set time) and the wait (its end) it asks about.
-    pub goal: String,
-    pub wake_at: String,
-}
-
-/// What a closed wait request's outcome means.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Answer {
-    Approved,
-    Turned(Denial),
-}
-
-/// The wait request's choices.
-pub const APPROVE: &str = "approve";
-pub const DENY: &str = "deny";
-
-impl Answer {
-    /// The answer an answered or cancelled request's outcome gives.
-    pub fn of(outcome: &proto::BlockerOutcome) -> Option<Answer> {
-        let by = outcome
-            .actor
-            .as_ref()
-            .map(|a| a.name.clone())
-            .unwrap_or_default();
-        let answer = outcome.answer.as_deref().unwrap_or_default();
-        Some(match outcome.status() {
-            proto::BlockerStatus::BlockerAnswered
-                if outcome.selected.iter().any(|s| s == APPROVE) =>
-            {
-                Answer::Approved
-            }
-            proto::BlockerStatus::BlockerAnswered if outcome.selected.iter().any(|s| s == DENY) => {
-                // The server stores "Selected: <label> [<id>]", then any note
-                // after a blank line.
-                let note = answer.split_once("\n\n").map_or("", |(_, n)| n.trim());
-                Answer::Turned(Denial::Denied {
-                    by,
-                    note: note.to_string(),
-                })
-            }
-            proto::BlockerStatus::BlockerAnswered => Answer::Turned(Denial::Unchosen {
-                by,
-                note: answer.trim().to_string(),
-            }),
-            // Replaced by its creator, the agent, through its own tool.
-            proto::BlockerStatus::BlockerCancelled | proto::BlockerStatus::BlockerSuperseded => {
-                Answer::Turned(Denial::Cancelled { by })
-            }
-            _ => return None,
-        })
-    }
 }
 
 /// A blocker a blocked goal waited on, once it closed.
@@ -254,16 +145,6 @@ pub struct Goal {
     /// None for a goal blocked before blockers were required.
     #[serde(default)]
     pub blocker: Option<i64>,
-    /// When the current run of back-to-back waits began (RFC 3339): set by
-    /// the first wait, kept through the first goal turn after a wait ends.
-    /// None once the human approved or turned down a wait.
-    #[serde(default)]
-    pub wait_from: Option<String>,
-    /// The end of the wait the human last approved (RFC 3339): a wait the
-    /// agent asks for again, ending no later, needs no new approval. Kept
-    /// while the goal waits, through the first goal turn after a wait ends.
-    #[serde(default)]
-    pub approved_until: Option<String>,
 }
 
 /// An update the agent made with `bbs_goal_update`.
@@ -314,23 +195,6 @@ fn now_s() -> String {
         .to_rfc3339_opts(SecondsFormat::Micros, true)
 }
 
-/// `span` rounded to whole minutes; none when negative.
-fn minutes(span: chrono::Duration) -> u64 {
-    (span.num_seconds().max(0) as u64 + 30) / 60
-}
-
-/// `s`, cut to at most `max` bytes with "…" at the end when cut.
-fn clip(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        return s.to_string();
-    }
-    let mut end = max.saturating_sub('…'.len_utf8());
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &s[..end])
-}
-
 fn rfc3339(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
@@ -359,8 +223,6 @@ impl Goal {
             next: Next::New,
             ended: None,
             blocker: None,
-            wait_from: None,
-            approved_until: None,
         }
     }
 
@@ -373,10 +235,6 @@ impl Goal {
         }
         if status != Status::Blocked {
             self.blocker = None;
-        }
-        if !matches!(status, Status::Waiting | Status::Active) {
-            self.wait_from = None;
-            self.approved_until = None;
         }
     }
 
@@ -410,12 +268,9 @@ impl Goal {
             reason: self.reason.clone(),
             by_mail: false,
             blocker: None,
-            denied: None,
         });
         self.set(Status::Active, Changer::Owner, "resumed by owner");
         self.idle_turns = 0;
-        self.wait_from = None;
-        self.approved_until = None;
         self.ended = ended;
         self.next = Next::Restated;
         Ok(())
@@ -518,118 +373,11 @@ impl Goal {
             reason: self.reason.clone(),
             by_mail,
             blocker,
-            denied: None,
         });
         self.set(Status::Active, Changer::Runner, &reason);
         self.idle_turns = 0;
         self.next = Next::Resumed;
         true
-    }
-
-    /// A waiting goal whose run of back-to-back waits is longer than
-    /// `APPROVAL_OVER`, unapproved: when that run began, and when it ends.
-    pub fn needs_approval(&self) -> Option<(DateTime<Utc>, &str)> {
-        let from = self.wait_from.as_deref().and_then(parse_time)?;
-        let until = self.wake_time()?;
-        // Asked again, perhaps while handling mail: approved already.
-        if self
-            .approved_until
-            .as_deref()
-            .and_then(parse_time)
-            .is_some_and(|approved| until <= approved)
-        {
-            return None;
-        }
-        // Whole minutes, as the request says: the wait's start and end are
-        // stored to the second, so an hour asked for can measure a second
-        // or two over.
-        (minutes(until - from) > APPROVAL_OVER.as_secs() / 60)
-            .then(|| (from, self.wake_at.as_deref().unwrap_or_default()))
-    }
-
-    /// The text of the blocker that asks `agent`'s human about the wait.
-    pub fn request_body(&self, agent: &str) -> Option<String> {
-        let (from, until) = self.needs_approval()?;
-        let minutes = minutes(parse_time(until)? - from);
-        let span = humantime::format_duration(Duration::from_secs(minutes * 60));
-        let mut reason = clip(self.reason.trim(), MAX_REQUEST_REASON);
-        if !reason.ends_with(['.', '?', '!', '…']) {
-            reason.push('.');
-        }
-        let head =
-            format!("{agent} asks to wait on its goal until {until} ({span}): {reason}\nGoal: ");
-        let tail = format!(
-            "\n\nApprove to let it wait. Deny to have it continue now; your note goes to \
-             {agent}.\nIf neither by {until}, the wait ends anyway."
-        );
-        // The objective gets what the server's limit leaves.
-        let room = MAX_BODY_BYTES.saturating_sub(head.len() + tail.len());
-        Some(format!("{head}{}{tail}", clip(self.objective.trim(), room)))
-    }
-
-    /// The human answered or cancelled `request`. Approval leaves the wait as
-    /// it is. Otherwise a goal still waiting stops waiting, even on a later
-    /// wait than the one asked about, since the human just turned waiting
-    /// down; a wait that already ended, by its time or a resume, and has not
-    /// been prompted yet, gets the human's answer in its prompt. Returns
-    /// whether the goal changed.
-    pub fn answered(&mut self, request: &WaitRequest, answer: Answer) -> bool {
-        if self.set_at != request.goal {
-            return false;
-        }
-        let denial = match answer {
-            Answer::Approved => {
-                // The wait asked about, or one the agent has since shortened.
-                let approved = self.status == Status::Waiting
-                    && self
-                        .wake_time()
-                        .zip(parse_time(&request.wake_at))
-                        .is_some_and(|(wake, asked)| wake <= asked);
-                if approved {
-                    // The approved wait counts no more toward the next, and
-                    // asking for it again needs no new approval.
-                    self.wait_from = None;
-                    self.approved_until = Some(request.wake_at.clone());
-                }
-                return approved;
-            }
-            Answer::Turned(denial) => denial,
-        };
-        if self.status == Status::Waiting {
-            let reason = match &denial {
-                Denial::Denied { .. } => "the goal wait request was denied",
-                Denial::Unchosen { .. } => "the goal wait request was answered without a choice",
-                Denial::Cancelled { .. } => "the goal wait request was cancelled",
-            };
-            self.ended = Some(Ended {
-                until: self.wake_at.clone(),
-                reason: self.reason.clone(),
-                by_mail: false,
-                blocker: None,
-                denied: Some(denial),
-            });
-            self.set(Status::Active, Changer::Runner, reason);
-            self.idle_turns = 0;
-            self.wait_from = None;
-            self.approved_until = None;
-            self.next = Next::Denied;
-            return true;
-        }
-        // A cancel the runner lost track of, such as its own before a
-        // restart, says nothing to a wait that already ended.
-        if matches!(denial, Denial::Cancelled { .. }) || self.status != Status::Active {
-            return false;
-        }
-        match &mut self.ended {
-            Some(ended)
-                if ended.denied.is_none()
-                    && ended.until.as_deref() == Some(request.wake_at.as_str()) =>
-            {
-                ended.denied = Some(denial);
-                true
-            }
-            _ => false,
-        }
     }
 
     /// When a waiting goal wakes.
@@ -671,9 +419,6 @@ impl Goal {
             UpdateKind::Waiting { wake_at, reason } => {
                 self.set(Status::Waiting, Changer::Agent, reason);
                 self.wake_at = Some(wake_at.clone());
-                if self.wait_from.is_none() {
-                    self.wait_from = Some(rfc3339(Utc::now()));
-                }
             }
         }
         true
@@ -685,10 +430,6 @@ impl Goal {
         if self.status != Status::Active {
             return false;
         }
-        // A goal turn passed without a wait: the next wait starts a new run,
-        // and needs its own approval.
-        self.wait_from = None;
-        self.approved_until = None;
         if tools == Some(0) {
             self.idle_turns += 1;
             if self.idle_turns >= STALL_TURNS {
@@ -743,7 +484,6 @@ impl Goal {
             Next::New => format!("[bbs goal · new · {tail}]"),
             Next::Resumed => format!("[bbs goal · resumed after wait · {tail}]"),
             Next::Restated => format!("[bbs goal · resumed by owner · {tail}]"),
-            Next::Denied => format!("[bbs goal · wait ended · {tail}]"),
             Next::Continue | Next::Sharper => format!("[bbs goal · continuation · {tail}]"),
         };
         let date = self.set_at.get(..10).unwrap_or(&self.set_at);
@@ -754,25 +494,15 @@ impl Goal {
                 Some(Ended {
                     until: Some(until),
                     reason,
-                    denied,
                     ..
                 }),
             ) => {
                 let reason = reason.trim_end_matches(['.', '?', '!']);
-                let denied = denied.as_ref().map(|d| d.text() + " ").unwrap_or_default();
                 format!(
                     "{} resumed the goal before your wait ended. You were waiting until {until} \
-                     for: {reason}. {denied}Continue toward it now.",
+                     for: {reason}. Continue toward it now.",
                     self.set_by
                 )
-            }
-            (
-                Next::Denied,
-                Some(Ended {
-                    denied: Some(d), ..
-                }),
-            ) => {
-                format!("{} Continue toward the objective.", d.text())
             }
             (Next::Restated, _) => format!("{} resumed the goal; continue toward it.", self.set_by),
             (Next::Sharper, _) => "Your last turn used no tools and made no progress on the goal. \
@@ -799,14 +529,9 @@ impl Goal {
                     (None, true) => "New mail arrived.",
                     (None, false) => "That time has come.",
                 };
-                let denied = ended
-                    .denied
-                    .as_ref()
-                    .map(|d| d.text() + " ")
-                    .unwrap_or_default();
                 format!(
-                    "{was} {why} {denied}Check whether that condition now holds, then continue \
-                     toward the objective."
+                    "{was} {why} Check whether that condition now holds, then continue toward \
+                     the objective."
                 )
             }
             _ => "Your last turn ended without updating the goal, so the goal is still active."
@@ -1489,231 +1214,6 @@ mod tests {
         assert!(g.pause("paused by owner"));
         g.resume().unwrap();
         assert!(g.prompt().contains("resumed the goal; continue toward it."));
-    }
-
-    fn wait_for(g: &mut Goal, minutes: i64, reason: &str) -> String {
-        let wake_at = rfc3339(Utc::now() + chrono::Duration::minutes(minutes));
-        let wait = UpdateKind::Waiting {
-            wake_at: wake_at.clone(),
-            reason: reason.into(),
-        };
-        assert!(g.apply(&update(g, wait)));
-        wake_at
-    }
-
-    fn request(g: &Goal, wake_at: &str) -> WaitRequest {
-        WaitRequest {
-            root: 40,
-            version: 40,
-            goal: g.set_at.clone(),
-            wake_at: wake_at.into(),
-        }
-    }
-
-    fn outcome(status: proto::BlockerStatus, selected: &[&str], answer: &str) -> Answer {
-        Answer::of(&proto::BlockerOutcome {
-            status: status.into(),
-            actor: Some(proto::Principal {
-                name: "will".into(),
-                ..Default::default()
-            }),
-            answer: Some(answer.into()),
-            selected: selected.iter().map(|s| s.to_string()).collect(),
-            ..Default::default()
-        })
-        .unwrap()
-    }
-
-    #[test]
-    fn long_and_back_to_back_waits_need_approval() {
-        let mut g = goal();
-        wait_for(&mut g, 12 * 60, "CI");
-        assert!(g.needs_approval().is_none(), "12 hours is not over");
-        // The wait ends, and the first goal turn after it waits again: the
-        // two count together.
-        let from = Utc::now() - chrono::Duration::minutes(12 * 60 - 4);
-        g.wait_from = Some(rfc3339(from));
-        g.wake_at = Some(rfc3339(Utc::now()));
-        assert!(g.wake());
-        g.prompt();
-        let until = wait_for(&mut g, 5, "CI again.");
-        assert_eq!(
-            g.needs_approval(),
-            Some((parse_time(&rfc3339(from)).unwrap(), until.as_str()))
-        );
-        assert_eq!(
-            g.request_body("Zed").unwrap(),
-            format!(
-                "Zed asks to wait on its goal until {until} (12h 1m): CI again.\n\
-                 Goal: Ship the release\n\n\
-                 Approve to let it wait. Deny to have it continue now; your note goes to Zed.\n\
-                 If neither by {until}, the wait ends anyway."
-            )
-        );
-        // A long objective and reason are cut to fit the server's limit.
-        let mut long = g.clone();
-        long.objective = "é".repeat(3000);
-        long.reason = "r".repeat(900);
-        let body = long.request_body("Zed").unwrap();
-        assert!(body.len() <= MAX_BODY_BYTES, "{}", body.len());
-        assert!(
-            body.contains(&format!("{}…\nGoal: éé", "r".repeat(497))),
-            "{body}"
-        );
-        assert!(body.contains("é…\n\nApprove to let it wait."), "{body}");
-        // A goal turn without a wait starts the count again.
-        g.resume().unwrap();
-        g.prompt();
-        assert!(g.turn_ended(Some(1)));
-        wait_for(&mut g, 45, "CI");
-        assert!(g.needs_approval().is_none());
-        // An approved wait counts no more toward the next.
-        let until = wait_for(&mut g, 13 * 60, "the nightly build");
-        assert!(g.needs_approval().is_some());
-        let approved = outcome(proto::BlockerStatus::BlockerAnswered, &[APPROVE], "x");
-        assert!(g.answered(&request(&g, &until), approved.clone()));
-        assert_eq!(g.status, Status::Waiting);
-        assert!(g.needs_approval().is_none());
-        // Restating the approved wait, or waiting less, asks nothing more.
-        let same = UpdateKind::Waiting {
-            wake_at: until.clone(),
-            reason: "still the nightly build".into(),
-        };
-        assert!(g.apply(&update(&g, same)));
-        assert!(g.needs_approval().is_none());
-        wait_for(&mut g, 60, "sooner");
-        assert!(g.needs_approval().is_none());
-        // Waiting past the approved time asks again.
-        let later = wait_for(&mut g, 14 * 60, "the weekly build");
-        assert!(g.needs_approval().is_some());
-        // An approval answered after a shorter restatement still holds.
-        let shorter = wait_for(&mut g, 13 * 60 + 30, "the weekly build, sooner");
-        assert!(g.answered(&request(&g, &later), approved));
-        assert_eq!(g.wake_at.as_deref(), Some(shorter.as_str()));
-        assert!(g.needs_approval().is_none());
-        // The owner resuming the goal clears the approval.
-        g.resume().unwrap();
-        wait_for(&mut g, 13 * 60, "the nightly build");
-        assert!(g.needs_approval().is_some());
-    }
-
-    #[test]
-    fn answers_read_the_choice_and_the_note() {
-        use proto::BlockerStatus::*;
-        let by = || "will".to_string();
-        assert_eq!(
-            outcome(BlockerAnswered, &[DENY], "Selected: Deny [deny]\n\nnot now"),
-            Answer::Turned(Denial::Denied {
-                by: by(),
-                note: "not now".into()
-            })
-        );
-        assert_eq!(
-            outcome(BlockerAnswered, &[DENY], "Selected: Deny [deny]"),
-            Answer::Turned(Denial::Denied {
-                by: by(),
-                note: String::new()
-            })
-        );
-        assert_eq!(
-            outcome(BlockerAnswered, &[], "why so long?"),
-            Answer::Turned(Denial::Unchosen {
-                by: by(),
-                note: "why so long?".into()
-            })
-        );
-        assert_eq!(
-            outcome(BlockerCancelled, &[], ""),
-            Answer::Turned(Denial::Cancelled { by: by() })
-        );
-        assert_eq!(
-            outcome(BlockerSuperseded, &[], ""),
-            Answer::Turned(Denial::Cancelled { by: by() })
-        );
-        let open = proto::BlockerOutcome::default();
-        assert_eq!(Answer::of(&open), None);
-    }
-
-    #[test]
-    fn a_denied_wait_ends_and_restates_the_goal() {
-        use proto::BlockerStatus::*;
-        let mut g = goal();
-        g.prompt();
-        let until = wait_for(&mut g, 120, "the nightly build");
-        let r = request(&g, &until);
-        let mut other = goal();
-        other.set_at = "2026-11-05T10:00:00Z".into();
-        let deny = outcome(BlockerAnswered, &[DENY], "Selected: Deny [deny]\n\nnot now");
-        assert!(!other.answered(&r, deny.clone()), "another goal's request");
-        assert!(g.answered(&r, deny));
-        assert_eq!(
-            (g.status, g.changed_by, g.next, g.wake_time()),
-            (Status::Active, Changer::Runner, Next::Denied, None)
-        );
-        assert_eq!(g.reason, "the goal wait request was denied");
-        assert_eq!(
-            g.prompt(),
-            format!(
-                "[bbs goal · wait ended · turn 2 of 3]\nObjective (set by will, 2026-11-05):\n\
-                 Ship the release\n\nwill denied the goal wait request: not now. Continue \
-                 toward the objective.\n{INSTRUCTIONS}"
-            )
-        );
-        // A note with no choice, and a cancel, end it too, each saying so.
-        let until = wait_for(&mut g, 120, "r");
-        assert!(g.answered(&request(&g, &until), outcome(BlockerAnswered, &[], "why?")));
-        assert!(g.prompt().contains(
-            "will answered the goal wait request without choosing: why? Continue toward"
-        ));
-        let until = wait_for(&mut g, 120, "r");
-        assert!(g.answered(&request(&g, &until), outcome(BlockerCancelled, &[], "")));
-        assert!(
-            g.prompt()
-                .contains("will cancelled the goal wait request. Continue toward")
-        );
-        // A denial of an earlier wait ends a later one: waiting was turned down.
-        let first = wait_for(&mut g, 120, "r");
-        wait_for(&mut g, 180, "r");
-        let deny = outcome(BlockerAnswered, &[DENY], "Selected: Deny [deny]");
-        assert!(g.answered(&request(&g, &first), deny));
-        assert_eq!(g.status, Status::Active);
-        assert!(
-            g.prompt()
-                .contains("will denied the goal wait request. Continue toward")
-        );
-    }
-
-    #[test]
-    fn a_denial_after_the_wait_ended_goes_into_its_prompt() {
-        use proto::BlockerStatus::*;
-        let mut g = goal();
-        let until = wait_for(&mut g, 120, "the nightly build");
-        let r = request(&g, &until);
-        // The time came just as the human answered.
-        let mut woke = g.clone();
-        woke.end_wait(false, None);
-        // A cancel says nothing; a denial is told with the wake.
-        assert!(!woke.answered(&r, outcome(BlockerCancelled, &[], "")));
-        let deny = outcome(
-            BlockerAnswered,
-            &[DENY],
-            "Selected: Deny [deny]\n\nskip it.",
-        );
-        assert!(woke.answered(&r, deny.clone()));
-        assert!(!woke.answered(&r, deny.clone()), "told once");
-        assert!(woke.prompt().contains(&format!(
-            "You were waiting until {until} for: the nightly build. That time has come. will \
-             denied the goal wait request: skip it. Check whether"
-        )));
-        // So when the human resumed the goal first.
-        g.resume().unwrap();
-        assert!(g.answered(&r, deny.clone()));
-        assert!(g.prompt().contains(
-            "for: the nightly build. will denied the goal wait request: skip it. Continue \
-             toward it now."
-        ));
-        // Once prompted, a late answer changes nothing.
-        assert!(!g.answered(&r, deny));
     }
 
     #[test]

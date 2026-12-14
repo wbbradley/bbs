@@ -28,13 +28,6 @@ pub struct State {
     /// thread keeps the tools it started with.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub goal_tool: bool,
-    /// The open blocker that asks the human about a long goal wait.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wait_request: Option<super::goal::WaitRequest>,
-    /// Mail the runner keeps from the agent: the answer or cancel notice of a
-    /// wait request, which reaches the agent as a goal prompt instead.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub held: Vec<i64>,
 }
 
 pub struct AgentDir {
@@ -154,5 +147,49 @@ mod tests {
         for bad in ["", "..", ".hidden", "a/b", "a b", "-x"] {
             assert!(AgentDir::new(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn loads_state_with_goal_wait_request_fields() {
+        let text = r#"{
+            "server": "https://bbs.example",
+            "token": "t",
+            "harness": null,
+            "session_id": null,
+            "goal": {
+                "objective": "Ship the release",
+                "set_by": "will",
+                "set_at": "2026-12-14T10:00:00.000000Z",
+                "status": "active",
+                "iteration": 2,
+                "reason": "the goal wait request was denied",
+                "changed_by": "runner",
+                "next": "denied",
+                "ended": {
+                    "until": "2026-12-15T10:00:00Z",
+                    "reason": "the nightly build",
+                    "by_mail": false,
+                    "denied": { "kind": "denied", "by": "will", "note": "not now" }
+                },
+                "wait_from": "2026-12-14T10:00:00Z",
+                "approved_until": "2026-12-15T10:00:00Z"
+            },
+            "wait_request": {
+                "root": 40,
+                "version": 41,
+                "goal": "2026-12-14T10:00:00.000000Z",
+                "wake_at": "2026-12-15T10:00:00Z"
+            },
+            "held": [7, 8]
+        }"#;
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = AgentDir {
+            dir: dir.path().to_path_buf(),
+        };
+        std::fs::write(agent_dir.state_path(), text).unwrap();
+        let state = agent_dir.load().unwrap();
+        let goal = state.goal.unwrap();
+        assert_eq!(goal.next, super::super::goal::Next::Continue);
+        assert_eq!(goal.status, super::super::goal::Status::Active);
     }
 }
