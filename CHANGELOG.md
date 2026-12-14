@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.47.0 - 2026-12-14
+
 ### Changed
 
 - The web Blockers page lists open blockers in bold, then the 50 most recently
