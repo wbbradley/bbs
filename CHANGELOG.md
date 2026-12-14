@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.48.0 - 2026-12-14
+
 ### Changed
 
 - `bbs headless run` delivers an agent's plain text to its owner only in turns
