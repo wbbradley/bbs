@@ -4320,17 +4320,15 @@ fn headless_shares_activity_by_default(mode: Mode) {
     ] {
         assert!(events.contains(&event.to_string()), "{event}: {events:?}");
     }
-    // Raw deltas stay local; shared text appears only at its delivery ACK.
+    // Raw deltas of delivered text (with a source) stay local; it is shared
+    // at its delivery ACK. Text of a turn the owner did not start is shared
+    // as it is logged.
     let logged: Vec<String> = std::fs::read_to_string(&log)
         .unwrap()
         .lines()
-        .map(|l| {
-            serde_json::from_str::<serde_json::Value>(l).unwrap()["event"]
-                .as_str()
-                .unwrap()
-                .to_string()
-        })
-        .filter(|e| !matches!(e.as_str(), "update" | "text"))
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .filter(|r| r["event"] != "update" && !(r["event"] == "text" && r.get("source").is_some()))
+        .map(|r| r["event"].as_str().unwrap().to_string())
         .map(|e| {
             if e == "owner_delivery" {
                 "text".into()
@@ -5445,6 +5443,54 @@ fn headless_acp_takes_the_preamble_as_a_system_prompt(mode: Mode) {
     );
 }
 
+fn headless_text_of_turns_others_start_is_not_delivered(mode: Mode) {
+    let bbs = Bbs::with_mode("quiet-turns", mode);
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_acp.py");
+    headless_config(&bbs, &["python3", fake]);
+    let log = bbs.home.join(".local/state/bbs/headless/zed/log.jsonl");
+    let (_, peer) = bbs.register();
+    let run = RunGuard::start(&bbs, "Zed");
+    eventually("session", || {
+        std::fs::read_to_string(&log)
+            .ok()
+            .filter(|s| s.contains("\"event\":\"session\""))
+    });
+    bbs.ok(&["--token", &peer, "send", "--to", "Zed", "PEER"]);
+    eventually("peer turn", || {
+        std::fs::read_to_string(&log)
+            .ok()
+            .filter(|s| s.contains("\"event\":\"turn_end\""))
+    });
+    run.stop();
+    let records: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let prompt = records.iter().find(|r| r["event"] == "prompt").unwrap()["text"]
+        .as_str()
+        .unwrap();
+    assert!(prompt.ends_with("This turn was not started by will, so your plain text in it is not sent to will; it stays in your activity log. Use bbs_blocker_put for what will must decide or know.)"), "{prompt}");
+    // The agent's text is logged without a delivery, and nothing reaches the owner.
+    assert!(records.iter().any(|r| r["event"] == "text"
+        && r["text"].as_str().unwrap().contains("thinking about")
+        && r.get("source").is_none()));
+    assert!(!records.iter().any(|r| r["event"] == "owner_delivery"));
+    let conn = rusqlite::Connection::open(match &bbs.server {
+        Some(s) => s.state.join("bbs.db"),
+        None => bbs.home.join(".local/state/bbs/bbs.db"),
+    })
+    .unwrap();
+    let delivered: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM messages WHERE auto_reply = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(delivered, 0);
+}
+
 fn connect_is_for_humans_at_a_terminal(mode: Mode) {
     let bbs = Bbs::with_mode("connect", mode);
     let (_, token) = bbs.register();
@@ -5728,6 +5774,7 @@ both_modes!(
     headless_stops_after_repeated_turn_errors,
     headless_new_session_skips_resume,
     headless_acp_takes_the_preamble_as_a_system_prompt,
+    headless_text_of_turns_others_start_is_not_delivered,
     connect_is_for_humans_at_a_terminal,
     control_messages_are_for_owned_agents_only,
     goal_controls_are_for_owned_agents_only,
@@ -5932,7 +5979,7 @@ fn headless_mailbox_messages_are_turns_answered_in_the_mailbox(mode: Mode) {
         "{}",
         p[0]
     );
-    assert!(p[0].contains("unless a message says otherwise"));
+    assert!(p[0].contains("Every other turn"));
     assert!(!p[0].contains("plain during"));
     assert_eq!(p[1], "plain during");
 

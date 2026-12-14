@@ -10,6 +10,13 @@ under the new package version and its publication date.
 
 ### Changed
 
+- `bbs headless run` delivers an agent's plain text to its owner only in turns
+  the owner's own direct message started (a blocker answer counts). Turns
+  started by other mail, timers or goal prompts end their prompt with a
+  one-line note that their text is not sent, and to use a blocker for what the
+  owner must decide or know. That text stays in the log and is shared as
+  activity. An owner message steered into such a turn delivers the rest of it.
+
 - `bbs headless run`: with an ACP harness that takes a client system prompt
   (`sessionCapabilities.systemPrompt`, such as Claude's ACP adapter), the
   runner's preamble (the agent's name and owning human, where its replies go,

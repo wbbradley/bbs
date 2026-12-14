@@ -49,6 +49,8 @@ pub struct Outbox {
     parts: VecDeque<Part>,
     /// Where new text goes: see [`Part::reply_to`].
     reply_to: Option<i64>,
+    /// Whether new text is delivered at all; see [`Outbox::set_deliver`].
+    deliver: bool,
 }
 
 impl Outbox {
@@ -114,6 +116,7 @@ impl Outbox {
             identity,
             parts: parts.into(),
             reply_to: None,
+            deliver: true,
         };
         // A previous process may have stopped mid-message. Deliver its exact
         // durable prefix rather than joining it to newly generated text.
@@ -169,7 +172,24 @@ impl Outbox {
         Ok(())
     }
 
+    /// Deliver text from now on, or drop it: the runner delivers only the
+    /// text of turns the owner's own message started.
+    pub fn set_deliver(&mut self, deliver: bool) -> Result<()> {
+        if self.deliver != deliver {
+            self.seal()?;
+            self.deliver = deliver;
+        }
+        Ok(())
+    }
+
+    pub fn delivers(&self) -> bool {
+        self.deliver
+    }
+
     pub fn append(&mut self, source: Source, mut text: &str) -> Result<()> {
+        if !self.deliver {
+            return Ok(());
+        }
         if self
             .parts
             .back()
