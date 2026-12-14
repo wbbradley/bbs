@@ -272,7 +272,7 @@ impl Tools {
                 .context("automatic owner delivery has no registered owner")?;
             if to.trim().eq_ignore_ascii_case(&owner) {
                 bail!(
-                    "Nothing was sent. Your ordinary replies are delivered to {owner} automatically. Write your next ordinary reply instead of calling bbs_send to your owner."
+                    "Nothing was sent. In turns {owner}'s own message started, your ordinary replies are delivered to {owner} automatically. In other turns, use bbs_blocker_put for anything {owner} must decide or know."
                 );
             }
         }

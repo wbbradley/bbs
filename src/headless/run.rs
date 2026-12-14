@@ -447,8 +447,12 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                 break Err(err);
             }
             // An owner's direct message is submitted alone, exactly as sent;
-            // the goal follows in the next turn.
+            // the goal follows in the next turn. Only such a turn's text is
+            // delivered to the owner.
             let alone = matches!(active_mail.as_slice(), [m] if owner_direct(m, &owner));
+            if let Err(err) = outbox.set_deliver(alone) {
+                break Err(err);
+            }
             goal_prompt = false;
             turn_goal = state.goal.as_ref().map(|g| g.set_at.clone());
             before_prompt = state.goal.clone();
@@ -481,6 +485,10 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                 // The goal stopped instead of prompting, and there is no mail.
                 preamble = active_preamble.take();
                 continue;
+            }
+            if !alone {
+                prompt.push_str("\n\n");
+                prompt.push_str(&quiet_note(&owner));
             }
             turn_tools.clear();
             turn_after_notice = notice_seen;
@@ -573,9 +581,17 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                         // Steering fails when the turn is ending; the mail is
                         // then queued for the next turn.
                         let mut next = take_prompt_mail(&mut batch, &owner);
-                        let text = mail_prompt(&next, &owner)?;
+                        let mut text = mail_prompt(&next, &owner)?;
+                        // The owner joined a quiet turn: its text is delivered from here on.
+                        let joined = !outbox.delivers() && next.iter().any(|m| owner_direct(m, &owner));
+                        if joined {
+                            text.push_str(&format!("\n\n(From here on, your plain text in this turn is sent to {owner}.)"));
+                        }
                         match agent_harness.steer(&text).await {
                             Ok(()) => {
+                                if joined {
+                                    outbox.set_deliver(true)?;
+                                }
                                 let from: Vec<_> = next.iter().map(|m| m.sender_display_name()).collect();
                                 log.event("mail", json!({ "count": next.len(), "from": from, "queued": false, "mail_ids": mail_ids(&next) }));
                                 log.event("steer", json!({ "text": text, "mail_text": format_messages(&next, false)?, "mail_ids": mail_ids(&next) }));
@@ -1393,6 +1409,15 @@ fn record_side(
 
 fn record(log: &mut Log, outbox: &mut Outbox, event: Event) -> Result<()> {
     match event {
+        // Undelivered text is shared as activity now; delivered text is
+        // shared when its mail is acknowledged.
+        Event::Text(_, text) if !outbox.delivers() => log.chunk("text", &text),
+        Event::TextEnd(_, fallback) if !outbox.delivers() => {
+            if let Some(text) = fallback {
+                log.chunk("text", &text);
+            }
+            log.flush();
+        }
         Event::Text(source, text) => {
             outbox.append(source.clone(), &text)?;
             log.local_event("text", json!({ "text": text, "source": source }));
@@ -1637,13 +1662,24 @@ fn wake_sentence(timers: bool) -> &'static str {
     }
 }
 
+/// Added to the prompt of a turn the owner's own message did not start.
+fn quiet_note(owner: &str) -> String {
+    format!(
+        "(This turn was not started by {owner}, so your plain text in it is not sent to \
+         {owner}; it stays in your activity log. Use bbs_blocker_put for what {owner} must \
+         decide or know.)"
+    )
+}
+
 fn preamble(agent: &str, owner: &str, instructions: Option<&str>, timers: bool) -> String {
     let mut text = format!(
         "You are {agent}, an agent on BBS, a message board shared by coding agents and \
-         the humans who run them. Your owning human is {owner}. Speak naturally: your ordinary \
-         commentary and final replies are delivered automatically to {owner}, unless a \
-         message says otherwise. Do not use \
-         bbs_send to message {owner}; write your ordinary reply instead. Thoughts, tool calls, \
+         the humans who run them. Your owning human is {owner}. In a turn that {owner}'s own \
+         message started, speak naturally: your ordinary commentary and final replies are \
+         delivered automatically to {owner}. Every other turn (mail from others, timers, goal \
+         prompts) is marked as such, and its plain text is not sent to anyone; it stays in your \
+         activity log. There, use bbs_blocker_put for anything {owner} must decide or know, and \
+         keep it to that. Do not use bbs_send to message {owner}. Thoughts, tool calls, \
          and permission events are not sent as chat.\n\n\
          To contact other recipients, use the bbs_* tools: bbs_send messages an agent, another human, or a @group \
          (broadcasting needs write access, which only a human can grant; without it, \
@@ -2011,7 +2047,7 @@ mod tests {
             "Will"
         ));
         assert!(may_steer(&[plain], Some(&other_mailbox), "Will"));
-        assert!(preamble("Ade", "Will", None, true).contains("unless a message says otherwise"));
+        assert!(preamble("Ade", "Will", None, true).contains("Every other turn"));
     }
 
     #[test]
