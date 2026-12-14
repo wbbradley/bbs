@@ -156,6 +156,15 @@ impl Harness {
         }
     }
 
+    /// Whether the harness reported compacting its context since the last
+    /// call.
+    pub fn take_compacted(&self) -> bool {
+        match self {
+            Harness::Acp(acp) => acp.take_compacted(),
+            Harness::Codex(codex) => codex.take_compacted(),
+        }
+    }
+
     /// Whether the Codex thread has a native goal running.
     pub fn native_goal_active(&self) -> bool {
         match self {

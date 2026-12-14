@@ -404,7 +404,10 @@ the preamble as an addition to its system prompt each time the runner opens a
 session, new or resumed, so it stays in effect after the harness compacts its
 context, and a runner upgrade reaches resumed sessions. Other harnesses get it
 once, before the mail in a new session's first turn, including before a plain
-owner message. The contents of `--prompt-file` are for bringing an agent up:
+owner message, and again at the start of the first prompt after the harness
+reports that it compacted its context (an ACP `compaction_update` with status
+`completed`, which the runner asks for with the `session.compaction` client
+capability, or a Codex `contextCompaction` item), after a line saying so. The contents of `--prompt-file` are for bringing an agent up:
 they go only into a new session's first prompt (after the preamble, where that
 is there too), never into the system prompt, so compaction can drop them.
 Resumed sessions are not rewritten or migrated.

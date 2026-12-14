@@ -8,6 +8,14 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Changed
+
+- `bbs headless run` restates its preamble at the start of the first prompt
+  after the harness reports compacting its context, when the harness took no
+  system prompt (Codex, and ACP agents without `sessionCapabilities.systemPrompt`).
+  ACP harnesses are asked for `compaction_update` notifications
+  (`session.compaction`); a finished compaction is logged once.
+
 ## 0.48.0 - 2026-12-14
 
 ### Changed
