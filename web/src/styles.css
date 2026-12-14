@@ -1425,6 +1425,10 @@ mark {
     overflow-y: visible;
     padding: 16px;
   }
+  /* The list scrolls with the detail here, so closed threads would push it down. */
+  .blocker-closed {
+    display: none;
+  }
   .drawer {
     position: fixed;
     inset: 0 0 0 auto;

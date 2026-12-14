@@ -397,7 +397,8 @@ an open blocker, are silent. Browsers allow sound only after you have clicked
 or typed in the tab. Settings → Sound turns it off for this browser.
 
 Below the open blockers, in bold, the list shows the 50 most recently closed,
-each marked Answered or Cancelled. A closed one opens read only. Reading it
+each marked Answered or Cancelled (not on narrow screens, where the list
+scrolls with the blocker). A closed one opens read only. Reading it
 keeps open drafts and unconfirmed answers intact. A blocker reads as a thread:
 each version the agent wrote is a message from it, and each answer or cancel
 is a reply under it. The closed list needs a server advertising

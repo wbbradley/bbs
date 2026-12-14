@@ -308,6 +308,7 @@ function Queue() {
               </div>
             ))}
             {board.blockers?.has_more && <div className="blocker-row faint">More beyond the first 50…</div>}
+            <div className="blocker-closed">
             {(closedRows.length > 0 || closed.error) && <div className="blocker-list-title">Recently closed</div>}
             {closed.error && (
               <div className="notice error" role="alert">
@@ -330,6 +331,7 @@ function Queue() {
                 <div className="preview">{b.body.split("\n")[0].replace(/[*_`#>]/g, "")}</div>
               </button>
             ))}
+            </div>
           </div>
           <div className="blocker-detail" ref={detail}>
             {read && <ClosedBlocker key={read.id} b={read} />}

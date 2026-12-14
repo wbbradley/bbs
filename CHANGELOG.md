@@ -12,7 +12,7 @@ under the new package version and its publication date.
 
 - The web Blockers page lists open blockers in bold, then the 50 most recently
   closed, marked Answered or Cancelled, in one list on the page's normal
-  background. The Open and Closed switch is gone.
+  background. Narrow screens show only the open ones. The Open and Closed switch is gone.
 - A blocker reads as a thread: each version is a message from the agent, and
   each answer or cancel is a reply under it, as in a conversation.
 

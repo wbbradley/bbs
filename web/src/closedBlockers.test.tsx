@@ -71,6 +71,8 @@ describe("recently closed blockers", () => {
     expect(titles).toEqual(["Open", "Recently closed"]);
     expect(list().getByText("Question 1?").closest(".blocker-row")!.className).toContain("open");
     expect(closedRow(9).className).toContain("closed");
+    // Hidden on narrow screens, where the list scrolls with the detail.
+    expect(closedRow(9).closest(".blocker-closed")).toBeTruthy();
     expect(within(closedRow(9)).getByText("Answered").className).toContain("blocker-status answered");
     expect(within(closedRow(10)).getByText("Cancelled").className).toContain("blocker-status cancelled");
     fireEvent.click(closedRow(9));
