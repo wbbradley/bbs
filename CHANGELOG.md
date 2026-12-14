@@ -8,6 +8,15 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Removed
+
+- `bbs headless run` no longer asks the owner to approve goal waits over 12
+  hours. A waiting goal waits until its time (at most `goal_max_wait`), or
+  until the agent, after reading mail, or the owner ends it, and the runner
+  files no blocker for it. An
+  open approval blocker left by an earlier runner is no longer tracked; answer
+  or cancel it by hand.
+
 ## 0.48.0 - 2026-12-14
 
 ### Changed
