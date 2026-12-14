@@ -5491,6 +5491,57 @@ fn headless_text_of_turns_others_start_is_not_delivered(mode: Mode) {
     assert_eq!(delivered, 0);
 }
 
+fn headless_restates_the_preamble_after_compaction(mode: Mode) {
+    let bbs = Bbs::with_mode("compaction", mode);
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_acp.py");
+    headless_config(&bbs, &["python3", fake]);
+    let log = bbs.home.join(".local/state/bbs/headless/zed/log.jsonl");
+    let (_, peer) = bbs.register();
+    let run = RunGuard::start(&bbs, "Zed");
+    eventually("session", || {
+        std::fs::read_to_string(&log)
+            .ok()
+            .filter(|s| s.contains("\"event\":\"session\""))
+    });
+    let turns = |count: usize| {
+        eventually("turns", || {
+            std::fs::read_to_string(&log)
+                .ok()
+                .filter(|s| s.matches("\"event\":\"turn_end\"").count() >= count)
+        })
+    };
+    // The fake takes no system prompt, so the preamble is in the first
+    // prompt; after it compacts, the next prompt restates it, once.
+    for (count, body) in [(1, "COMPACTNOW"), (2, "AFTER"), (3, "THIRD")] {
+        bbs.ok(&["--token", &peer, "send", "--to", "Zed", body]);
+        turns(count);
+    }
+    run.stop();
+    let prompts: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|record| record["event"] == "prompt")
+        .map(|record| record["text"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[0].starts_with("You are Zed"), "{}", prompts[0]);
+    assert!(
+        prompts[1].starts_with("(Your context was compacted, so here are your standing instructions again.)\n\nYou are Zed"),
+        "{}",
+        prompts[1]
+    );
+    assert!(prompts[1].contains("AFTER"));
+    assert!(!prompts[2].contains("You are Zed"), "{}", prompts[2]);
+    assert_eq!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .matches("\"kind\":\"compaction_completed\"")
+            .count(),
+        1
+    );
+}
+
 fn connect_is_for_humans_at_a_terminal(mode: Mode) {
     let bbs = Bbs::with_mode("connect", mode);
     let (_, token) = bbs.register();
@@ -5775,6 +5826,7 @@ both_modes!(
     headless_new_session_skips_resume,
     headless_acp_takes_the_preamble_as_a_system_prompt,
     headless_text_of_turns_others_start_is_not_delivered,
+    headless_restates_the_preamble_after_compaction,
     connect_is_for_humans_at_a_terminal,
     control_messages_are_for_owned_agents_only,
     goal_controls_are_for_owned_agents_only,

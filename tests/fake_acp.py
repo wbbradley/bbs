@@ -4,7 +4,8 @@ On each prompt it starts (once) the MCP server the client passed in
 session/new, asks for one permission, and replies to the last sender with
 bbs_send. A prompt containing WAITCANCEL starts a "waiting-cancel" tool call,
 waits for session/cancel instead, and ends the turn as cancelled; one
-containing FAILTURN fails. At startup it starts a long `sleep`, standing in for
+containing FAILTURN fails; one containing COMPACTNOW reports a finished
+compaction. At startup it starts a long `sleep`, standing in for
 an agent's command, and writes its pid to fake-child.pid in its directory.
 """
 
@@ -70,9 +71,11 @@ def main():
     mcp = None
     session = "fake-session"
     model_selected = False
+    compaction = False
     while (msg := read()) is not None:
         method, mid, params = msg.get("method"), msg.get("id"), msg.get("params", {})
         if method == "initialize":
+            compaction = isinstance(params.get("clientCapabilities", {}).get("session", {}).get("compaction"), dict)
             caps = {"loadSession": True}
             if os.environ.get("FAKE_ACP_RESUME"):
                 caps["sessionCapabilities"] = {"resume": {}}
@@ -112,6 +115,13 @@ def main():
             sender = re.findall(r"\] from (\S+)", text)[-1]
             update(session, {"sessionUpdate": "agent_message_chunk",
                              "content": {"type": "text", "text": "thinking about " + sender}})
+            if "COMPACTNOW" in text:
+                # Only a client that asked for compaction_update gets it.
+                assert compaction, "the runner must advertise session.compaction"
+                update(session, {"sessionUpdate": "compaction_update", "compactionId": "c1",
+                                 "status": "in_progress"})
+                update(session, {"sessionUpdate": "compaction_update", "compactionId": "c1",
+                                 "status": "completed"})
             if "FAILTURN" in text:
                 out({"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": "model gone"}})
                 continue

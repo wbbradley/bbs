@@ -432,6 +432,16 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
             && Instant::now() >= ready_at
         {
             active_preamble = preamble.take();
+            // Compaction loses rules that went in a first prompt: restate
+            // them. A system prompt outlasts compaction.
+            if active_preamble.is_none()
+                && !agent_harness.system_prompt_set()
+                && agent_harness.take_compacted()
+            {
+                active_preamble = Some(format!(
+                    "(Your context was compacted, so here are your standing instructions again.)\n\n{system_prompt}"
+                ));
+            }
             let mut prompt = active_preamble.clone().unwrap_or_default();
             active_mail = take_prompt_mail(&mut queue, &owner);
             if !active_mail.is_empty() {

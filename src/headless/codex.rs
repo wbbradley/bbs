@@ -38,6 +38,8 @@ struct TurnState {
     goal: Mutex<Option<bool>>,
     dispatch: Mutex<()>,
     changed: Notify,
+    /// The thread compacted its context since the runner last asked.
+    compacted: std::sync::atomic::AtomicBool,
 }
 
 impl TurnState {
@@ -173,6 +175,13 @@ pub struct Codex {
 }
 
 impl Codex {
+    /// Whether the thread compacted its context since the last call.
+    pub fn take_compacted(&self) -> bool {
+        self.turn
+            .compacted
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Start the app-server and open a thread: resume `resume` when it can,
     /// else start a new one with the BBS tools.
     pub async fn start(
@@ -952,6 +961,8 @@ fn dispatch_notification(
             t.usage_invalid = true;
             t.latest_id = None;
         });
+        turn.compacted
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = events.send(Event::ContextChanged(None));
     }
     if let Some(event) = notification_event(method, params, turn) {

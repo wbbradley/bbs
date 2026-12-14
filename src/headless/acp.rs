@@ -62,6 +62,8 @@ pub struct Acp {
     session_id: String,
     pub session_resumed: bool,
     pub system_prompt_set: bool,
+    /// The session compacted its context since the runner last asked.
+    compacted: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -179,7 +181,9 @@ impl Acp {
         let effort = Arc::new(Mutex::new(AcpEffort::default()));
         let replaying = Arc::new(AtomicBool::new(false));
         let active_prompt = Arc::new(Mutex::new(ActivePrompt::default()));
+        let compacted = Arc::new(AtomicBool::new(false));
         let handler = {
+            let compacted = compacted.clone();
             let inputs = inputs.clone();
             let active_prompt = active_prompt.clone();
             let replaying = replaying.clone();
@@ -194,6 +198,7 @@ impl Acp {
                     &effort,
                     &events,
                     &inputs,
+                    &compacted,
                 )
             }
         };
@@ -209,6 +214,7 @@ impl Acp {
             session_id: String::new(),
             session_resumed: false,
             system_prompt_set: false,
+            compacted,
         };
         let setup = timeout(
             SETUP_TIMEOUT,
@@ -317,9 +323,19 @@ impl Acp {
         &self.session_id
     }
 
+    /// Whether the session compacted its context since the last call.
+    pub fn take_compacted(&self) -> bool {
+        self.compacted.swap(false, Ordering::SeqCst)
+    }
+
     async fn initialize(&self) -> Result<AgentCaps> {
-        let mut caps =
-            json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false});
+        // `session.compaction`: report compaction as `compaction_update`
+        // rather than as a tool call, so the runner can tell when it ends.
+        let mut caps = json!({
+            "fs": {"readTextFile": false, "writeTextFile": false},
+            "terminal": false,
+            "session": {"compaction": {}},
+        });
         if self.input_enabled {
             caps["elicitation"] = json!({"form": {}});
         }
@@ -534,6 +550,7 @@ impl Acp {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle(
     rpc: &Rpc,
     msg: Incoming,
@@ -542,6 +559,7 @@ fn handle(
     effort: &Mutex<AcpEffort>,
     events: &mpsc::UnboundedSender<Event>,
     inputs: &input::Requests,
+    compacted: &AtomicBool,
 ) {
     match msg {
         Incoming::Request { id, method, params } if method == "elicitation/create" => {
@@ -587,6 +605,12 @@ fn handle(
                     .is_some_and(|id| params["sessionId"].as_str() == Some(id))
                 && let Some(mut event) = update_event(&params["update"])
             {
+                if params["update"]["sessionUpdate"] == "compaction_update"
+                    && params["update"]["status"] == "completed"
+                {
+                    compacted.store(true, Ordering::SeqCst);
+                    let _ = events.send(Event::Other("compaction_completed".into()));
+                }
                 if matches!(event, Event::ContextChanged(_)) {
                     let mut state = effort.lock().unwrap();
                     if matches!(
@@ -670,7 +694,7 @@ fn update_event(update: &Value) -> Option<Event> {
             text()?,
         ),
         "agent_thought_chunk" => Event::Thought(text()?),
-        "user_message_chunk" => return None,
+        "user_message_chunk" | "compaction_summary_chunk" => return None,
         "tool_call" | "tool_call_update" => {
             let id = update["toolCallId"]
                 .as_str()
