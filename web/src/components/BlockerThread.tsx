@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { rpc } from "../api";
 import { Markdown } from "../Markdown";
-import { BlockerStatus, Kind, type Blocker } from "../types";
+import { BlockerStatus, type Blocker } from "../types";
 import { ago, fullTime } from "../util";
-import { BlockerCreator, statusName } from "./BlockerBody";
+import { BlockerMessage, BlockerReply } from "./BlockerBody";
 
 const PAGE = 20;
 /** Versions shown before the current one are closed, so never change: kept per tab. */
@@ -113,19 +113,10 @@ function Version({ v }: { v: Blocker }) {
       </details>
     );
   }
-  const o = v.outcome;
   return (
     <div className="blocker-thread-item">
-      <div className="muted" style={{ fontSize: 12 }}>#{v.id} from <BlockerCreator b={v} />, {when}</div>
-      <Markdown text={v.body} />
-      <div className="blocker-thread-reply">
-        <div className="muted" style={{ fontSize: 12 }}>
-          <strong>{statusName(v.status)}</strong>
-          {o?.actor && <> by <span className={o.actor.kind === Kind.Agent ? "agent" : "human"}>{o.actor.name}</span></>}
-          {o && <> · <span title={fullTime(o.created_at)}>{ago(o.created_at)}</span></>}
-        </div>
-        {o?.answer && <Markdown text={o.answer} />}
-      </div>
+      <BlockerMessage b={v}><Markdown text={v.body} /></BlockerMessage>
+      <BlockerReply v={v} />
     </div>
   );
 }

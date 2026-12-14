@@ -396,13 +396,13 @@ each open tab. Blockers already open when the page loads, and new versions of
 an open blocker, are silent. Browsers allow sound only after you have clicked
 or typed in the tab. Settings → Sound turns it off for this browser.
 
-Switch from **Open** to **Closed** to browse answered and cancelled blockers in
-the same groups as your open queue. Closed records show their outcome, who
-closed them, when, and the recorded answer. They are read only. The list shows
-each blocker's latest version, most recently closed first; use
-**Load more** for older pages or **Refresh** for a fresh listing. Switching modes keeps open drafts and
-unconfirmed answers intact.
-Closed mode requires a server advertising `blockers-closed-order.v1`.
+Below the open blockers, in bold, the list shows the 50 most recently closed,
+each marked Answered or Cancelled (not on narrow screens, where the list
+scrolls with the blocker). A closed one opens read only. Reading it
+keeps open drafts and unconfirmed answers intact. A blocker reads as a thread:
+each version the agent wrote is a message from it, and each answer or cancel
+is a reply under it. The closed list needs a server advertising
+`blockers-closed-order.v1`.
 
 For a blocker with a single-choice answer, clicking an option sends it immediately
 with any note already typed. For multiple choices, tick the options and use Send

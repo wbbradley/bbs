@@ -1156,16 +1156,19 @@ mark {
   flex: 1;
   min-height: 0;
 }
-.blocker-mode[hidden] {
-  display: none;
+.blocker-list {
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
 }
-.closed-blockers-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+.blocker-list-title {
+  color: var(--faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 12px 14px 4px;
 }
-.closed-blocker-row {
+.blocker-row {
   display: block;
   width: 100%;
   text-align: left;
@@ -1174,41 +1177,39 @@ mark {
   font: inherit;
   border: 0;
   border-bottom: 1px solid var(--border);
-}
-.blocker-outcome {
-  margin-top: 18px;
-  border-top: 1px solid var(--border);
-  padding-top: 14px;
-}
-.blocker-list {
-  border-right: 1px solid var(--border);
-  overflow-y: auto;
-  background: var(--info-surface);
-}
-.blocker-list-title {
-  background: var(--info);
-  color: var(--bg);
-  font-weight: 700;
-  padding: 6px 14px;
-  font-size: 12px;
-  position: sticky;
-  top: 0;
-}
-.blocker-row {
   padding: 8px 14px;
-  border-bottom: 1px solid rgb(0 0 0 / 0.15);
   cursor: pointer;
   font-size: 13px;
 }
 .blocker-row:hover {
-  background: rgb(255 255 255 / 0.04);
+  background: var(--surface);
 }
 .blocker-row.sel {
   background: var(--selection);
 }
+/* Open threads need an answer; closed ones read as history. */
+.blocker-row.open .preview {
+  font-weight: 700;
+}
+.blocker-row.closed .preview {
+  color: var(--muted);
+}
 .blocker-row .meta {
   font-size: 11px;
   color: var(--muted);
+}
+.blocker-status {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-weight: 600;
+  background: var(--surface);
+}
+.blocker-status.answered {
+  color: var(--success);
+}
+.blocker-status.cancelled {
+  color: var(--warning);
 }
 .blocker-row .preview {
   overflow: hidden;
@@ -1424,6 +1425,10 @@ mark {
     overflow-y: visible;
     padding: 16px;
   }
+  /* The list scrolls with the detail here, so closed threads would push it down. */
+  .blocker-closed {
+    display: none;
+  }
   .drawer {
     position: fixed;
     inset: 0 0 0 auto;
@@ -1557,10 +1562,13 @@ dl.timer-meta dd {
   color: var(--muted);
   scroll-margin-top: 18px;
 }
-.blocker-thread-reply {
-  margin: 8px 0 0 16px;
-  padding-left: 10px;
-  border-left: 3px solid var(--border);
+/* A blocker version and its reply read as messages, as in a conversation. */
+.blocker-msg,
+.blocker-reply {
+  margin: 0 0 10px;
+}
+.blocker-reply .msg-head .names {
+  white-space: normal;
 }
 
 /* An agent's "Later" queue, in the drawer beside its conversation. */
