@@ -419,6 +419,7 @@ mod tests {
             },
             tools: Tools::new(dir, "synthetic".into()),
             input_enabled: enabled,
+            system_prompt: String::new(),
         };
         let (h, p, e, _) = Harness::start(&config, dir, &dir.join("stderr"), bbs, None)
             .await

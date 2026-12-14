@@ -203,12 +203,14 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
             None
         }
     };
+    let timers = server_has(&config, dir, crate::backend::TIMERS).await;
+    let system_prompt = preamble(&agent, &owner, instructions.as_deref(), timers);
     let started = tokio::select! {
         started = Harness::start(
             &harness_config,
             &cwd,
             &stderr,
-            BbsTools { mcp, tools: Tools::new(dir, token.clone()).auto_owner_reply().goal(goal_tool), input_enabled: side_session.is_some() },
+            BbsTools { mcp, tools: Tools::new(dir, token.clone()).auto_owner_reply().goal(goal_tool), input_enabled: side_session.is_some(), system_prompt: system_prompt.clone() },
             resume,
         ) => started,
         _ = signals.recv() => Err(anyhow::anyhow!("stopped during harness setup")),
@@ -239,7 +241,11 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
     }
     log.event(
         "session",
-        json!({ "id": agent_harness.session_id(), "resumed": agent_harness.session_resumed() }),
+        json!({
+            "id": agent_harness.session_id(),
+            "resumed": agent_harness.session_resumed(),
+            "system_prompt": agent_harness.system_prompt_set(),
+        }),
     );
     for warning in warnings {
         eprintln!("bbs: warning: {warning}");
@@ -258,12 +264,10 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
     );
 
     let steer = mid_turn == MidTurn::Steer && agent_harness.can_steer();
-    let mut preamble = if agent_harness.session_resumed() {
-        None
-    } else {
-        let timers = server_has(&config, dir, crate::backend::TIMERS).await;
-        Some(preamble(&agent, &owner, instructions.as_deref(), timers))
-    };
+    // Without a system prompt, a new session gets the preamble in its first
+    // prompt, and a resumed one already has it.
+    let mut preamble = (!agent_harness.system_prompt_set() && !agent_harness.session_resumed())
+        .then_some(system_prompt);
     let (effort_reports, reporting) = effort::reporter(
         config.clone(),
         dir.to_path_buf(),

@@ -55,6 +55,9 @@ pub struct BbsTools {
     /// For Codex: tools answered in this process.
     pub tools: Tools,
     pub input_enabled: bool,
+    /// The runner's standing instructions, given as a system prompt where
+    /// the harness takes one.
+    pub system_prompt: String,
 }
 
 /// A saved session to resume.
@@ -93,8 +96,16 @@ impl Harness {
     ) -> Result<Started> {
         Ok(match config.kind {
             HarnessType::Acp => {
-                let (acp, process, events, warnings) =
-                    Acp::start(config, cwd, stderr, &bbs.mcp, resume, bbs.input_enabled).await?;
+                let (acp, process, events, warnings) = Acp::start(
+                    config,
+                    cwd,
+                    stderr,
+                    &bbs.mcp,
+                    resume,
+                    bbs.input_enabled,
+                    &bbs.system_prompt,
+                )
+                .await?;
                 (Harness::Acp(acp), process, events, warnings)
             }
             HarnessType::CodexAppServer => {
@@ -132,6 +143,16 @@ impl Harness {
         match self {
             Harness::Acp(acp) => acp.session_resumed,
             Harness::Codex(codex) => codex.resumed,
+        }
+    }
+
+    /// Whether the session was opened with the runner's system prompt, which
+    /// the harness keeps through compaction. Otherwise the runner sends it as
+    /// part of a new session's first prompt.
+    pub fn system_prompt_set(&self) -> bool {
+        match self {
+            Harness::Acp(acp) => acp.system_prompt_set,
+            Harness::Codex(_) => false,
         }
     }
 

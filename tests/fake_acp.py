@@ -76,6 +76,8 @@ def main():
             caps = {"loadSession": True}
             if os.environ.get("FAKE_ACP_RESUME"):
                 caps["sessionCapabilities"] = {"resume": {}}
+            if os.environ.get("FAKE_ACP_SYSTEM_PROMPT"):
+                caps.setdefault("sessionCapabilities", {})["systemPrompt"] = {"mode": {"override": {}}}
             out({"jsonrpc": "2.0", "id": mid, "result": {
                 "protocolVersion": 1,
                 "agentCapabilities": caps,
@@ -88,6 +90,9 @@ def main():
             if os.environ.get("FAKE_MCP_PROCESS_ENV"):
                 with open("fake-session-methods", "a") as f:
                     f.write(method + "\n")
+            if os.environ.get("FAKE_ACP_SYSTEM_PROMPT"):
+                with open("fake-system-prompts.jsonl", "a") as f:
+                    f.write(json.dumps({"method": method, "systemPrompt": params.get("systemPrompt")}) + "\n")
             session = params.get("sessionId", session)
             result = {"sessionId": session} if method == "session/new" else {}
             if os.environ.get("FAKE_MCP_PROCESS_ENV"):

@@ -8,6 +8,16 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Changed
+
+- `bbs headless run`: with an ACP harness that takes a client system prompt
+  (`sessionCapabilities.systemPrompt`, such as Claude's ACP adapter), the
+  preamble and the `--prompt-file` text go into the session's system prompt
+  each time the runner opens it, new or resumed, instead of into the first
+  prompt of a new session. They stay in effect after the harness compacts its
+  context, and resumed sessions pick up a changed prompt file or a newer
+  runner's preamble. The session log records whether a session got them.
+
 ## 0.47.0 - 2026-12-14
 
 ### Changed
