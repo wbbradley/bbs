@@ -61,6 +61,7 @@ pub struct Acp {
     active_prompt: Arc<Mutex<ActivePrompt>>,
     session_id: String,
     pub session_resumed: bool,
+    pub system_prompt_set: bool,
 }
 
 #[derive(Default)]
@@ -152,6 +153,7 @@ impl AcpEffort {
 struct AgentCaps {
     load: bool,
     resume: bool,
+    system_prompt: bool,
 }
 
 impl Acp {
@@ -164,6 +166,7 @@ impl Acp {
         mcp: &McpServer,
         resume: Option<super::harness::Resume<'_>>,
         input_enabled: bool,
+        system_prompt: &str,
     ) -> Result<(Acp, Process, mpsc::UnboundedReceiver<Event>, Vec<String>)> {
         let mut env = config.env.clone();
         let mut mcp = mcp.clone();
@@ -205,8 +208,13 @@ impl Acp {
             active_prompt,
             session_id: String::new(),
             session_resumed: false,
+            system_prompt_set: false,
         };
-        let setup = timeout(SETUP_TIMEOUT, acp.open_session(config, cwd, &mcp, resume)).await;
+        let setup = timeout(
+            SETUP_TIMEOUT,
+            acp.open_session(config, cwd, &mcp, resume, system_prompt),
+        )
+        .await;
         match setup {
             Ok(Ok(warnings)) => Ok((acp, process, rx, warnings)),
             Ok(Err(err)) => {
@@ -226,14 +234,28 @@ impl Acp {
         cwd: &Path,
         mcp: &McpServer,
         resume: Option<super::harness::Resume<'_>>,
+        system_prompt: &str,
     ) -> Result<Vec<String>> {
         let acp = self;
         let caps = acp.initialize().await?;
         let cwd = cwd.display().to_string();
         let servers = json!([mcp.to_json()]);
+        // Added to the harness's own system prompt on every open, new or
+        // resumed, so it outlasts compaction.
+        let set = caps.system_prompt && !system_prompt.is_empty();
+        acp.system_prompt_set = set;
+        let with_prompt = |mut params: Value| {
+            if set {
+                params["systemPrompt"] = json!({
+                    "mode": "append",
+                    "content": [{ "type": "text", "text": system_prompt }],
+                });
+            }
+            params
+        };
         let mut opened = None;
         if let Some(super::harness::Resume { id, strict, .. }) = resume {
-            let params = json!({ "sessionId": id, "cwd": cwd, "mcpServers": servers });
+            let params = with_prompt(json!({ "sessionId": id, "cwd": cwd, "mcpServers": servers }));
             let method = if caps.resume {
                 Some("session/resume")
             } else if caps.load {
@@ -271,7 +293,7 @@ impl Acp {
                     effort.parent = None;
                     effort.update(&Value::Null);
                 }
-                let params = json!({ "cwd": cwd, "mcpServers": servers });
+                let params = with_prompt(json!({ "cwd": cwd, "mcpServers": servers }));
                 let result = match acp.rpc.call("session/new", params).await {
                     // Logging in may be interactive; it belongs outside headless.
                     Err(err) if err.code == AUTH_REQUIRED => bail!(
@@ -322,6 +344,7 @@ impl Acp {
         Ok(AgentCaps {
             load: caps["loadSession"].as_bool().unwrap_or(false),
             resume: caps["sessionCapabilities"]["resume"].is_object(),
+            system_prompt: caps["sessionCapabilities"]["systemPrompt"].is_object(),
         })
     }
 

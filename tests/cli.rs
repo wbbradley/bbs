@@ -5371,6 +5371,80 @@ fn headless_new_session_skips_resume(mode: Mode) {
     assert_eq!(headless_state(&bbs, "Zed")["session_id"], "fake-session");
 }
 
+fn headless_acp_takes_the_preamble_as_a_system_prompt(mode: Mode) {
+    let bbs = Bbs::with_mode("system-prompt", mode);
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_acp.py");
+    headless_config(&bbs, &["python3", fake]);
+    let config = bbs.home.join(".config/bbs/config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("env = { FAKE_ACP_SYSTEM_PROMPT = \"1\" }\n");
+    std::fs::write(&config, text).unwrap();
+    let prompt_file = bbs.home.join("instructions.txt");
+    std::fs::write(&prompt_file, "CUSTOM INSTRUCTIONS").unwrap();
+    let opened = |count: usize| {
+        eventually("system prompt", || {
+            let s = std::fs::read_to_string(bbs.home.join("fake-system-prompts.jsonl")).ok()?;
+            let opens: Vec<serde_json::Value> = s
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            (opens.len() >= count).then_some(opens)
+        })
+    };
+    let log = bbs.home.join(".local/state/bbs/headless/zed/log.jsonl");
+    let (_, peer) = bbs.register();
+
+    // New and resumed sessions both get the preamble as a system prompt. The
+    // prompt file goes only into a new session's first prompt.
+    let args = ["--prompt-file", prompt_file.to_str().unwrap()];
+    let run = RunGuard::start_with(&bbs, "Zed", &args);
+    opened(1);
+    bbs.ok(&["--token", &peer, "send", "--to", "Zed", "FIRST"]);
+    eventually("first turn", || {
+        std::fs::read_to_string(&log)
+            .ok()
+            .filter(|s| s.matches("\"event\":\"turn_end\"").count() >= 1)
+    });
+    run.stop();
+    let run = RunGuard::start_with(&bbs, "Zed", &args);
+    opened(2);
+    bbs.ok(&["--token", &peer, "send", "--to", "Zed", "SECOND"]);
+    eventually("second turn", || {
+        std::fs::read_to_string(&log)
+            .ok()
+            .filter(|s| s.matches("\"event\":\"turn_end\"").count() >= 2)
+    });
+    run.stop();
+    let opens = opened(2);
+    let methods: Vec<&str> = opens
+        .iter()
+        .map(|o| o["method"].as_str().unwrap())
+        .collect();
+    assert_eq!(methods, ["session/new", "session/load"]);
+    for open in &opens {
+        assert_eq!(open["systemPrompt"]["mode"], "append");
+        let text = open["systemPrompt"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("owning human is will"), "{text}");
+        assert!(!text.contains("CUSTOM"), "{text}");
+    }
+    let prompts: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|record| record["event"] == "prompt")
+        .map(|record| record["text"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[0].find("CUSTOM INSTRUCTIONS").unwrap() < prompts[0].find("FIRST").unwrap());
+    assert!(prompts[1].contains("SECOND") && !prompts[1].contains("CUSTOM"));
+    assert!(prompts.iter().all(|p| !p.contains("owning human")));
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("\"system_prompt\":true")
+    );
+}
+
 fn connect_is_for_humans_at_a_terminal(mode: Mode) {
     let bbs = Bbs::with_mode("connect", mode);
     let (_, token) = bbs.register();
@@ -5653,6 +5727,7 @@ both_modes!(
     headless_acp_adopts_a_renamed_profiles_session_or_stops,
     headless_stops_after_repeated_turn_errors,
     headless_new_session_skips_resume,
+    headless_acp_takes_the_preamble_as_a_system_prompt,
     connect_is_for_humans_at_a_terminal,
     control_messages_are_for_owned_agents_only,
     goal_controls_are_for_owned_agents_only,
