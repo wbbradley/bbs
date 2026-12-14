@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { goalDetails, goalLimit } from "../blockerChoices";
 import { Markdown } from "../Markdown";
 import { NameLink, paths } from "../router";
@@ -23,15 +24,10 @@ export function BlockerCreatorLink({ b }: { b: Blocker }) {
   );
 }
 
-/** A blocker's header and body; `onCopied` runs after a code block is copied. */
+/** A blocker's header and body, as a message from its creator; `onCopied` runs after a code block is copied. */
 export function BlockerBody({ b, onCopied }: { b: Blocker; onCopied?: () => void }) {
   return (
-    <>
-      <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
-        #{b.id} from <BlockerCreatorLink b={b} />, {ago(b.created_at)} ·{" "}
-        <span title={fullTime(b.created_at)}>{new Date(b.created_at).toLocaleString()}</span>
-        {b.replaces && <span> · replaces #{b.replaces}</span>}
-      </div>
+    <BlockerMessage b={b} link>
       <Markdown text={b.goal ? goalDetails(b.body, b.goal) : b.body} copyCode onCopied={onCopied} />
       {b.goal && (
         <div className="blocker-goal" aria-label="Proposed goal">
@@ -44,6 +40,45 @@ export function BlockerBody({ b, onCopied }: { b: Blocker; onCopied?: () => void
           </div>
         </div>
       )}
-    </>
+    </BlockerMessage>
+  );
+}
+
+/** One version of a blocker as a message in its thread. */
+export function BlockerMessage({ b, link, children }: { b: Blocker; link?: boolean; children: ReactNode }) {
+  return (
+    <article className="msg side blocker-msg">
+      <div className="msg-head">
+        <span className="names">
+          <span className="faint">• </span>
+          {link ? <BlockerCreatorLink b={b} /> : <BlockerCreator b={b} />}
+        </span>
+        <span className="when">
+          #{b.id} · {ago(b.created_at)} · <span title={fullTime(b.created_at)}>{new Date(b.created_at).toLocaleString()}</span>
+          {b.replaces && <> · replaces #{b.replaces}</>}
+        </span>
+      </div>
+      <div className="msg-body">{children}</div>
+    </article>
+  );
+}
+
+/** How a version closed, as a reply under it: who answered or cancelled it, and their answer. */
+export function BlockerReply({ v, label = "Reply" }: { v: Blocker; label?: string }) {
+  const o = v.outcome;
+  const verb = v.status === BlockerStatus.Answered ? "answered" : v.status === BlockerStatus.Cancelled ? "cancelled" : "closed";
+  return (
+    <section className="msg card blocker-reply" aria-label={label}>
+      <div className="msg-head">
+        <span className="names">
+          {o?.actor
+            ? <><span className={o.actor.kind === Kind.Agent ? "agent" : "human"}>{o.actor.name}</span> {verb}</>
+            : statusName(v.status)}
+          {v.replaced_by && <span className="faint"> · replaced by #{v.replaced_by}</span>}
+        </span>
+        {o && <span className="when" title={fullTime(o.created_at)}>{ago(o.created_at)}</span>}
+      </div>
+      {o?.answer && <div className="msg-body"><Markdown text={o.answer} /></div>}
+    </section>
   );
 }

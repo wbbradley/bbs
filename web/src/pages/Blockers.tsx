@@ -4,9 +4,9 @@ import { answerSelection, BLOCKER_CHOICES, loadSelection, saveSelection } from "
 import { sendsOnEnter } from "../keys";
 import { isCovered } from "../cover";
 import type { PageProps } from "../App";
-import { BlockerBody, BlockerCreator as Creator, BlockerCreatorLink } from "../components/BlockerBody";
+import { BlockerBody, BlockerCreator as Creator, BlockerCreatorLink, statusName } from "../components/BlockerBody";
 import { BlockerThread } from "../components/BlockerThread";
-import { ClosedBlocker, ClosedBlockers } from "../components/ClosedBlockers";
+import { ClosedBlocker, useClosedBlockers } from "../components/ClosedBlockers";
 import { blocksGoal } from "../components/Goal";
 import { PageHeader } from "../components/PageHeader";
 import { BlockerOptions } from "../components/BlockerOptions";
@@ -72,22 +72,12 @@ export function nearest(selected: number | null, old: number[], now: number[]): 
 
 export function BlockersPage({ openNav }: PageProps) {
   const board = useBoard();
-  const [closed, setClosed] = useState(false);
-  const supported = board.has("blockers-mine.v1");
-  const unsupported = board.info !== null && !supported;
+  const unsupported = board.info !== null && !board.has("blockers-mine.v1");
   return <>
-    <PageHeader title="Blockers" sub={`${board.blockers?.active_count ?? 0} open`} openNav={openNav}>
-      <div className="segmented" role="group" aria-label="Blocker status">
-        <button className={!closed ? "on" : ""} aria-pressed={!closed} onClick={() => setClosed(false)}>Open</button>
-        <button className={closed ? "on" : ""} aria-pressed={closed} disabled={!supported || !board.has("blockers-closed-order.v1")} title={board.has("blockers-closed-order.v1") ? undefined : "Closed blockers need a newer server (blockers-closed-order.v1)."} onClick={() => setClosed(true)}>Closed</button>
-      </div>
-    </PageHeader>
-    {unsupported ? <div className="page"><div className="notice warning">The blockers queue needs a newer server (blockers-mine.v1).</div></div> : <>
-      <section className="blocker-mode" aria-label="Open blockers" hidden={closed}>
-        <OpenBlockers active={!closed} />
-      </section>
-      {closed && <ClosedBlockers />}
-    </>}
+    <PageHeader title="Blockers" sub={`${board.blockers?.active_count ?? 0} open`} openNav={openNav} />
+    {unsupported
+      ? <div className="page"><div className="notice warning">The blockers queue needs a newer server (blockers-mine.v1).</div></div>
+      : <section className="blocker-mode" aria-label="Blockers"><Queue /></section>}
   </>;
 }
 
@@ -118,7 +108,8 @@ export function BlockerPage({ id, openNav }: { id: number } & PageProps) {
   </>;
 }
 
-function OpenBlockers({ active }: { active: boolean }) {
+/** Open blockers to answer, then the most recently closed, read only. */
+function Queue() {
   const board = useBoard();
   // The human this page is for; a write ends as theirs even if another
   // human has signed in by the time it does.
@@ -169,6 +160,18 @@ function OpenBlockers({ active }: { active: boolean }) {
     .map((k) => k.row);
   const rows = [...listed, ...held];
   const roots = rows.map((b) => b.root_id);
+  // A version that closes leaves the open listing, so a change there may add
+  // to the closed one.
+  const closed = useClosedBlockers(
+    board.has("blockers-closed-order.v1") && board.blockers !== null,
+    listed.map((b) => b.id).join(","),
+  );
+  const closedRows = (closed.rows ?? []).filter((b) => !roots.includes(b.root_id));
+  // A closed thread the human chose to read; choosing an open one clears it.
+  const [reading, setReading] = useState<number | null>(null);
+  const read = closedRows.find((b) => b.root_id === reading) ?? null;
+  // The open blocker's card stays mounted under a closed one, keeping its draft.
+  const active = !read;
 
   const order = useRef<number[]>([]);
   const asked = wanted.current !== null && roots.includes(wanted.current) ? wanted.current : null;
@@ -276,15 +279,16 @@ function OpenBlockers({ active }: { active: boolean }) {
   return (
         <div className="blockers">
           <div className="blocker-list">
-            <div className="blocker-list-title">Open blockers</div>
+            <div className="blocker-list-title">Open</div>
             {rows.length === 0 && (
               <div className="empty">{board.blockers ? "No open blockers." : board.blockersError ?? "Loading…"}</div>
             )}
             {rows.map((b) => (
               <div
                 key={b.root_id}
-                className={`blocker-row${current?.root_id === b.root_id ? " sel" : ""}`}
+                className={`blocker-row open${!read && current?.root_id === b.root_id ? " sel" : ""}`}
                 onClick={() => {
+                  setReading(null);
                   setSelected(b.root_id);
                   setDone(null);
                   revealDetail(detail.current);
@@ -299,8 +303,27 @@ function OpenBlockers({ active }: { active: boolean }) {
               </div>
             ))}
             {board.blockers?.has_more && <div className="blocker-row faint">More beyond the first 50…</div>}
+            {(closedRows.length > 0 || closed.error) && <div className="blocker-list-title">Recently closed</div>}
+            {closed.error && <div className="notice error" role="alert">Could not load closed blockers: {closed.error}</div>}
+            {closedRows.map((b) => (
+              <button type="button" key={b.root_id}
+                className={`blocker-row closed${read?.root_id === b.root_id ? " sel" : ""}`}
+                aria-pressed={read?.root_id === b.root_id}
+                onClick={() => {
+                  setReading(b.root_id);
+                  revealDetail(detail.current);
+                }}>
+                <div className="meta">
+                  #{b.id} · <Creator b={b} /> · {ago(b.outcome?.created_at ?? b.created_at)}
+                  <span className={`blocker-status ${statusName(b.status).toLowerCase()}`}>{statusName(b.status)}</span>
+                </div>
+                <div className="preview">{b.body.split("\n")[0].replace(/[*_`#>]/g, "")}</div>
+              </button>
+            ))}
           </div>
           <div className="blocker-detail" ref={detail}>
+            {read && <ClosedBlocker key={read.id} b={read} />}
+            <div hidden={!!read}>
             {done && <div className="notice info">{done}</div>}
             {current ? (
               <BlockerCard
@@ -317,6 +340,7 @@ function OpenBlockers({ active }: { active: boolean }) {
             ) : (
               <div className="empty">Nothing needs you.</div>
             )}
+            </div>
           </div>
         </div>
   );

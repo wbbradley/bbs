@@ -5,7 +5,8 @@ vi.mock("./api", () => import("./test/fakeApi"));
 
 import * as api from "./test/fakeApi";
 import { BlockerThread, clearBlockerThreads } from "./components/BlockerThread";
-import { ClosedBlockers } from "./components/ClosedBlockers";
+import { BlockersPage } from "./pages/Blockers";
+import { Board, INFO } from "./test/setup";
 import { BlockerChoiceMode, BlockerStatus, type Blocker } from "./types";
 
 const version = (id: number, status: number, replaces: number | null, extra: Partial<Blocker> = {}): Blocker => ({
@@ -19,6 +20,15 @@ const version = (id: number, status: number, replaces: number | null, extra: Par
   },
   ...extra,
 } as Blocker);
+
+/** The blockers page with nothing open and `closed` as the recently closed. */
+async function closedQueue(closed: Blocker[]) {
+  api.auto.set("list_blockers", (req) => ({
+    blockers: req.closed_only ? closed : [], active_count: 0, has_more: false, next_before_closed_id: null,
+  }));
+  render(<Board info={{ ...INFO, capabilities: [...INFO.capabilities, "blockers-closed-order.v1"] }}><BlockersPage openNav={() => {}} /></Board>);
+  await act(async () => {});
+}
 
 const history = (versions: Blocker[], next_before_id: number | null = null) => ({
   history: versions, has_more: next_before_id !== null, next_before_id,
@@ -84,9 +94,8 @@ describe("blocker thread", () => {
   it("drops an earlier page that arrives after the closed list moved to another blocker", async () => {
     const a = { ...version(3, BlockerStatus.Answered, 2), root_id: 1 };
     const b = { ...version(9, BlockerStatus.Answered, 8), root_id: 7 };
-    api.auto.set("list_blockers", () => ({ blockers: [a, b], active_count: 0, has_more: false, next_before_closed_id: null }));
-    render(<ClosedBlockers />);
-    await act(async () => {});
+    await closedQueue([a, b]);
+    fireEvent.click(screen.getByText("Question 3?", { selector: ".preview" }));
     await act(async () => api.take("get_blocker").resolve(history([version(2, BlockerStatus.Answered, 1)], 2)));
     fireEvent.click(screen.getByRole("button", { name: "Show earlier" }));
     const late = api.take("get_blocker");
@@ -118,12 +127,7 @@ describe("blocker thread", () => {
     Element.prototype.scrollIntoView = scroll;
     const narrow = (matches: boolean) => { window.matchMedia = (() => ({ matches })) as unknown as typeof window.matchMedia; };
     try {
-      api.auto.set("list_blockers", () => ({
-        blockers: [version(1, BlockerStatus.Answered, null), { ...version(5, BlockerStatus.Answered, null), root_id: 5 }],
-        active_count: 0, has_more: false, next_before_closed_id: null,
-      }));
-      render(<ClosedBlockers />);
-      await act(async () => {});
+      await closedQueue([version(1, BlockerStatus.Answered, null), { ...version(5, BlockerStatus.Answered, null), root_id: 5 }]);
       narrow(false);
       fireEvent.click(screen.getByText("Question 5?", { selector: ".preview" }));
       expect(scroll).not.toHaveBeenCalled();
