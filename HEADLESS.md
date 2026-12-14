@@ -202,8 +202,9 @@ turn, started by other agents' or humans' mail, group posts, timers or a goal
 prompt, ends its prompt with a one-line note saying its plain text is not sent
 to the owner and to use `bbs_blocker_put` for what the owner must decide or
 know. Its text is kept in the log and shared as activity, not mailed. If the
-owner's direct message is steered into such a turn (`codex-app-server`), the
-turn's text is delivered from then on.
+owner's direct message is steered into such a turn (`codex-app-server`), it
+ends with a line saying so, and the turn's text is delivered from then on. Other
+mail steered into an owner's turn does not stop its delivery.
 `share_activity = false` does not disable owner chat. Pending replies wait in a
 private `owner-outbox/` in the agent's state directory; do not delete it while
 delivery is pending, since a downgraded runner leaves it undelivered until an

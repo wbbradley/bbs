@@ -581,11 +581,15 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                         // Steering fails when the turn is ending; the mail is
                         // then queued for the next turn.
                         let mut next = take_prompt_mail(&mut batch, &owner);
-                        let text = mail_prompt(&next, &owner)?;
+                        let mut text = mail_prompt(&next, &owner)?;
+                        // The owner joined a quiet turn: its text is delivered from here on.
+                        let joined = !outbox.delivers() && next.iter().any(|m| owner_direct(m, &owner));
+                        if joined {
+                            text.push_str(&format!("\n\n(From here on, your plain text in this turn is sent to {owner}.)"));
+                        }
                         match agent_harness.steer(&text).await {
                             Ok(()) => {
-                                // The owner joined the turn: deliver its text from here on.
-                                if next.iter().any(|m| owner_direct(m, &owner)) {
+                                if joined {
                                     outbox.set_deliver(true)?;
                                 }
                                 let from: Vec<_> = next.iter().map(|m| m.sender_display_name()).collect();
