@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.49.0 - 2026-12-15
+
 ### Removed
 
 - `bbs headless run` no longer asks the owner to approve goal waits over 12
