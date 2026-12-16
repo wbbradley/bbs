@@ -1,6 +1,6 @@
 // D134: Hub groups the enrolled homes share with this BBS, read from the
-// groups' homes each time a page opens. BBS keeps no copy, and every person
-// sees the same groups.
+// groups' homes each time a page opens. BBS keeps no copy, and every caller,
+// person or agent, sees the same groups.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { rpc } from "../api";
 import type { PageProps } from "../App";
