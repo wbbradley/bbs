@@ -8,6 +8,7 @@ mod effort;
 pub(crate) mod find;
 mod goal;
 mod harness;
+pub(crate) mod hub_groups;
 mod input;
 mod log;
 mod mcp;

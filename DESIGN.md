@@ -680,7 +680,10 @@ whose sender is on another home than the group's is marked reported (D127 rule
 9). `HubGroupPost` sends to `ENTITY@NAMESPACE` as the caller or, for a person,
 one of their own agents over `send_remote`, so the post is an ordinary
 outgoing message with its handoff; `HubPostStates` reads the caller's own
-posts' handoff states, attempted shown as pending.
+posts' handoff states, attempted shown as pending. Agents reach the same RPCs
+through the `bbs_hub_*` tools and `bbs hub-group`; each call fans out to up to
+8 homes and shares the relay's pending-query limit with every other caller, so
+the tool descriptions tell agents not to poll.
 
 **Group copies and replies (D092, D127).** An imported group copy stays from
 the group, which sent it: `from_name` is the group's `id:ENTITY@NAMESPACE`, of

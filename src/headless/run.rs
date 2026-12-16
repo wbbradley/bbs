@@ -1420,7 +1420,9 @@ fn preamble(agent: &str, owner: &str, instructions: Option<&str>, timers: bool) 
          entities in another namespace such as hub, each with the id:ENTITY@NAMESPACE that \
          bbs_send accepts. bbs_find searches messages (including other conversations), \
          blockers and statuses here and in other namespaces for literal terms that must \
-         all occur, and bbs_find_context reads around a hit. You can also join and leave \
+         all occur, and bbs_find_context reads around a hit. bbs_hub_groups lists the Hub \
+         groups other homes share with this BBS; bbs_hub_group and bbs_hub_group_history read \
+         one, and bbs_hub_group_post posts to one as you. You can also join and leave \
          groups. bbs_blockers lists help requests; bbs_blocker_put creates or replaces \
          one for your owner to answer, with immutable history, bbs_blocker_get reads its chain, and bbs_blocker_cancel \
          cancels it. Creation sends no ordinary mail; a human answer arrives as mail.\n\n\

@@ -57,6 +57,8 @@ pub const TIMERS_EDIT: &str = "timers-edit.v1";
 pub const REMOTE_DIRECTORY: &str = "remote-directory.v1";
 /// Find (D130): searching stored records here and in other namespaces.
 pub const FIND: &str = "find.v1";
+/// Hub groups read from their homes (D134).
+pub const HUB_GROUPS: &str = crate::groupread::CAPABILITY;
 /// A human's reply mailboxes: `mailbox` on send, read, mark-read and wait,
 /// and `reply_to` on an automatic reply.
 pub const MAILBOXES: &str = "reply-mailboxes.v1";
@@ -199,6 +201,9 @@ pub fn replies_unsupported(e: anyhow::Error) -> anyhow::Error {
         _ => e,
     }
 }
+
+const NO_HUB_GROUPS: &str = "Hub groups are read through a server's Hub integration; this board has no server \
+     (configure one with `bbs init --server`)";
 
 /// A v2 server older than an RPC answers UNIMPLEMENTED before it checks the
 /// required capability; report the capability as the server itself would.
@@ -841,6 +846,55 @@ impl Backend {
             ),
             Backend::Remote(r) => rpc!(r, remote_directory, req, &[REMOTE_DIRECTORY])
                 .map_err(|e| missing_rpc(e, REMOTE_DIRECTORY)),
+        }
+    }
+
+    /// Hub groups (D134), read through the server's Hub integration; a local
+    /// board has none.
+    pub async fn hub_groups(
+        &mut self,
+        req: proto::HubGroupsRequest,
+    ) -> Result<proto::HubGroupsResponse> {
+        match self {
+            Backend::Local(_) => bail!(NO_HUB_GROUPS),
+            Backend::Remote(r) => {
+                rpc!(r, hub_groups, req, &[HUB_GROUPS]).map_err(|e| missing_rpc(e, HUB_GROUPS))
+            }
+        }
+    }
+
+    pub async fn hub_group(
+        &mut self,
+        req: proto::HubGroupRequest,
+    ) -> Result<proto::HubGroupResponse> {
+        match self {
+            Backend::Local(_) => bail!(NO_HUB_GROUPS),
+            Backend::Remote(r) => {
+                rpc!(r, hub_group, req, &[HUB_GROUPS]).map_err(|e| missing_rpc(e, HUB_GROUPS))
+            }
+        }
+    }
+
+    pub async fn hub_group_history(
+        &mut self,
+        req: proto::HubGroupHistoryRequest,
+    ) -> Result<proto::HubGroupHistoryResponse> {
+        match self {
+            Backend::Local(_) => bail!(NO_HUB_GROUPS),
+            Backend::Remote(r) => rpc!(r, hub_group_history, req, &[HUB_GROUPS])
+                .map_err(|e| missing_rpc(e, HUB_GROUPS)),
+        }
+    }
+
+    pub async fn hub_group_post(
+        &mut self,
+        req: proto::HubGroupPostRequest,
+    ) -> Result<proto::HubGroupPostResponse> {
+        match self {
+            Backend::Local(_) => bail!(NO_HUB_GROUPS),
+            Backend::Remote(r) => {
+                rpc!(r, hub_group_post, req, &[HUB_GROUPS]).map_err(|e| missing_rpc(e, HUB_GROUPS))
+            }
         }
     }
 
