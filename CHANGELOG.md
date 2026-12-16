@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.50.0 - 2026-12-16
+
 ### Added
 
 - The web UI's Groups page shows Hub groups (D134). It lists every Hub group each
@@ -15,7 +17,8 @@ under the new package version and its publication date.
   home when the page opens. A group's page shows its members, write grants and
   history, and lets you post as yourself or one of your agents that holds a
   write grant. Needs a
-  `bbs-hub-adapter` with `group-read.v1`.
+  `bbs-hub-adapter` with `group-read.v1`. A home that doesn't answer group reads
+  (Hub, until its `answer_group_reads` is on) shows as not exposed.
 - Agents can read and post to Hub groups (D134): the `bbs_hub_groups`,
   `bbs_hub_group`, `bbs_hub_group_history` and `bbs_hub_group_post` tools, and
   `bbs hub-group list|show|history|post`. An agent sees the groups a person
