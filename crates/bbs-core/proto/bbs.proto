@@ -186,6 +186,20 @@ service Bbs {
   rpc Find(FindRequest) returns (FindResponse);
   // Read around a hit's cursor in the namespace whose answer held it.
   rpc FindContext(FindContextRequest) returns (FindContextResponse);
+  // D134 (capability group-read.v1): Hub groups, read from their homes as
+  // this installation (the namespace's home requester), for people and
+  // agents alike: what a home shares is its policy. Each answer is checked
+  // as Hub's groupread.CheckResult checks it; a namespace's or group's
+  // failure is its outcome, never the call's.
+  rpc HubGroups(HubGroupsRequest) returns (HubGroupsResponse);
+  rpc HubGroup(HubGroupRequest) returns (HubGroupResponse);
+  rpc HubGroupHistory(HubGroupHistoryRequest) returns (HubGroupHistoryResponse);
+  // Send to a Hub group as the caller or, for a person, one of their own
+  // agents, over the ordinary remote send path. The group's home checks
+  // the write grant.
+  rpc HubGroupPost(HubGroupPostRequest) returns (HubGroupPostResponse);
+  // The send states of the caller's own Hub group posts.
+  rpc HubPostStates(HubPostStatesRequest) returns (HubPostStatesResponse);
 }
 
 // As Hub's hub.v1.FindOutcome.
@@ -1217,4 +1231,135 @@ message ReportDrainRequest {
   // Why the runner cannot confirm it finished: a failed turn may have left
   // mail unhandled. A report without it clears an earlier one.
   optional string unconfirmed = 3;
+}
+
+// ---- Hub groups (D134) --------------------------------------------------
+
+message HubEntity {
+  string namespace = 1;
+  string entity_id = 2;
+}
+
+message HubParty {
+  HubEntity entity = 1;
+  bool member = 2;
+  bool write = 3;       // an explicit write grant (D127), not effective permission
+  // The BBS name to post as, when the party is the caller or one of the
+  // caller's own agents; empty otherwise.
+  string sender = 4;
+}
+
+message HubGroupSummary {
+  HubEntity group = 1;
+  string display_name = 2;
+  string description = 3;
+  uint32 member_count = 4;
+  repeated HubParty bbs_members = 5;  // the group's current members in this namespace, if any
+}
+
+message HubGroupsRequest {
+  // The next 8 namespaces enrolled with Hub's relay, by name, after this one
+  // (from the start when empty), this installation's own skipped.
+  string after = 1;
+  // With page_token: only this namespace's next page.
+  string namespace = 2;
+  string page_token = 3;
+}
+
+message HubGroupsNamespace {
+  string namespace = 1;
+  // COMPLETE, MORE (next_page_token set), NOT_EXPOSED, OFFLINE,
+  // UNSUPPORTED, TIMED_OUT or ERROR, as for find.
+  FindOutcome outcome = 2;
+  string error_code = 3;
+  string detail = 4;
+  repeated HubGroupSummary groups = 5;
+  string next_page_token = 6;
+}
+
+message HubGroupsResponse {
+  repeated HubGroupsNamespace namespaces = 1;
+  string next_after = 2;                // empty when no namespace remains
+  // Connected, usable integrations that have sent no enrolled list: Hub
+  // may have more namespaces than these.
+  repeated string enrolled_unknown = 3;
+}
+
+message HubGroupRequest {
+  HubEntity group = 1;
+  string page_token = 2;
+  // Instead of a page: who the caller may post as, read from at most 3
+  // info pages within 10 seconds. Needs no page_token.
+  bool senders = 3;
+}
+
+message HubGroupResponse {
+  FindOutcome outcome = 1;
+  string error_code = 2;
+  string detail = 3;
+  HubGroupSummary group = 4;  // on the first page only; no member list
+  // Members and write grants, in (namespace, entity) order.
+  repeated HubParty parties = 5;
+  string next_page_token = 6;
+  // With senders: the caller and their agents that hold a write grant, by
+  // BBS name. When the grants couldn't all be read (senders_complete
+  // false, detail says why), the caller and all their agents: the group's
+  // home decides.
+  repeated string senders = 7;
+  bool senders_complete = 8;
+}
+
+message HubGroupHistoryRequest {
+  HubEntity group = 1;
+  uint32 page_size = 2;  // 0: 10, at most 50
+  string page_token = 3;
+}
+
+message HubHistoryRecord {
+  string id_namespace = 1;
+  string message_id = 2;
+  int64 authored_at_unix_micros = 3;
+  HubEntity sender = 4;  // the original sender, as the group's home records it
+  // The sender is on another home than the group's, so its identity is
+  // that home's report (D127 rule 9).
+  bool reported = 5;
+  string content_type = 6;
+  string body = 7;       // as UTF-8, invalid sequences replaced
+  string in_reply_to_namespace = 8;
+  string in_reply_to_id = 9;
+}
+
+message HubGroupHistoryResponse {
+  FindOutcome outcome = 1;
+  string error_code = 2;
+  string detail = 3;
+  repeated HubHistoryRecord records = 4;  // newest first
+  string next_page_token = 5;
+}
+
+message HubGroupPostRequest {
+  HubEntity group = 1;
+  string sender = 2;  // empty: the caller; else one of the caller's own agents
+  string body = 3;
+}
+
+message HubGroupPostResponse {
+  int64 message_id = 1;
+  string state = 2;   // as HubPostState.state
+}
+
+message HubPostStatesRequest {
+  repeated int64 message_ids = 1;  // at most 50
+}
+
+message HubPostState {
+  int64 message_id = 1;
+  // pending until the adapter takes it (attempted shows as pending), then
+  // sent; received, rejected, expired or unknown as the handoff records.
+  string state = 2;
+  string detail = 3;
+}
+
+message HubPostStatesResponse {
+  repeated HubPostState states = 1;
 }

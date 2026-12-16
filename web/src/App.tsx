@@ -8,6 +8,7 @@ import { BlockerPage, BlockersPage } from "./pages/Blockers";
 import { Conversation } from "./pages/Conversation";
 import { FeedPage } from "./pages/Feed";
 import { GroupPage } from "./pages/Group";
+import { HubGroupPage } from "./pages/HubGroups";
 import { GroupsPage } from "./pages/Groups";
 import { SettingsPage } from "./pages/Settings";
 import { TimerPage, TimersPage } from "./pages/Timers";
@@ -114,12 +115,18 @@ export interface PageProps {
 }
 
 function Route({ path, openNav }: { path: string } & PageProps) {
-  const [, section, name] = path.split("/").map((p) => decodeURIComponent(p));
+  const [, section, name, more] = path.split("/").map((p) => decodeURIComponent(p));
   switch (section) {
     case "agents":
       return name ? <Conversation key={name} agent={name} openNav={openNav} /> : <AgentsPage openNav={openNav} />;
     case "groups":
       return name ? <GroupPage key={name} group={name} openNav={openNav} /> : <GroupsPage openNav={openNav} />;
+    case "hub-groups":
+      return name && more ? (
+        <HubGroupPage key={`${name}/${more}`} namespace={name} entity={more} openNav={openNav} />
+      ) : (
+        <Redirect to={paths.groups} />
+      );
     case "blockers":
       return name ? <BlockerPage key={name} id={Number(name)} openNav={openNav} /> : <BlockersPage openNav={openNav} />;
     case "timers":

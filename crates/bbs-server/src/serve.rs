@@ -1976,6 +1976,222 @@ impl Bbs for Server {
         self.0.protocol.finish(result)
     }
 
+    /// Hub groups (D134): planned under the lock, then the next 8
+    /// enrolled namespaces asked at once through their integrations. One
+    /// namespace's failure is its own outcome, never the call's.
+    async fn hub_groups(
+        &self,
+        req: Request<proto::HubGroupsRequest>,
+    ) -> Result<Response<proto::HubGroupsResponse>, Status> {
+        use service::hub_groups as hg;
+        const RPC: &str = "hub_groups";
+        self.0.protocol.validate(req.metadata())?;
+        let result = async {
+            let peer = req.remote_addr().map(|addr| addr.ip());
+            let caller = Arc::new(caller(&req, self.0.require_human_token));
+            self.0.enforce_auth_rate(peer, &caller).await?;
+            let req = req.into_inner();
+            let c = caller.clone();
+            let enrolled = integration::enrolled(&self.0);
+            let plan = match self
+                .0
+                .call(move |conn| hg::groups_plan(conn, &c, &req, &enrolled))
+                .await
+            {
+                Ok(plan) => plan,
+                Err(status) => {
+                    self.0.record_auth_failure(peer, &status);
+                    self.0.warn_failed(RPC, &caller, &status).await;
+                    return Err(status);
+                }
+            };
+            let hg::GroupsPlan {
+                mut response,
+                asks,
+                local,
+                mine,
+                me: who,
+            } = plan;
+            let mut tasks = tokio::task::JoinSet::new();
+            for a in asks {
+                let (state, who) = (self.0.clone(), who.clone());
+                tasks.spawn(async move {
+                    let r =
+                        integration::remote_group(&state, &a.integration, &who, a.query.clone())
+                            .await;
+                    (a, r)
+                });
+            }
+            while let Some(done) = tasks.join_next().await {
+                match done {
+                    Ok((a, r)) => {
+                        hg::fill_groups(&mut response.namespaces[a.slot], &a, r, &local, &mine)
+                    }
+                    Err(e) => tracing::warn!("a hub groups task failed: {e}"),
+                }
+            }
+            Ok(Response::new(response))
+        }
+        .await;
+        self.0.protocol.finish(result)
+    }
+
+    /// One page of a Hub group's members and write grants, or, with
+    /// `senders`, who the caller may post to it as.
+    async fn hub_group(
+        &self,
+        req: Request<proto::HubGroupRequest>,
+    ) -> Result<Response<proto::HubGroupResponse>, Status> {
+        use service::hub_groups as hg;
+        const RPC: &str = "hub_group";
+        self.0.protocol.validate(req.metadata())?;
+        let result = async {
+            let peer = req.remote_addr().map(|addr| addr.ip());
+            let caller = Arc::new(caller(&req, self.0.require_human_token));
+            self.0.enforce_auth_rate(peer, &caller).await?;
+            let req = req.into_inner();
+            let senders = req.senders;
+            let c = caller.clone();
+            let enrolled = integration::enrolled(&self.0);
+            let plan = match self
+                .0
+                .call(move |conn| hg::group_info_plan(conn, &c, &req, &enrolled))
+                .await
+            {
+                Ok(plan) => plan,
+                Err(status) => {
+                    self.0.record_auth_failure(peer, &status);
+                    self.0.warn_failed(RPC, &caller, &status).await;
+                    return Err(status);
+                }
+            };
+            let response = match plan {
+                hg::GroupPlan::No(outcome, code, detail) => {
+                    let mut out = proto::HubGroupResponse {
+                        error_code: code,
+                        detail,
+                        ..Default::default()
+                    };
+                    out.set_outcome(outcome);
+                    out
+                }
+                hg::GroupPlan::Ask {
+                    integration: i,
+                    query,
+                    local,
+                    mine,
+                    me,
+                } if senders => {
+                    let who = me.clone();
+                    // At most SENDER_PAGES pages, one after another, all
+                    // within the first query's deadline.
+                    let mut read = hg::Senders::default();
+                    let mut q = query;
+                    for _ in 0..hg::SENDER_PAGES {
+                        let r = integration::remote_group(&self.0, &i, &who, q.clone()).await;
+                        match read.add(&q, r, &local, &mine) {
+                            Some(token) => q = hg::next_info_query(&q, token),
+                            None => break,
+                        }
+                    }
+                    read.response(&mine, &me)
+                }
+                hg::GroupPlan::Ask {
+                    integration: i,
+                    query,
+                    local,
+                    mine,
+                    me,
+                } => {
+                    let r = integration::remote_group(&self.0, &i, &me, query.clone()).await;
+                    hg::info_response(&query, r, &local, &mine)
+                }
+            };
+            Ok(Response::new(response))
+        }
+        .await;
+        self.0.protocol.finish(result)
+    }
+
+    /// One page of a Hub group's history, newest first.
+    async fn hub_group_history(
+        &self,
+        req: Request<proto::HubGroupHistoryRequest>,
+    ) -> Result<Response<proto::HubGroupHistoryResponse>, Status> {
+        use service::hub_groups as hg;
+        const RPC: &str = "hub_group_history";
+        self.0.protocol.validate(req.metadata())?;
+        let result = async {
+            let peer = req.remote_addr().map(|addr| addr.ip());
+            let caller = Arc::new(caller(&req, self.0.require_human_token));
+            self.0.enforce_auth_rate(peer, &caller).await?;
+            let req = req.into_inner();
+            let c = caller.clone();
+            let enrolled = integration::enrolled(&self.0);
+            let plan = match self
+                .0
+                .call(move |conn| hg::history_plan(conn, &c, &req, &enrolled))
+                .await
+            {
+                Ok(plan) => plan,
+                Err(status) => {
+                    self.0.record_auth_failure(peer, &status);
+                    self.0.warn_failed(RPC, &caller, &status).await;
+                    return Err(status);
+                }
+            };
+            let response = match plan {
+                hg::GroupPlan::No(outcome, code, detail) => {
+                    let mut out = proto::HubGroupHistoryResponse {
+                        error_code: code,
+                        detail,
+                        ..Default::default()
+                    };
+                    out.set_outcome(outcome);
+                    out
+                }
+                hg::GroupPlan::Ask {
+                    integration: i,
+                    query,
+                    me,
+                    ..
+                } => {
+                    let r = integration::remote_group(&self.0, &i, &me, query.clone()).await;
+                    hg::history_response(&query, r)
+                }
+            };
+            Ok(Response::new(response))
+        }
+        .await;
+        self.0.protocol.finish(result)
+    }
+
+    async fn hub_group_post(
+        &self,
+        req: Request<proto::HubGroupPostRequest>,
+    ) -> Result<Response<proto::HubGroupPostResponse>, Status> {
+        self.unary(
+            "hub_group_post",
+            req,
+            Effect::Write,
+            service::hub_groups::post,
+        )
+        .await
+    }
+
+    async fn hub_post_states(
+        &self,
+        req: Request<proto::HubPostStatesRequest>,
+    ) -> Result<Response<proto::HubPostStatesResponse>, Status> {
+        self.unary(
+            "hub_post_states",
+            req,
+            Effect::Query,
+            service::hub_groups::post_states,
+        )
+        .await
+    }
+
     /// A context read around a find hit, in the namespace that returned it.
     async fn find_context(
         &self,

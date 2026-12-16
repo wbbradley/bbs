@@ -1,0 +1,448 @@
+// D134: Hub groups the enrolled homes share with this BBS, read from the
+// groups' homes each time a page opens. BBS keeps no copy, and every caller,
+// person or agent, sees the same groups.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { rpc } from "../api";
+import type { PageProps } from "../App";
+import { PageHeader } from "../components/PageHeader";
+import { navigate, paths } from "../router";
+
+export interface HubEntity {
+  namespace: string;
+  entity_id: string;
+}
+
+export interface HubParty {
+  entity: HubEntity | null;
+  member: boolean;
+  write: boolean;
+  sender: string;
+}
+
+export interface HubGroupSummary {
+  group: HubEntity | null;
+  display_name: string;
+  description: string;
+  member_count: number;
+  bbs_members: HubParty[];
+}
+
+export interface HubGroupsNamespace {
+  namespace: string;
+  outcome: number;
+  error_code: string;
+  detail: string;
+  groups: HubGroupSummary[];
+  next_page_token: string;
+}
+
+interface HubGroupsResponse {
+  namespaces: HubGroupsNamespace[];
+  next_after: string;
+  enrolled_unknown: string[];
+}
+
+interface HubGroupResponse {
+  outcome: number;
+  error_code: string;
+  detail: string;
+  group: HubGroupSummary | null;
+  parties: HubParty[];
+  next_page_token: string;
+  senders: string[];
+  senders_complete: boolean;
+}
+
+interface HubHistoryRecord {
+  id_namespace: string;
+  message_id: string;
+  authored_at_unix_micros: number;
+  sender: HubEntity | null;
+  reported: boolean;
+  content_type: string;
+  body: string;
+  in_reply_to_namespace: string;
+  in_reply_to_id: string;
+}
+
+interface HubGroupHistoryResponse {
+  outcome: number;
+  error_code: string;
+  detail: string;
+  records: HubHistoryRecord[];
+  next_page_token: string;
+}
+
+/** As bbs.v2.FindOutcome. */
+export const Outcome = { Complete: 1, More: 2, Offline: 3, Unsupported: 4, NotExposed: 5, TimedOut: 6, Error: 7 };
+
+/** A namespace's or group's outcome, when it isn't simply answered. */
+export function outcomeNote(o: { outcome: number; error_code: string; detail: string }): string | null {
+  switch (o.outcome) {
+    case Outcome.Complete:
+    case Outcome.More:
+      return null;
+    case Outcome.Offline:
+      return "offline";
+    case Outcome.Unsupported:
+      return "doesn't support group reads";
+    case Outcome.NotExposed:
+      return "doesn't share its groups";
+    case Outcome.TimedOut:
+      return "didn't answer in time";
+    default:
+      return o.error_code === "not_found" ? "not found" : `error: ${o.error_code}${o.detail ? ` (${o.detail})` : ""}`;
+  }
+}
+
+/** MIME types ignore case; a record without one is text. */
+const isText = (t: string | undefined) => !t || t.toLowerCase().startsWith("text/");
+
+const ref = (e: HubEntity | null) => (e ? `${e.entity_id}@${e.namespace}` : "?");
+
+/** The "Hub groups" section of the groups page, by namespace. */
+export function HubGroupsSection() {
+  const [namespaces, setNamespaces] = useState<HubGroupsNamespace[]>([]);
+  const [nextAfter, setNextAfter] = useState("");
+  const [unknown, setUnknown] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+
+  const load = useCallback(async (req: object, replace: string | null) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await rpc<HubGroupsResponse>("hub_groups", req);
+      setNamespaces((old) => {
+        if (replace === null) return [...old, ...r.namespaces];
+        // One namespace's next page: its groups join the ones shown.
+        return old.map((n) => {
+          const next = r.namespaces.find((m) => m.namespace === replace);
+          if (n.namespace !== replace || !next) return n;
+          return { ...next, groups: [...n.groups, ...next.groups] };
+        });
+      });
+      if (replace === null) {
+        setNextAfter(r.next_after);
+        setUnknown(r.enrolled_unknown);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+      setLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load({}, null);
+  }, [load]);
+
+  return (
+    <section className="hub-groups">
+      <h2>Hub groups</h2>
+      <p className="faint">Read from each group's home when this page opens. BBS keeps no copy.</p>
+      {error && <div className="notice error">{error}</div>}
+      {loaded && !error && namespaces.length === 0 && (
+        <div className="empty">{unknown.length > 0 ? "No enrolled namespaces known yet." : "No other namespaces are enrolled."}</div>
+      )}
+      {!loaded && <div className="empty">Asking Hub…</div>}
+      {unknown.length > 0 && (
+        <div className="faint">
+          Enrollment unknown for {unknown.join(", ")}: Hub may have namespaces not shown here.
+        </div>
+      )}
+      {namespaces.map((n) => {
+        const note = outcomeNote(n);
+        return (
+          <div key={n.namespace} className="hub-namespace">
+            <h3>
+              {n.namespace}
+              {note && <span className="faint"> · {note}</span>}
+            </h3>
+            {!note && n.groups.length === 0 && <div className="faint">No groups shared.</div>}
+            <div className="cards">
+              {n.groups.map((g) => (
+                <div
+                  key={ref(g.group)}
+                  className="card-tile"
+                  onClick={() => g.group && navigate(paths.hubGroup(g.group.namespace, g.group.entity_id))}
+                >
+                  <h3 className="group">{g.display_name || g.group?.entity_id}</h3>
+                  <div className="faint">{ref(g.group)}</div>
+                  <div className="muted">{g.description || <span className="faint">No description</span>}</div>
+                  <div className="chips">
+                    <span className="faint">{g.member_count} members; here:</span>
+                    {g.bbs_members.map((m) => (
+                      <span key={ref(m.entity)} className={`chip agent${m.write ? " writer" : ""}`}>
+                        {m.sender || m.entity?.entity_id}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+            {n.next_page_token && (
+              <button
+                className="btn small"
+                disabled={busy}
+                onClick={() => load({ namespace: n.namespace, page_token: n.next_page_token }, n.namespace)}
+              >
+                More from {n.namespace}
+              </button>
+            )}
+          </div>
+        );
+      })}
+      {nextAfter && (
+        <button className="btn small" disabled={busy} onClick={() => load({ after: nextAfter }, null)}>
+          More namespaces
+        </button>
+      )}
+    </section>
+  );
+}
+
+interface Post {
+  id: number;
+  sender: string;
+  body: string;
+  state: string;
+}
+
+/** A Hub group: members, write grants and history, and a box to post. */
+export function HubGroupPage({ namespace, entity, openNav }: { namespace: string; entity: string } & PageProps) {
+  const group = useMemo(() => ({ namespace, entity_id: entity }), [namespace, entity]);
+  const [info, setInfo] = useState<HubGroupResponse | null>(null);
+  const [parties, setParties] = useState<HubParty[]>([]);
+  const [partyToken, setPartyToken] = useState("");
+  const [records, setRecords] = useState<HubHistoryRecord[]>([]);
+  const [historyToken, setHistoryToken] = useState("");
+  const [historyNote, setHistoryNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const readInfo = useCallback(
+    async (token: string) => {
+      setBusy(true);
+      try {
+        const r = await rpc<HubGroupResponse>("hub_group", { group, page_token: token });
+        if (!token) setInfo(r);
+        setParties((old) => (token ? [...old, ...r.parties] : r.parties));
+        setPartyToken(r.next_page_token);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [group],
+  );
+  const readHistory = useCallback(
+    async (token: string) => {
+      setBusy(true);
+      try {
+        const r = await rpc<HubGroupHistoryResponse>("hub_group_history", { group, page_token: token });
+        setHistoryNote(outcomeNote(r));
+        setRecords((old) => (token ? [...old, ...r.records] : r.records));
+        setHistoryToken(r.next_page_token);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [group],
+  );
+  useEffect(() => {
+    void readInfo("");
+    void readHistory("");
+  }, [readInfo, readHistory]);
+
+  const note = info && outcomeNote(info);
+  const g = info?.group;
+  return (
+    <>
+      <PageHeader
+        openNav={openNav}
+        title={<span className="group">{g?.display_name || entity}</span>}
+        sub={`${entity}@${namespace}${g?.description ? ` · ${g.description}` : ""}`}
+      >
+        <button className="btn small" onClick={() => navigate(paths.groups)}>
+          All groups
+        </button>
+      </PageHeader>
+      <div className="page hub-group">
+        {error && <div className="notice error">{error}</div>}
+        {note && <div className="notice">This group's home {note}.</div>}
+        <section>
+          <h2>Members and write grants</h2>
+          <p className="faint">
+            A write grant is explicit. The group's home may let its own people write without one.
+          </p>
+          <div className="chips">
+            {parties.map((p) => (
+              <span key={ref(p.entity)} className={`chip agent${p.write ? " writer" : ""}`}>
+                {ref(p.entity)}
+                {p.member ? "" : " (grant only)"}
+                {p.write ? " · can write" : ""}
+              </span>
+            ))}
+          </div>
+          {partyToken && (
+            <button className="btn small" disabled={busy} onClick={() => readInfo(partyToken)}>
+              More members
+            </button>
+          )}
+        </section>
+        {!note && <PostBox group={group} />}
+        <section>
+          <h2>History</h2>
+          {historyNote && <div className="notice">History: {historyNote}.</div>}
+          {!historyNote && records.length === 0 && <div className="empty">No messages.</div>}
+          <ol className="hub-history">
+            {records.map((r) => (
+              <li key={`${r.id_namespace}/${r.message_id}`}>
+                <div className="faint">
+                  {ref(r.sender)}
+                  {r.reported && <span title="reported by the sender's home"> (reported)</span>} ·{" "}
+                  {new Date(r.authored_at_unix_micros / 1000).toLocaleString()}
+                  {r.in_reply_to_id && <span> · reply</span>}
+                </div>
+                <div className="hub-body">
+                  {isText(r.content_type) ? (
+                    r.body
+                  ) : (
+                    <span className="faint">({r.content_type}, not shown)</span>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ol>
+          {historyToken && (
+            <button className="btn small" disabled={busy} onClick={() => readHistory(historyToken)}>
+              Older
+            </button>
+          )}
+        </section>
+      </div>
+    </>
+  );
+}
+
+const POLL_MS = 2000;
+const POLL_FOR_MS = 30000;
+/** Send states that no longer change. */
+const FINAL = new Set(["received", "rejected"]);
+
+/** Post as the person or one of their agents that holds a write grant. */
+function PostBox({ group }: { group: HubEntity }) {
+  const [senders, setSenders] = useState<string[] | null>(null);
+  const [complete, setComplete] = useState(true);
+  const [sender, setSender] = useState("");
+  const [body, setBody] = useState("");
+  const [posts, setPosts] = useState<Post[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const started = useRef(0);
+
+  const open = async () => {
+    setError(null);
+    try {
+      const r = await rpc<HubGroupResponse>("hub_group", { group, senders: true });
+      setSenders(r.senders);
+      setComplete(r.senders_complete);
+      setSender(r.senders[0] ?? "");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const post = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await rpc<{ message_id: number; state: string }>("hub_group_post", { group, sender, body });
+      setPosts((old) => [{ id: r.message_id, sender, body, state: r.state }, ...old]);
+      setBody("");
+      started.current = Date.now();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Posts are read again until each is received or rejected (a sent post
+  // can still be rejected), for a while after the last post.
+  const [tick, setTick] = useState(0);
+  const open_ = posts.filter((p) => !FINAL.has(p.state)).map((p) => p.id);
+  const key = open_.join(",");
+  useEffect(() => {
+    if (!key || Date.now() - started.current > POLL_FOR_MS) return;
+    const t = setTimeout(async () => {
+      try {
+        const r = await rpc<{ states: { message_id: number; state: string }[] }>("hub_post_states", {
+          message_ids: key.split(",").map(Number),
+        });
+        setPosts((old) =>
+          old.map((p) => ({ ...p, state: r.states.find((s) => s.message_id === p.id)?.state ?? p.state })),
+        );
+      } catch {
+        // Read again on the next tick.
+      }
+      setTick((n) => n + 1);
+    }, POLL_MS);
+    return () => clearTimeout(t);
+  }, [key, tick]);
+
+  return (
+    <section className="hub-post">
+      <h2>Post</h2>
+      {senders === null ? (
+        <button className="btn small" onClick={open}>
+          Write a post
+        </button>
+      ) : senders.length === 0 ? (
+        <div className="faint">Neither you nor any of your agents holds a write grant on this group.</div>
+      ) : (
+        <>
+          {!complete && (
+            <div className="notice">
+              Couldn't read every write grant, so every sender is offered. The group's home may refuse the post.
+            </div>
+          )}
+          <label className="field">
+            <span>Post as</span>
+            <select className="input" value={sender} onChange={(e) => setSender(e.target.value)}>
+              {senders.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="faint">A post through an agent is the agent's: replies go to it.</p>
+          <textarea className="input" value={body} onChange={(e) => setBody(e.target.value)} rows={3} />
+          <button className="btn primary small" disabled={busy || !body.trim() || !sender} onClick={post}>
+            Post
+          </button>
+        </>
+      )}
+      {error && <div className="notice error">{error}</div>}
+      {posts.length > 0 && (
+        <ul className="hub-posts">
+          {posts.map((p) => (
+            <li key={p.id}>
+              <span className="faint">
+                {p.sender} · {p.state}
+              </span>{" "}
+              {p.body}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}

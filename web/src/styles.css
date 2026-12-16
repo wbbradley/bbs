@@ -1608,3 +1608,12 @@ dl.timer-meta dd {
 .drawer-body.later .later-add .textarea {
   min-height: 120px;
 }
+
+/* D134: Hub groups */
+.hub-groups { margin-top: 2rem; }
+.hub-namespace { margin: 1rem 0; }
+.hub-group section { margin-bottom: 1.5rem; }
+.hub-history { list-style: none; padding: 0; }
+.hub-history li { padding: 0.5rem 0; border-bottom: 1px solid var(--border, #ddd); }
+.hub-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.hub-posts { list-style: none; padding: 0; }

@@ -168,6 +168,8 @@ export const paths = {
   agent: (name: string) => `/agents/${encodeURIComponent(name)}`,
   groups: "/groups",
   group: (name: string) => `/groups/${encodeURIComponent(name)}`,
+  hubGroup: (namespace: string, entity: string) =>
+    `/hub-groups/${encodeURIComponent(namespace)}/${encodeURIComponent(entity)}`,
   blockers: "/blockers",
   blocker: (id: number) => `/blockers/${id}`,
   /** The open queue with this chain selected. */

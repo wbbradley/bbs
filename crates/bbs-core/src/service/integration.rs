@@ -168,6 +168,7 @@ pub fn hello(conn: &Connection, integration: &str) -> Result<pb::BbsHello> {
         capabilities: vec![
             crate::find::CAPABILITY.to_string(),
             NAMESPACES_CAPABILITY.to_string(),
+            crate::groupread::CAPABILITY.to_string(),
         ],
     })
 }
