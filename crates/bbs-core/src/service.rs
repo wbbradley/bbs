@@ -1857,10 +1857,7 @@ fn send_to_mailbox(
     body: &str,
 ) -> Result<proto::SendResponse> {
     if me.kind != db::Kind::Agent {
-        return Err(integration::InvalidRequest(
-            "a human sends from a reply mailbox with `mailbox`, not to one".into(),
-        )
-        .into());
+        return Err(human_to_mailbox());
     }
     if !is_mailbox_id(mailbox) {
         return Err(integration::InvalidRequest(format!(
@@ -1871,13 +1868,38 @@ fn send_to_mailbox(
     let Some(human) = db::find_human(ctx.conn, name)? else {
         bail!("no such human: {name}; only humans have reply mailboxes");
     };
+    let unused = format!(
+        "{}#{mailbox} has no mail; send only to a mailbox already in use",
+        human.name
+    );
+    send_to_used_mailbox(ctx, me, human, mailbox, body, unused)
+}
+
+/// An agent's send to `human`'s reply mailbox `mailbox`, by name or by
+/// canonical address: only to one already in use, so a mistyped ID opens no
+/// mailbox nobody watches. `unused` is the caller's refusal when it is not.
+fn send_to_used_mailbox(
+    ctx: &Ctx,
+    me: &db::Principal,
+    human: db::Principal,
+    mailbox: &str,
+    body: &str,
+    unused: String,
+) -> Result<proto::SendResponse> {
+    if me.kind != db::Kind::Agent {
+        return Err(human_to_mailbox());
+    }
     if !db::mailbox_used(ctx.conn, human.id, mailbox)? {
-        bail!(
-            "{}#{mailbox} has no mail; send only to a mailbox already in use",
-            human.name
-        );
+        bail!(unused);
     }
     send_direct(ctx, (me, ""), (human, mailbox), body, None)
+}
+
+fn human_to_mailbox() -> anyhow::Error {
+    integration::InvalidRequest(
+        "a human sends from a reply mailbox with `mailbox`, not to one".into(),
+    )
+    .into()
 }
 
 /// Send to `id:{reference}`, parsed as `address`, which names an entity of
@@ -1904,33 +1926,25 @@ fn send_local_id(
         bail!("id:{reference} is offline (retired)");
     }
     let run = address.run.as_deref().unwrap_or("");
-    if !run.is_empty() {
-        // Every refusal of a run says "names a run", which callers match.
-        if principal.kind != db::Kind::Human {
-            bail!("id:{reference} names a run, but only a human's reply mailbox is one");
-        }
-        if me.kind != db::Kind::Agent {
-            return Err(integration::InvalidRequest(
-                "a human sends from a reply mailbox with `mailbox`, not to one".into(),
-            )
-            .into());
-        }
-        if !db::mailbox_used(ctx.conn, principal.id, run)? {
-            bail!(
-                "id:{reference} names a run that has no mail; send only to a mailbox already in use"
-            );
-        }
-    }
     let to = entity::remote_display(
         &target.entity.namespace,
         &found.entity_id,
         &target.address_id,
         run,
     );
-    Ok(proto::SendResponse {
-        to,
-        ..send_direct(ctx, (me, ""), (principal, run), body, None)?
-    })
+    let sent = if run.is_empty() {
+        send_direct(ctx, (me, ""), (principal, ""), body, None)?
+    } else {
+        // An agent's refusals of a run say "names a run", which callers match.
+        if principal.kind != db::Kind::Human {
+            bail!("id:{reference} names a run, but only a human's reply mailbox is one");
+        }
+        let unused = format!(
+            "id:{reference} names a run that has no mail; send only to a mailbox already in use"
+        );
+        send_to_used_mailbox(ctx, me, principal, run, body, unused)?
+    };
+    Ok(proto::SendResponse { to, ..sent })
 }
 
 /// Reply to message `id`, which must have been delivered to `me`: to its
