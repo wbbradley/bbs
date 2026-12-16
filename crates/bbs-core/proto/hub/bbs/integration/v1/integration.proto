@@ -122,6 +122,16 @@ message AdapterFrame {
     msgproto.v1.FindContextResult remote_find_context_result = 12;
     // Only to a BBS whose hello lists namespaces.v1.
     EnrolledNamespaces enrolled = 13;
+    // D134, group-read.v1: the answer to BBS's remote_group_query, or the
+    // relay's error as error_code. One error_code carries both, which is
+    // safe because the adapter passes a home's refusal on only after
+    // verifying the signed answer (bounds, binding and HOST_NAMESPACE
+    // signer), and the relay's codes never overlap the signed refusals.
+    // BBS checks a result with the same rules as Hub's
+    // groupread.CheckResult, also accepting the relay's codes. BBS hosts no
+    // Hub groups, so the adapter answers group queries to bbs itself, with
+    // group_not_exposed.
+    msgproto.v1.GroupResult remote_group_result = 14;
   }
 }
 
@@ -139,5 +149,8 @@ message BbsFrame {
     msgproto.v1.FindContextResult local_find_context_result = 10;
     msgproto.v1.FindQuery remote_find_query = 11;
     msgproto.v1.FindContextQuery remote_find_context_query = 12;
+    // D134, only when both hellos list group-read.v1. The adapter signs it
+    // as bbs.
+    msgproto.v1.GroupQuery remote_group_query = 13;
   }
 }

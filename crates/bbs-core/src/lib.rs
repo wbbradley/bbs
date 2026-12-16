@@ -9,6 +9,7 @@ pub mod blocker_limits;
 pub mod db;
 pub mod entity;
 pub mod find;
+pub mod groupread;
 pub mod hub_proto;
 pub mod proto;
 pub mod protocol;

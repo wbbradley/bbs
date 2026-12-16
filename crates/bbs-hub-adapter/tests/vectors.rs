@@ -61,6 +61,8 @@ fn record_kind(label: &str) -> mp::RecordKind {
         K::FindAnswer,
         K::FindContextQuery,
         K::FindContextAnswer,
+        K::GroupQuery,
+        K::GroupAnswer,
     ]
     .into_iter()
     .find(|k| sign::label(*k as i32) == Some(label))
@@ -86,6 +88,8 @@ fn decodes_as_kind(kind: mp::RecordKind, payload: &[u8]) -> bool {
         K::FindAnswer => wire::decode::<mp::FindAnswer>(payload, max).is_ok(),
         K::FindContextQuery => wire::decode::<mp::FindContextQuery>(payload, max).is_ok(),
         K::FindContextAnswer => wire::decode::<mp::FindContextAnswer>(payload, max).is_ok(),
+        K::GroupQuery => wire::decode::<mp::GroupQuery>(payload, max).is_ok(),
+        K::GroupAnswer => wire::decode::<mp::GroupAnswer>(payload, max).is_ok(),
         K::Unspecified => false,
     }
 }
@@ -94,7 +98,7 @@ fn decodes_as_kind(kind: mp::RecordKind, payload: &[u8]) -> bool {
 fn every_signing_vector() {
     let vectors: Vec<SigningVector> =
         serde_json::from_slice(&data("signing-vectors.json")).unwrap();
-    assert_eq!(vectors.len(), 10, "one fixture for each record kind");
+    assert_eq!(vectors.len(), 12, "one fixture for each record kind");
     let mut kinds = Vec::new();
     for v in &vectors {
         let kind = record_kind(&v.kind);
@@ -167,6 +171,25 @@ fn every_signing_vector() {
         );
     }
     eprintln!("signing vectors: {} passed", vectors.len());
+}
+
+/// The group vectors decode strictly, pass the D134 bounds, and the answer
+/// binds the exact record hash of its query (Hub's `TestGroupVectors`).
+#[test]
+fn group_vectors() {
+    use bbs_core::groupread;
+    let vectors: Vec<SigningVector> =
+        serde_json::from_slice(&data("signing-vectors.json")).unwrap();
+    let find = |kind: &str| {
+        let v = vectors.iter().find(|v| v.kind == kind).expect(kind);
+        (hex(&v.payload_hex), hex(&v.record_hash_hex))
+    };
+    let (query, hash) = find("group-query");
+    let (answer, _) = find("group-answer");
+    let q: mp::GroupQuery = wire::decode(&query, groupread::MAX_QUERY_BYTES).unwrap();
+    let a: mp::GroupAnswer = wire::decode(&answer, groupread::MAX_ANSWER_BYTES).unwrap();
+    groupread::check_query(&q, q.deadline_unix_micros - 5_000_000).unwrap();
+    groupread::check_answer(&q, &hash, &a, answer.len()).unwrap();
 }
 
 // ---- interop vectors -------------------------------------------------------

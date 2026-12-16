@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
+use bbs_core::groupread;
 use bbs_core::hub_proto::integration as pb;
 use bbs_core::hub_proto::integration::integration_client::IntegrationClient;
 use bbs_core::hub_proto::msgproto_v1 as mp;
@@ -143,7 +144,11 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
         integration_id: shared.s.integration_id.clone(),
         protocol_major: PROTOCOL_MAJOR,
         build: crate::build(),
-        capabilities: vec![find::CAPABILITY.to_string(), NAMESPACES.to_string()],
+        capabilities: vec![
+            find::CAPABILITY.to_string(),
+            NAMESPACES.to_string(),
+            groupread::CAPABILITY.to_string(),
+        ],
     })));
     let mut client = IntegrationClient::new(channel)
         .max_decoding_message_size(wire::MAX_FRAME)
@@ -172,10 +177,15 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
         check_hello(shared, &hello)?;
         let finds = hello.capabilities.iter().any(|c| c == find::CAPABILITY);
         let namespaces = hello.capabilities.iter().any(|c| c == NAMESPACES);
+        let groups = hello
+            .capabilities
+            .iter()
+            .any(|c| c == groupread::CAPABILITY);
         tracing::info!(
             namespace = hello.namespace,
             build = hello.build,
             find = finds,
+            group_read = groups,
             "BBS connected"
         );
         shared
@@ -187,7 +197,7 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
         let mut queries = JoinSet::new();
         let result = tokio::select! {
             _ = stopping.wait_for(|s| *s) => Ok(()),
-            r = read(shared, &tx, inbound, &mut queries, finds) => r,
+            r = read(shared, &tx, inbound, &mut queries, finds, groups) => r,
             r = dispatch(shared, &tx) => r,
             r = report(shared, &tx) => r,
             r = enrolled(shared, &tx), if namespaces => r,
@@ -295,6 +305,8 @@ async fn read(
     queries: &mut JoinSet<()>,
     // Whether BBS's hello listed find.v1.
     finds: bool,
+    // Whether BBS's hello listed group-read.v1.
+    groups: bool,
 ) -> Result<()> {
     let mut snapshot = true;
     while let Some(f) = inbound.message().await? {
@@ -375,6 +387,16 @@ async fn read(
                 tracing::debug!("ignoring a find frame from a BBS without find.v1");
                 None
             }
+            // A group query only from a BBS that listed group-read.v1; the
+            // adapter's own hello always lists it.
+            Some(In::RemoteGroupQuery(q)) if groups => {
+                remote_group(shared, tx, queries, q);
+                None
+            }
+            Some(In::RemoteGroupQuery(_)) => {
+                tracing::debug!("ignoring a group query from a BBS without group-read.v1");
+                None
+            }
             Some(In::Ping(p)) => Some(Out::Pong(pb::Pong { nonce: p.nonce })),
             Some(In::Pong(_)) => None,
             None => {
@@ -421,6 +443,36 @@ fn remote_find<Q: Query>(
         );
         let item = Item {
             frame: frame(Q::remote(result)),
+            claim: None,
+        };
+        let sent = match tx.reserve_control().await {
+            Some(permit) => permit.send(item).is_ok(),
+            None => false,
+        };
+        if !sent {
+            tracing::info!(query, "BBS's stream ended before the result went");
+        }
+    });
+}
+
+/// Ask the relay BBS's group query beside the reader, as [`remote_find`].
+fn remote_group(
+    shared: &Arc<Shared>,
+    tx: &link::Sender<pb::AdapterFrame>,
+    queries: &mut JoinSet<()>,
+    q: mp::GroupQuery,
+) {
+    let (shared, tx) = (shared.clone(), tx.clone());
+    queries.spawn(async move {
+        let query = q.query_id.clone();
+        let result = crate::relay::remote_group(&shared, q).await;
+        tracing::info!(
+            query,
+            error = result.error_code,
+            "answered BBS's remote group query"
+        );
+        let item = Item {
+            frame: frame(Out::RemoteGroupResult(result)),
             claim: None,
         };
         let sent = match tx.reserve_control().await {

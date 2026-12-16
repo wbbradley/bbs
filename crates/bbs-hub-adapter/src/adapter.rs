@@ -120,6 +120,9 @@ pub(crate) struct RelayLink {
     /// Whether the relay's hello listed find.v1: no find frame goes to a
     /// relay without it.
     pub find: bool,
+    /// Whether the relay's hello listed group-read.v1, likewise for group
+    /// frames.
+    pub group: bool,
 }
 
 /// The most directory queries waiting on BBS at once, and the most this
@@ -768,6 +771,21 @@ impl Adapter {
         move |q| {
             let shared = shared.clone();
             Box::pin(async move { crate::relay::remote_find(&shared, q).await })
+        }
+    }
+
+    /// Ask the relay a group query as BBS's stream would: for tests.
+    #[doc(hidden)]
+    pub fn remote_group_asker(
+        &self,
+    ) -> impl Fn(mp::GroupQuery) -> std::pin::Pin<Box<dyn Future<Output = mp::GroupResult> + Send>>
+    + Send
+    + Sync
+    + 'static {
+        let shared = self.shared.clone();
+        move |q| {
+            let shared = shared.clone();
+            Box::pin(async move { crate::relay::remote_group(&shared, q).await })
         }
     }
 

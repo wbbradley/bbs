@@ -43,6 +43,7 @@ use crate::link::{self, Claim, Item};
 use crate::store::{Binding, Direction, Intake};
 use crate::verify::{self, reason};
 use crate::{new_id, now_micros, sign, wire};
+use bbs_core::groupread;
 
 /// Transfers queued for the relay before dispatch waits (Hub's
 /// `transferSlots`).
@@ -170,6 +171,8 @@ struct Session {
     refreshing: Mutex<HashMap<String, bool>>,
     /// Whether the relay's hello listed find.v1.
     find: AtomicBool,
+    /// Whether the relay's hello listed group-read.v1.
+    group: AtomicBool,
 }
 
 async fn session(shared: &Arc<Shared>) -> Result<()> {
@@ -191,7 +194,10 @@ async fn session(shared: &Arc<Shared>) -> Result<()> {
         connection_id: connection.clone(),
         build: crate::build(),
         serves_relay: false,
-        capabilities: vec![find::CAPABILITY.to_string()],
+        capabilities: vec![
+            find::CAPABILITY.to_string(),
+            groupread::CAPABILITY.to_string(),
+        ],
     })));
     let mut grpc = tonic::client::Grpc::new(channel)
         .max_decoding_message_size(wire::MAX_FRAME)
@@ -215,6 +221,7 @@ async fn session(shared: &Arc<Shared>) -> Result<()> {
         tasks: Mutex::new(JoinSet::new()),
         refreshing: Mutex::new(HashMap::new()),
         find: AtomicBool::new(false),
+        group: AtomicBool::new(false),
     });
     let result = s.clone().serve(&mut inbound).await;
     shared.relay.send_if_modified(|relay| {
@@ -325,10 +332,16 @@ impl Session {
         )?;
         let finds = hello.capabilities.iter().any(|c| c == find::CAPABILITY);
         self.find.store(finds, Ordering::Release);
+        let groups = hello
+            .capabilities
+            .iter()
+            .any(|c| c == groupread::CAPABILITY);
+        self.group.store(groups, Ordering::Release);
         tracing::info!(
             relay = hello.installation_id,
             build = hello.build,
             find = finds,
+            group_read = groups,
             "relay connected"
         );
         // Heartbeats run as their own task: dispatch does synchronous store
@@ -373,6 +386,8 @@ impl Session {
             F::DirectoryUnavailable(_) => "a directory refusal",
             F::FindAnswer(_) | F::FindContextAnswer(_) => "a find answer",
             F::FindUnavailable(_) => "a find refusal",
+            F::GroupAnswer(_) => "a group answer",
+            F::GroupUnavailable(_) => "a group refusal",
             _ => "a frame",
         };
         if let Err(link::Refused::Full) = self.tx.try_send_control(frame(payload)) {
@@ -486,6 +501,7 @@ impl Session {
             tx: self.tx.clone(),
             connection: self.connection.clone(),
             find: self.finds(),
+            group: self.groups(),
         }));
         self.shared
             .store()
@@ -753,6 +769,14 @@ impl Session {
                     self.on_find_answer(hash, F::FindContextAnswer(a));
                 }
                 Some(F::FindUnavailable(u)) if self.finds() => self.on_find_unavailable(u),
+                // Group frames (D134) only from a relay that listed
+                // group-read.v1, as find's.
+                Some(F::GroupQuery(gq)) if self.groups() => self.on_group_query(gq),
+                Some(F::GroupAnswer(a)) if self.groups() => {
+                    let hash = group_answer_hash(a.answer.as_ref());
+                    self.on_find_answer(hash, F::GroupAnswer(a));
+                }
+                Some(F::GroupUnavailable(u)) if self.groups() => self.on_group_unavailable(u),
                 Some(other) => {
                     tracing::debug!("ignoring an unexpected frame from the relay: {other:?}")
                 }
@@ -1062,6 +1086,125 @@ impl Session {
             }
             None => tracing::debug!(query = u.query_id, "a late or unknown find refusal"),
         }
+    }
+
+    fn groups(&self) -> bool {
+        self.group.load(Ordering::Acquire)
+    }
+
+    /// The relay's refusal of a group query this adapter asked on this
+    /// stream.
+    fn on_group_unavailable(&self, u: mp::GroupUnavailable) {
+        let waiter = {
+            let mut remote = self
+                .shared
+                .remote
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match remote.get(&u.query_id) {
+                Some(q) if q.connection == self.connection => remote.remove(&u.query_id),
+                _ => None,
+            }
+        };
+        match waiter {
+            Some(q) => {
+                let _ = q.done.send(F::GroupUnavailable(u));
+            }
+            None => tracing::debug!(query = u.query_id, "a late or unknown group refusal"),
+        }
+    }
+
+    fn group_unavailable(&self, query_id: &str, code_: &str, detail: &str) {
+        self.send(F::GroupUnavailable(mp::GroupUnavailable {
+            query_id: query_id.to_string(),
+            error_code: code_.to_string(),
+            detail: bounded(detail, groupread::MAX_DETAIL_BYTES),
+        }));
+    }
+
+    /// A group query from another home (D134). BBS hosts no Hub groups, so
+    /// it is a home whose switch is always off: a query for this namespace
+    /// is answered `group_not_exposed`, signed, before any other check, as
+    /// Hub's `answerGroup` puts the switch first. One for another namespace
+    /// is refused as Hub's non-relay home refuses it: the credential and the
+    /// query's own checks first, then `namespace_unknown`. A query that does
+    /// not decode, has no valid ID, or is past its deadline is dropped.
+    fn on_group_query(self: &Arc<Self>, fq: mp::FederatedGroupQuery) {
+        let shared = &self.shared;
+        let (Some(rec), Some(cred)) = (fq.query, fq.credential) else {
+            return;
+        };
+        // Capped before it is decoded.
+        let Ok(q) = verify::decode::<mp::GroupQuery>(&rec.payload, groupread::MAX_QUERY_BYTES)
+        else {
+            return;
+        };
+        if !verify::valid_id(&q.query_id) {
+            return;
+        }
+        if q.namespace == shared.s.namespace {
+            if now_micros() > q.deadline_unix_micros {
+                return;
+            }
+            let Some(hash) = sign::hash(&rec) else {
+                return;
+            };
+            tracing::info!(query = q.query_id, "refused a group query: not exposed");
+            let answer = mp::GroupAnswer {
+                query_record_hash: hash.to_vec(),
+                namespace: shared.s.namespace.clone(),
+                result: Some(mp::GroupResult {
+                    query_id: q.query_id,
+                    error_code: groupread::NOT_EXPOSED.into(),
+                    detail: "this home does not answer group reads".into(),
+                    ..Default::default()
+                }),
+            };
+            let signed = sign::sign(
+                &shared.s.key,
+                mp::RecordKind::GroupAnswer,
+                answer.encode_to_vec(),
+            );
+            self.send(F::GroupAnswer(mp::FederatedGroupAnswer {
+                answer: Some(signed),
+                credential: Some(shared.s.credential.clone()),
+            }));
+            return;
+        }
+        let checked = {
+            let store = shared.store();
+            verify::credential(&store, &cred).and_then(|c| {
+                verify::subject(&rec, mp::RecordKind::GroupQuery, &c)?;
+                groupread::check_query(&q, now_micros())
+                    .map_err(|e| reason(verify::INVALID_MESSAGE, e))?;
+                let ns = q.requester.as_ref().map(|r| r.namespace.as_str());
+                if !c.host_namespace || ns != Some(c.namespace.as_str()) {
+                    return Err(reason(
+                        verify::NOT_AUTHORIZED,
+                        "the credential does not host the requester's namespace",
+                    ));
+                }
+                Ok(())
+            })
+        };
+        let (code_, detail) = match checked {
+            // As for a find query: a store failure takes Hub's fallback.
+            Err(r) if r.code == verify::STORAGE_UNAVAILABLE => {
+                (verify::INVALID_SIGNATURE, r.detail)
+            }
+            Err(r) => (r.code, r.detail),
+            Ok(()) if now_micros() > q.deadline_unix_micros => return,
+            Ok(()) => (
+                verify::NAMESPACE_UNKNOWN,
+                format!("this home does not serve {}", q.namespace),
+            ),
+        };
+        tracing::info!(
+            query = q.query_id,
+            reason = code_,
+            "refused a group query: {detail}"
+        );
+        self.group_unavailable(&q.query_id, code_, &detail);
     }
 
     fn find_unavailable(&self, query_id: &str, code_: &str, detail: &str) {
@@ -1686,6 +1829,201 @@ pub(crate) async fn remote_find<Q: Query>(shared: &Shared, mut q: Q) -> Q::Resul
     Q::set_result_id(&mut result, bbs_query);
     Q::normalize_error(&mut result);
     result
+}
+
+/// Answer BBS's group query (D134) about another namespace, as Hub's
+/// `Node.GroupRead` asks one: this home is the requester, so the query gets
+/// this namespace's `HomeRequester`, a fresh query ID and BBS's deadline
+/// (kept between 1 and 30 seconds from now, 10 when BBS sets none); it is
+/// checked, signed as this installation (HOST_NAMESPACE) and asked of a
+/// relay whose hello listed group-read.v1. The answer is returned once it
+/// is verified: signed by a host of the namespace the query names, bound to
+/// this query, and within its bounds as received. A home's signed refusal
+/// passes through as it came. Every other failure is a result whose
+/// `error_code` is one of [`groupread::RELAY_CODES`], never a signed
+/// refusal's code, so BBS can't mistake one for the other: the relay's own
+/// (any other code it sends is reported as `invalid_message`),
+/// `group_unsupported`, `relay_unavailable`, `group_timeout`, `queue_full`;
+/// `invalid_message` for a query that fails its checks or an answer out of
+/// bounds; and, for an answer that fails verification,
+/// `route_not_authorized` for a signer that does not host the namespace and
+/// `invalid_signature` otherwise. The result carries BBS's query ID.
+pub(crate) async fn remote_group(shared: &Shared, mut q: mp::GroupQuery) -> mp::GroupResult {
+    let bbs_query = q.query_id.clone();
+    let failed = |code_: &str, detail: &str| mp::GroupResult {
+        query_id: bbs_query.clone(),
+        error_code: code_.into(),
+        detail: bounded(detail, groupread::MAX_DETAIL_BYTES),
+        ..Default::default()
+    };
+    let ours = shared.s.namespace.clone();
+    if !verify::valid_namespace(&q.namespace) || q.namespace == ours {
+        return failed(
+            verify::INVALID_MESSAGE,
+            &format!("{:?} is not another installation's namespace", q.namespace),
+        );
+    }
+    let now = now_micros();
+    let deadline = match q.deadline_unix_micros {
+        0 => now + DEFAULT_FIND_WAIT,
+        d => d.clamp(now + MIN_DIRECTORY_WAIT, now + MAX_DIRECTORY_WAIT),
+    };
+    let Some(relay) = shared.relay.borrow().clone() else {
+        return failed(
+            groupread::RELAY_UNAVAILABLE,
+            "the adapter is not connected to the relay",
+        );
+    };
+    if !relay.group {
+        return failed(
+            groupread::UNSUPPORTED,
+            "the relay does not support group reads",
+        );
+    }
+    let namespace = q.namespace.clone();
+    q.requester = Some(mp::HomeRequester { namespace: ours });
+    q.query_id = new_id();
+    q.deadline_unix_micros = deadline;
+    if let Err(e) = groupread::check_query(&q, now_micros()) {
+        return failed(verify::INVALID_MESSAGE, &e);
+    }
+    let query_id = q.query_id.clone();
+    let rec = sign::sign(&shared.s.key, mp::RecordKind::GroupQuery, q.encode_to_vec());
+    let Some(hash) = sign::hash(&rec) else {
+        return failed(verify::INVALID_MESSAGE, "the query could not be hashed");
+    };
+    let (tx, rx) = oneshot::channel();
+    let asked = {
+        let mut remote = shared.remote.lock().unwrap_or_else(PoisonError::into_inner);
+        if remote.len() >= MAX_DIRECTORY_QUERIES {
+            return failed(verify::QUEUE_FULL, "too many pending queries");
+        }
+        remote.insert(
+            query_id.clone(),
+            RemoteQuery {
+                hash,
+                connection: relay.connection.clone(),
+                done: tx,
+            },
+        );
+        Asked {
+            shared,
+            id: query_id.clone(),
+        }
+    };
+    let sent = relay
+        .tx
+        .try_send_control(frame(F::GroupQuery(mp::FederatedGroupQuery {
+            query: Some(rec),
+            credential: Some(shared.s.credential.clone()),
+        })));
+    if let Err(refused) = sent {
+        return match refused {
+            link::Refused::Full => failed(verify::QUEUE_FULL, "the relay stream is full"),
+            link::Refused::Closed => {
+                failed(groupread::RELAY_UNAVAILABLE, "the relay stream closed")
+            }
+        };
+    }
+    tracing::info!(query = query_id, namespace, "asked the relay a group query");
+    let wait = Duration::from_micros((deadline - now_micros()).max(0) as u64);
+    let reply = tokio::time::timeout(wait, rx).await;
+    drop(asked);
+    let reply = match reply {
+        Ok(Ok(reply)) => reply,
+        Ok(Err(_)) => return failed(groupread::RELAY_UNAVAILABLE, "the relay stream closed"),
+        Err(_) => {
+            return failed(
+                groupread::TIMEOUT,
+                &format!("no answer from {namespace} before the deadline"),
+            );
+        }
+    };
+    let (answer, credential) = match reply {
+        // A stream that closed fails its queries as a directory refusal.
+        F::GroupUnavailable(mp::GroupUnavailable {
+            error_code, detail, ..
+        })
+        | F::DirectoryUnavailable(mp::DirectoryUnavailable {
+            error_code, detail, ..
+        }) => {
+            let code_ = match error_code.as_str() {
+                "" => verify::HOME_OFFLINE,
+                c if groupread::RELAY_CODES.contains(&c) => c,
+                _ => verify::INVALID_MESSAGE,
+            };
+            return failed(
+                code_,
+                &format!("{namespace} unavailable: {error_code} {detail}"),
+            );
+        }
+        F::GroupAnswer(a) => (a.answer, a.credential),
+        _ => return failed(verify::INVALID_MESSAGE, "an unexpected reply"),
+    };
+    let verified = {
+        let store = shared.store();
+        verify_group(&store, answer.as_ref(), credential.as_ref(), &namespace)
+    };
+    let a = match verified {
+        Ok(a) => a,
+        Err(r) => {
+            let code_ = if r.code == verify::NOT_AUTHORIZED {
+                verify::NOT_AUTHORIZED
+            } else {
+                verify::INVALID_SIGNATURE
+            };
+            tracing::warn!(
+                namespace,
+                reason = r.code,
+                "refused a group answer: {}",
+                r.detail
+            );
+            return failed(code_, &format!("the answer failed verification: {r}"));
+        }
+    };
+    let size = answer.as_ref().expect("verified").payload.len();
+    if let Err(e) = groupread::check_answer(&q, &hash, &a, size) {
+        tracing::warn!(namespace, "refused a group answer: {e}");
+        return failed(
+            verify::INVALID_MESSAGE,
+            &format!("answer from {namespace}: {e}"),
+        );
+    }
+    let mut result = a.result.expect("checked");
+    result.query_id = bbs_query;
+    result
+}
+
+/// Check that a group answer is signed by a HOST_NAMESPACE credential of
+/// `ns`, the namespace the query names (Hub's `GroupRead` with
+/// `verifySigned`); the binding and bounds are [`groupread::check_answer`]'s.
+fn verify_group(
+    store: &crate::store::Store,
+    rec: Option<&mp::SignedRecord>,
+    cred: Option<&mp::SignedRecord>,
+    ns: &str,
+) -> Result<mp::GroupAnswer, verify::Reason> {
+    let (Some(rec), Some(cred)) = (rec, cred) else {
+        return Err(reason(
+            verify::INVALID_MESSAGE,
+            "answer and credential required",
+        ));
+    };
+    let c = verify::credential(store, cred)?;
+    verify::subject(rec, mp::RecordKind::GroupAnswer, &c)?;
+    if !c.host_namespace || c.namespace != ns {
+        return Err(reason(
+            verify::NOT_AUTHORIZED,
+            format!("answer signer does not host {ns}"),
+        ));
+    }
+    verify::decode(&rec.payload, groupread::MAX_ANSWER_BYTES)
+}
+
+/// The query hash a group answer claims, if it decodes.
+fn group_answer_hash(rec: Option<&mp::SignedRecord>) -> Option<Vec<u8>> {
+    let a: mp::GroupAnswer = verify::decode(&rec?.payload, groupread::MAX_ANSWER_BYTES).ok()?;
+    Some(a.query_record_hash)
 }
 
 /// Check that a find answer is signed by a HOST_NAMESPACE credential of the

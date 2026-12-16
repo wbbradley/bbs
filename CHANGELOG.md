@@ -8,6 +8,14 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- `bbs-hub-adapter` supports Hub group reads (D134, `group-read.v1`). It
+  signs BBS's group queries as the `bbs` home and checks the answers. It
+  refuses every group query addressed to `bbs` with a signed
+  `group_not_exposed`, since BBS hosts no Hub groups. The BBS server doesn't
+  ask group queries yet.
+
 ## 0.49.0 - 2026-12-15
 
 ### Removed

@@ -31,6 +31,8 @@ pub fn label(kind: i32) -> Option<&'static str> {
         K::FindAnswer => "find-answer",
         K::FindContextQuery => "find-context-query",
         K::FindContextAnswer => "find-context-answer",
+        K::GroupQuery => "group-query",
+        K::GroupAnswer => "group-answer",
         K::Unspecified => return None,
     })
 }

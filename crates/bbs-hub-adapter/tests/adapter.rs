@@ -236,6 +236,8 @@ struct Relay {
     conns: mpsc::Receiver<Conn>,
     /// Whether its hello lists find.v1.
     find: bool,
+    /// Whether its hello lists group-read.v1.
+    group: bool,
 }
 
 /// One adapter's stream at the relay.
@@ -268,6 +270,7 @@ impl Relay {
             addr,
             conns,
             find: false,
+            group: false,
         }
     }
 
@@ -294,11 +297,11 @@ impl Relay {
             connection_id: "relay-conn".into(),
             build: "fake relay".into(),
             serves_relay: true,
-            capabilities: if self.find {
-                vec!["find.v1".into()]
-            } else {
-                Vec::new()
-            },
+            capabilities: [(self.find, "find.v1"), (self.group, "group-read.v1")]
+                .into_iter()
+                .filter(|(on, _)| *on)
+                .map(|(_, c)| c.to_string())
+                .collect(),
         }))))
         .await
         .unwrap();
@@ -314,7 +317,7 @@ impl Relay {
             (hello.protocol_major, hello.installation_id.as_str()),
             (1, "bbs-1")
         );
-        assert_eq!(hello.capabilities, ["find.v1"]);
+        assert_eq!(hello.capabilities, ["find.v1", "group-read.v1"]);
         peer.hello = hello;
         peer
     }
@@ -513,6 +516,14 @@ type AskContext = std::sync::Arc<
         + Sync,
 >;
 
+type AskGroup = std::sync::Arc<
+    dyn Fn(
+            mp::GroupQuery,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = mp::GroupResult> + Send>>
+        + Send
+        + Sync,
+>;
+
 type Ready = std::sync::Arc<
     dyn Fn(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>
         + Send
@@ -531,6 +542,8 @@ struct Running {
     /// Ask the relay a find or context query as BBS's stream would.
     find: AskFind,
     context: AskContext,
+    /// Ask the relay a group query as BBS's stream would.
+    group: AskGroup,
     /// How many queries wait on the relay.
     waiting: std::sync::Arc<dyn Fn() -> usize + Send + Sync>,
     ready: Ready,
@@ -547,6 +560,7 @@ impl Running {
         let ask: Ask = std::sync::Arc::new(adapter.remote_directory_asker());
         let find: AskFind = std::sync::Arc::new(adapter.remote_find_asker());
         let context: AskContext = std::sync::Arc::new(adapter.remote_find_context_asker());
+        let group: AskGroup = std::sync::Arc::new(adapter.remote_group_asker());
         let waiting = std::sync::Arc::new(adapter.remote_waiting());
         let ready: Ready = std::sync::Arc::new(adapter.relay_ready());
         let bbs_ready: BbsReady = std::sync::Arc::new(adapter.bbs_ready());
@@ -560,6 +574,7 @@ impl Running {
             ask,
             find,
             context,
+            group,
             waiting,
             ready,
             bbs_ready,
@@ -3260,7 +3275,10 @@ impl FakeBbs {
         let Some(pb::adapter_frame::Payload::Hello(hello)) = first.payload else {
             panic!("the adapter's first frame is its hello: {first:?}");
         };
-        assert_eq!(hello.capabilities, ["find.v1", "namespaces.v1"]);
+        assert_eq!(
+            hello.capabilities,
+            ["find.v1", "namespaces.v1", "group-read.v1"]
+        );
         tx.send(Ok(pb::BbsFrame {
             payload: Some(pb::bbs_frame::Payload::Hello(pb::BbsHello {
                 integration_id: "hub".into(),
@@ -3538,5 +3556,395 @@ async fn growing_past_4096_and_back_sends_over_limit_then_a_list() {
     .await;
     known(&w.bbs, true).await;
     drop(peer);
+    adapter.stop().await.unwrap();
+}
+
+// ---- group reads (D134) -----------------------------------------------------
+
+fn ops() -> mp::EntityRef {
+    mp::EntityRef {
+        namespace: "hub".into(),
+        entity_id: "ops".into(),
+    }
+}
+
+/// A group query from home `from` to namespace `to`.
+fn home_group_query(id: &str, from: &str, to: &str) -> mp::GroupQuery {
+    mp::GroupQuery {
+        query_id: id.into(),
+        requester: Some(mp::HomeRequester {
+            namespace: from.into(),
+        }),
+        namespace: to.into(),
+        deadline_unix_micros: now_micros() + 5_000_000,
+        query: Some(mp::group_query::Query::Groups(mp::GroupsQuery::default())),
+    }
+}
+
+/// `q` signed by `signer` and sent with Hub's credential.
+fn group_frame(q: &mp::GroupQuery, signer: u8) -> (mp::SignedRecord, F) {
+    let rec = sign::sign(&key(signer), mp::RecordKind::GroupQuery, q.encode_to_vec());
+    let f = F::GroupQuery(mp::FederatedGroupQuery {
+        query: Some(rec.clone()),
+        credential: Some(hub_credential()),
+    });
+    (rec, f)
+}
+
+fn group_refused(f: F) -> (String, String) {
+    let F::GroupUnavailable(u) = f else {
+        panic!("a group refusal, got {f:?}");
+    };
+    (u.query_id, u.error_code)
+}
+
+/// BBS hosts no Hub groups, so every group query for bbs is answered
+/// group_not_exposed, signed and bound to the query, before any other
+/// check; one for another namespace is refused unsigned.
+#[tokio::test(flavor = "multi_thread")]
+async fn group_queries_for_bbs_are_not_exposed() {
+    let mut w = World::new().await;
+    w.relay.group = true;
+    let adapter = w.adapter();
+    let mut peer = w.relay.accept(&adapter).await;
+
+    // Well formed, and signed by a key that isn't the credential's subject:
+    // the switch comes first, so both are not exposed.
+    for (id, signer) in [("g1", HUB_INSTALLATION), ("g2", 9)] {
+        let (rec, f) = group_frame(&home_group_query(id, "hub", "bbs"), signer);
+        peer.send(f).await;
+        let F::GroupAnswer(a) = peer.next().await else {
+            panic!("a signed group answer");
+        };
+        let signed = a.answer.unwrap();
+        sign::verify(&signed, mp::RecordKind::GroupAnswer).unwrap();
+        assert_eq!(
+            signed.signer_public_key,
+            key(BBS_INSTALLATION).verifying_key().to_bytes()
+        );
+        assert_eq!(
+            a.credential.unwrap(),
+            credential(BBS_AUTHORITY, "bbs", "bbs-1", BBS_INSTALLATION)
+        );
+        let answer = mp::GroupAnswer::decode(signed.payload.as_slice()).unwrap();
+        assert_eq!(answer.namespace, "bbs");
+        assert_eq!(answer.query_record_hash, sign::hash(&rec).unwrap());
+        let r = answer.result.unwrap();
+        assert_eq!(
+            (r.query_id.as_str(), r.error_code.as_str()),
+            (id, "group_not_exposed")
+        );
+    }
+
+    // For another namespace: the credential and checks first, then
+    // namespace_unknown.
+    let elsewhere = home_group_query("g3", "hub", "lab");
+    peer.send(group_frame(&elsewhere, HUB_INSTALLATION).1).await;
+    assert_eq!(
+        group_refused(peer.next().await),
+        ("g3".into(), "namespace_unknown".into())
+    );
+    peer.send(group_frame(&home_group_query("g4", "hub", "lab"), 9).1)
+        .await;
+    assert_eq!(
+        group_refused(peer.next().await),
+        ("g4".into(), "invalid_signature".into())
+    );
+    // A requester the credential doesn't host.
+    peer.send(group_frame(&home_group_query("g5", "lab", "lab"), HUB_INSTALLATION).1)
+        .await;
+    assert_eq!(
+        group_refused(peer.next().await),
+        ("g5".into(), "route_not_authorized".into())
+    );
+
+    // Past its deadline: nothing is sent.
+    let mut late = home_group_query("g6", "hub", "bbs");
+    late.deadline_unix_micros = now_micros() - 1;
+    peer.send(group_frame(&late, HUB_INSTALLATION).1).await;
+    assert!(peer.quiet().await.is_none());
+    adapter.stop().await.unwrap();
+}
+
+/// Group frames from a relay whose hello lacks group-read.v1 are ignored,
+/// and none go to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn group_reads_need_group_read_v1_at_the_relay() {
+    let mut w = World::new().await;
+    let adapter = w.adapter();
+    let mut peer = w.relay.accept(&adapter).await;
+    peer.send(group_frame(&home_group_query("g1", "hub", "bbs"), HUB_INSTALLATION).1)
+        .await;
+    assert!(peer.quiet().await.is_none());
+    let result = (adapter.group)(bbs_group_query("b1")).await;
+    assert_eq!(
+        (result.query_id.as_str(), result.error_code.as_str()),
+        ("b1", "group_unsupported")
+    );
+    assert!(peer.quiet().await.is_none(), "nothing went to the relay");
+    adapter.stop().await.unwrap();
+}
+
+/// BBS's group query, as the adapter's stream from BBS would pass it: no
+/// requester or deadline, which the adapter sets.
+fn bbs_group_query(id: &str) -> mp::GroupQuery {
+    mp::GroupQuery {
+        query_id: id.into(),
+        requester: None,
+        namespace: "hub".into(),
+        deadline_unix_micros: 0,
+        query: Some(mp::group_query::Query::Info(mp::GroupInfoQuery {
+            group: Some(ops()),
+            page_token: vec![],
+        })),
+    }
+}
+
+async fn group_asked(peer: &mut Peer) -> (mp::SignedRecord, mp::GroupQuery) {
+    let F::GroupQuery(gq) = peer.next().await else {
+        panic!("expected a group query");
+    };
+    let rec = gq.query.unwrap();
+    sign::verify(&rec, mp::RecordKind::GroupQuery).unwrap();
+    assert_eq!(
+        rec.signer_public_key,
+        key(BBS_INSTALLATION).verifying_key().to_bytes()
+    );
+    assert_eq!(
+        gq.credential.unwrap(),
+        credential(BBS_AUTHORITY, "bbs", "bbs-1", BBS_INSTALLATION)
+    );
+    let q = mp::GroupQuery::decode(rec.payload.as_slice()).unwrap();
+    assert!(verify::valid_id(&q.query_id));
+    (rec, q)
+}
+
+/// Hub's group answer, signed by `signer` with `cred`.
+fn hub_group_answer(
+    hash: Vec<u8>,
+    namespace: &str,
+    result: mp::GroupResult,
+    signer: u8,
+    cred: mp::SignedRecord,
+) -> F {
+    let answer = mp::GroupAnswer {
+        query_record_hash: hash,
+        namespace: namespace.into(),
+        result: Some(result),
+    };
+    F::GroupAnswer(mp::FederatedGroupAnswer {
+        answer: Some(sign::sign(
+            &key(signer),
+            mp::RecordKind::GroupAnswer,
+            answer.encode_to_vec(),
+        )),
+        credential: Some(cred),
+    })
+}
+
+fn ops_info(id: String) -> mp::GroupResult {
+    mp::GroupResult {
+        query_id: id,
+        result: Some(mp::group_result::Result::Info(mp::GroupInfo {
+            group: Some(mp::EntityDescriptor {
+                entity: Some(ops()),
+                kind: "group".into(),
+                ..Default::default()
+            }),
+            parties: vec![mp::GroupParty {
+                entity: Some(mp::EntityRef {
+                    namespace: "bbs".into(),
+                    entity_id: "scout".into(),
+                }),
+                member: true,
+                write: true,
+            }],
+        })),
+        ..Default::default()
+    }
+}
+
+/// BBS's group query goes out as this home's, signed; the answer comes
+/// back once verified and within bounds, and every other answer is
+/// reported with a relay code, never as a signed refusal.
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_group_reads_are_signed_and_their_answers_verified() {
+    let mut w = World::new().await;
+    w.relay.group = true;
+    let adapter = w.adapter();
+    let mut peer = w.relay.accept(&adapter).await;
+
+    let pending = tokio::spawn((adapter.group)(bbs_group_query("b1")));
+    let (rec, q) = group_asked(&mut peer).await;
+    assert_ne!(q.query_id, "b1");
+    assert_eq!(q.namespace, "hub");
+    assert_eq!(q.requester.as_ref().unwrap().namespace, "bbs");
+    let left = q.deadline_unix_micros - now_micros();
+    assert!((8_000_000..=10_000_000).contains(&left), "{left}");
+    let hash = sign::hash(&rec).unwrap().to_vec();
+    peer.send(hub_group_answer(
+        hash,
+        "hub",
+        ops_info(q.query_id.clone()),
+        HUB_INSTALLATION,
+        hub_credential(),
+    ))
+    .await;
+    let result = pending.await.unwrap();
+    assert_eq!(result.query_id, "b1");
+    assert!(result.error_code.is_empty(), "{result:?}");
+    assert!(matches!(
+        result.result,
+        Some(mp::group_result::Result::Info(_))
+    ));
+
+    // Each answer, and what BBS hears of it.
+    type Answer = Box<dyn Fn(Vec<u8>, String) -> F>;
+    let refusal = |id: String, code: &str| mp::GroupResult {
+        query_id: id,
+        error_code: code.into(),
+        ..Default::default()
+    };
+    let cases: Vec<(&str, Answer)> = vec![
+        // A home's signed refusal passes through.
+        (
+            "not_found",
+            Box::new(move |hash, id| {
+                hub_group_answer(
+                    hash,
+                    "hub",
+                    refusal(id, "not_found"),
+                    HUB_INSTALLATION,
+                    hub_credential(),
+                )
+            }),
+        ),
+        // A result of the wrong kind.
+        (
+            "invalid_message",
+            Box::new(|hash, id| {
+                let r = mp::GroupResult {
+                    query_id: id,
+                    result: Some(mp::group_result::Result::Groups(mp::GroupList::default())),
+                    ..Default::default()
+                };
+                hub_group_answer(hash, "hub", r, HUB_INSTALLATION, hub_credential())
+            }),
+        ),
+        // A relay code inside a signed answer is no refusal.
+        (
+            "invalid_message",
+            Box::new(move |hash, id| {
+                hub_group_answer(
+                    hash,
+                    "hub",
+                    refusal(id, "home_offline"),
+                    HUB_INSTALLATION,
+                    hub_credential(),
+                )
+            }),
+        ),
+        // Signed by a key that isn't its credential's subject.
+        (
+            "invalid_signature",
+            Box::new(|hash, id| hub_group_answer(hash, "hub", ops_info(id), 9, hub_credential())),
+        ),
+        // A host of bbs answering for hub.
+        (
+            "route_not_authorized",
+            Box::new(|hash, id| {
+                hub_group_answer(
+                    hash,
+                    "hub",
+                    ops_info(id),
+                    BBS_INSTALLATION,
+                    credential(BBS_AUTHORITY, "bbs", "bbs-1", BBS_INSTALLATION),
+                )
+            }),
+        ),
+        // The relay's own refusal, and one with a code outside the set.
+        (
+            "home_offline",
+            Box::new(|_, id| {
+                F::GroupUnavailable(mp::GroupUnavailable {
+                    query_id: id,
+                    error_code: "home_offline".into(),
+                    detail: "no route".into(),
+                })
+            }),
+        ),
+        (
+            "invalid_message",
+            Box::new(|_, id| {
+                F::GroupUnavailable(mp::GroupUnavailable {
+                    query_id: id,
+                    error_code: "not_found".into(),
+                    detail: "a forged refusal".into(),
+                })
+            }),
+        ),
+    ];
+    for (i, (want, answer)) in cases.into_iter().enumerate() {
+        let id = format!("b{}", i + 2);
+        let pending = tokio::spawn((adapter.group)(bbs_group_query(&id)));
+        let (rec, q) = group_asked(&mut peer).await;
+        let hash = sign::hash(&rec).unwrap().to_vec();
+        peer.send(answer(hash, q.query_id.clone())).await;
+        let result = pending.await.unwrap();
+        assert_eq!(
+            (result.query_id.as_str(), result.error_code.as_str()),
+            (id.as_str(), want),
+            "{result:?}"
+        );
+        if !result.error_code.is_empty() {
+            assert!(result.result.is_none() && result.next_page_token.is_empty());
+        }
+    }
+    assert_eq!((adapter.waiting)(), 0, "nothing left waiting");
+    adapter.stop().await.unwrap();
+}
+
+/// A group query BBS asks is checked before it goes, and times out at its
+/// deadline.
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_group_reads_time_out_and_are_checked_first() {
+    let mut w = World::new().await;
+    w.relay.group = true;
+    let adapter = w.adapter();
+    let mut peer = w.relay.accept(&adapter).await;
+
+    let mut ours = bbs_group_query("b1");
+    ours.namespace = "bbs".into();
+    assert_eq!((adapter.group)(ours).await.error_code, "invalid_message");
+    let mut mismatch = bbs_group_query("b2");
+    mismatch.namespace = "lab".into();
+    assert_eq!(
+        (adapter.group)(mismatch).await.error_code,
+        "invalid_message"
+    );
+    assert!(peer.quiet().await.is_none());
+
+    let mut q = bbs_group_query("b3");
+    q.deadline_unix_micros = now_micros() + 1_500_000;
+    let pending = tokio::spawn((adapter.group)(q));
+    group_asked(&mut peer).await;
+    let result = timeout(Duration::from_secs(5), pending)
+        .await
+        .expect("by the deadline")
+        .unwrap();
+    assert_eq!(result.error_code, "group_timeout", "{result:?}");
+    assert_eq!((adapter.waiting)(), 0, "nothing left waiting");
+
+    // The relay stream closes while a query waits on it.
+    let mut q = bbs_group_query("b4");
+    q.deadline_unix_micros = now_micros() + 20_000_000;
+    let pending = tokio::spawn((adapter.group)(q));
+    group_asked(&mut peer).await;
+    drop(peer);
+    let result = timeout(Duration::from_secs(5), pending)
+        .await
+        .expect("at once, not at the deadline")
+        .unwrap();
+    assert_eq!(result.error_code, "relay_unavailable", "{result:?}");
     adapter.stop().await.unwrap();
 }

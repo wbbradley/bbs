@@ -976,6 +976,42 @@ passing is `find_timeout`. The destination's own `error_code` passes
 through as a reason code (`rejected` when it is not one), and BBS gets every
 result under its own query ID.
 
+**Group reads (D134).** Both hellos also list `group-read.v1`, and group
+frames go to, and are handled from, only a peer whose hello lists it, as
+find frames are. BBS hosts no Hub groups, so as a destination it is a home
+whose switch is always off: a group query for BBS's namespace, its payload
+capped at 1 KiB and decoded strictly with a valid ID, is answered
+`group_not_exposed` before any other check (Hub's `answerGroup` puts the
+switch first), signed as a `GroupAnswer` bound to the query's record hash,
+unless it is past its deadline. One for another namespace is refused as Hub's
+non-relay home refuses it: the credential, signature and kind, the query's
+bounds (`invalid_message`) and a HOST_NAMESPACE credential for the
+requester's namespace (`route_not_authorized`) first, then
+`namespace_unknown`.
+
+BBS's `remote_group_query` goes the other way, as Hub's `Node.GroupRead`
+asks one: this home is the requester, so the adapter sets the
+`HomeRequester` to its own namespace, a fresh query ID and BBS's deadline
+(as for find), checks Hub's `CheckQuery`, signs it as a `GroupQuery` with the
+installation credential (which must grant HOST_NAMESPACE, as it already
+does), and sends it only to a relay whose hello listed `group-read.v1`.
+Waiting queries share the remote table and its bound of 128. An answer is
+matched by the query hash it binds, and a `GroupUnavailable` by query ID. It
+is accepted only from a trusted HOST_NAMESPACE credential of the namespace the
+query names, signed by its subject, at most 96 KiB, and passing Hub's
+`CheckAnswer`: bound to the query's hash and namespace, exactly one of a
+result of the query's kind or a signed refusal (`group_not_exposed`,
+`not_found`, `invalid_argument`, `invalid_cursor`, `storage_unavailable`),
+within D134's bounds. A home's signed refusal passes through as it came.
+Every other failure carries one of the relay's codes, never a refusal's, so
+BBS can't take a relay error for a home's answer: the relay's own code
+(`home_offline` when it has none, `invalid_message` for one outside the
+closed set), `group_unsupported`, `relay_unavailable`, `group_timeout`,
+`queue_full`, `invalid_message` for a query or answer out of bounds, and
+`route_not_authorized` or `invalid_signature` for an answer that fails
+verification. BBS gets every result under its own query ID. The checks live
+in `bbs_core::groupread`, so BBS can apply them to what the adapter returns.
+
 **Streams.** The relay stream sends its hello, pages trust from the relay
 (the configured trust source, by Hub's design), claims the route with a
 signed `RouteClaim`, and heartbeats every 15 seconds, ahead of anything

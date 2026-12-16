@@ -71,6 +71,9 @@ schema! {
     mp::FindContextAnswer => "msgproto.v1.FindContextAnswer",
     mp::FindResult => "msgproto.v1.FindResult",
     mp::FindContextResult => "msgproto.v1.FindContextResult",
+    mp::GroupQuery => "msgproto.v1.GroupQuery",
+    mp::GroupAnswer => "msgproto.v1.GroupAnswer",
+    mp::GroupResult => "msgproto.v1.GroupResult",
 }
 
 /// The descriptor of message `name`.
