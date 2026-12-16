@@ -90,7 +90,8 @@ fn outcome(o: i64) -> &'static str {
     }
 }
 
-/// Outcomes by name, and empty fields left out, so answers stay short.
+/// Outcomes by name, and empty text, lists and false flags left out, so
+/// answers stay short. Numbers stay, since 0 can be a count.
 fn tidy(v: &mut Value) {
     match v {
         Value::Object(o) => {
@@ -101,7 +102,6 @@ fn tidy(v: &mut Value) {
                 !(x.is_null()
                     || *x == json!("")
                     || *x == json!(false)
-                    || *x == json!(0)
                     || *x == json!([]))
             });
             o.values_mut().for_each(tidy);
