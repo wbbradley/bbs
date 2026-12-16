@@ -1461,9 +1461,9 @@ async fn report_drain(
 }
 
 /// Keep one mail wait open for the agent and forward each batch. It
-/// reconnects through connection loss and retries an inbox still held after a
-/// token takeover; it stops on a credential error, an incompatible server, or
-/// an inbox another process keeps.
+/// reconnects through connection loss and retries every refusal that may pass;
+/// it stops on a credential error, an incompatible server, retirement, or an
+/// inbox another process keeps past the grace.
 async fn wait_for_mail(
     config: Config,
     dir: PathBuf,
@@ -1475,10 +1475,13 @@ async fn wait_for_mail(
         ..Default::default()
     };
     let mut wait = crate::mail_wait::MailWait::new(config, dir, caller, None, None)
-        .busy_at_start()
+        .persistent()
         .report(|report| match report {
             crate::mail_wait::Report::Lost { error, .. } => {
                 tracing::warn!("headless mail wait: {error:#}; reconnecting")
+            }
+            crate::mail_wait::Report::Refused { error, delay } => {
+                tracing::warn!("headless mail wait: {error:#}; retrying in {delay:?}")
             }
             crate::mail_wait::Report::Restored => {
                 tracing::info!("headless mail wait: reconnected")

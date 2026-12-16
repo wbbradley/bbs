@@ -139,6 +139,8 @@ fn report_to_stderr(report: crate::mail_wait::Report<'_>) {
         crate::mail_wait::Report::Restored => {
             eprintln!("bbs: reconnected; still waiting for mail")
         }
+        // Only a persistent wait retries refusals.
+        crate::mail_wait::Report::Refused { .. } => {}
     }
 }
 

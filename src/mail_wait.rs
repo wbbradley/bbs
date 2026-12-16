@@ -22,6 +22,8 @@ const HEALTHY: Duration = Duration::from_secs(60);
 /// dead connection (a 20s ping and a 10s timeout). Until then a new wait is
 /// refused as "already running"; past this grace, another process holds it.
 const BUSY_GRACE: Duration = Duration::from_secs(90);
+/// The server's authentication limiter asks callers to retry after a minute.
+const RATE_LIMITED: Duration = Duration::from_secs(60);
 
 /// Whether the server simply could not be reached or the connection broke, as
 /// opposed to a refusal that retrying cannot fix. Classifies by code, never by
@@ -48,11 +50,35 @@ fn busy(error: &anyhow::Error) -> bool {
     format!("{error:#}").contains("already running")
 }
 
+fn code(error: &anyhow::Error) -> Option<tonic::Code> {
+    error
+        .downcast_ref::<tonic::Status>()
+        .map(tonic::Status::code)
+}
+
+/// A refusal no retry can fix. The server sends every other service error as
+/// FailedPrecondition, a passing "database is locked" included, so a
+/// persistent wait retries what is not listed here.
+fn fatal(error: &anyhow::Error) -> bool {
+    use tonic::Code;
+    matches!(
+        code(error),
+        Some(Code::Unauthenticated | Code::InvalidArgument | Code::Unimplemented)
+    ) || crate::protocol::is_incompatible(error)
+        || format!("{error:#}").contains("retired while waiting")
+}
+
 /// A change in the connection, for the caller to report.
 pub enum Report<'a> {
     /// The connection failed; the wait retries after `delay`. Sent once per
     /// outage, not for every attempt.
     Lost {
+        error: &'a anyhow::Error,
+        delay: Duration,
+    },
+    /// The server refused the wait for a reason that may pass (a persistent
+    /// wait only); the wait retries after `delay`.
+    Refused {
         error: &'a anyhow::Error,
         delay: Duration,
     },
@@ -64,9 +90,11 @@ pub enum Report<'a> {
 #[derive(Debug)]
 struct Policy {
     delay: Duration,
-    /// "already running" is retried even before any drop: the headless runner
-    /// may follow a token takeover whose old wait still holds the inbox.
-    busy_at_start: bool,
+    /// The headless runner's wait, which must outlast what an interactive
+    /// `read --wait` reports at once: it retries every refusal not known to be
+    /// fatal, and "already running" even before any drop, since it may follow
+    /// a token takeover whose old wait still holds the inbox.
+    persistent: bool,
     /// A transient failure happened, so a refusal as "already running" may be
     /// this process's own dead wait.
     dropped: bool,
@@ -80,10 +108,10 @@ enum Next {
 }
 
 impl Policy {
-    fn new(busy_at_start: bool) -> Self {
+    fn new(persistent: bool) -> Self {
         Self {
             delay: FIRST_DELAY,
-            busy_at_start,
+            persistent,
             dropped: false,
             busy_since: None,
         }
@@ -91,8 +119,9 @@ impl Policy {
 
     /// Decide after a failed attempt that started at `started`.
     fn after_error(&mut self, error: &anyhow::Error, started: Instant, now: Instant) -> Next {
+        let mut floor = Duration::ZERO;
         if busy(error) {
-            if !(self.dropped || self.busy_at_start) {
+            if !(self.dropped || self.persistent) {
                 return Next::Fail;
             }
             let since = *self.busy_since.get_or_insert(started);
@@ -105,12 +134,16 @@ impl Policy {
             if now.duration_since(started) >= HEALTHY {
                 self.delay = FIRST_DELAY;
             }
+        } else if self.persistent && !fatal(error) {
+            if code(error) == Some(tonic::Code::ResourceExhausted) {
+                floor = RATE_LIMITED;
+            }
         } else {
             return Next::Fail;
         }
         let delay = self.delay;
         self.delay = (self.delay * 2).min(MAX_DELAY);
-        Next::Retry(jitter(delay))
+        Next::Retry(jitter(delay).max(floor))
     }
 
     /// A wait returned normally.
@@ -160,9 +193,10 @@ impl MailWait {
         }
     }
 
-    /// Retry "already running" from the first attempt, not only after a drop.
-    pub fn busy_at_start(mut self) -> Self {
-        self.policy.busy_at_start = true;
+    /// Wait as the headless runner does: retry every refusal not known to be
+    /// fatal, and "already running" from the first attempt.
+    pub fn persistent(mut self) -> Self {
+        self.policy.persistent = true;
         self
     }
 
@@ -200,10 +234,6 @@ impl MailWait {
                 }
                 Err(error) => error,
             };
-            // A local database never drops; its errors are final.
-            if self.config.server.is_none() && !busy(&error) {
-                return Err(error);
-            }
             let Next::Retry(delay) = self.policy.after_error(&error, started, Instant::now())
             else {
                 return Err(error);
@@ -217,6 +247,11 @@ impl MailWait {
                         delay,
                     });
                 }
+            } else if !busy(&error) {
+                (self.report)(Report::Refused {
+                    error: &error,
+                    delay,
+                });
             }
             tokio::time::sleep(delay).await;
         }
@@ -299,6 +334,7 @@ mod tests {
     #[test]
     fn refusals_retrying_cannot_fix_end_the_wait() {
         let t = Instant::now();
+        // Even a persistent wait ends on these.
         let mut policy = Policy::new(true);
         let incompatible = status(
             tonic::Code::FailedPrecondition,
@@ -314,6 +350,26 @@ mod tests {
         assert_eq!(policy.after_error(&retired, t, t), Next::Fail);
         let mailbox = status(tonic::Code::InvalidArgument, "invalid mailbox");
         assert_eq!(policy.after_error(&mailbox, t, t), Next::Fail);
+    }
+
+    #[test]
+    fn a_persistent_wait_retries_refusals_that_may_pass() {
+        let t = Instant::now();
+        // The server sends every service error as FailedPrecondition.
+        let locked = status(tonic::Code::FailedPrecondition, "database is locked");
+        assert_eq!(Policy::new(false).after_error(&locked, t, t), Next::Fail);
+        let mut policy = Policy::new(true);
+        assert!(matches!(policy.after_error(&locked, t, t), Next::Retry(_)));
+        // The limiter asks for a minute.
+        let limited = status(
+            tonic::Code::ResourceExhausted,
+            "too many failed authentications; retry after one minute",
+        );
+        let Next::Retry(delay) = policy.after_error(&limited, t, t) else {
+            panic!("a rate limit passes");
+        };
+        assert!(delay >= RATE_LIMITED, "{delay:?}");
+        assert_eq!(Policy::new(false).after_error(&limited, t, t), Next::Fail);
     }
 
     #[test]
