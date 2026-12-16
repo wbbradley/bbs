@@ -1845,9 +1845,11 @@ pub(crate) async fn remote_find<Q: Query>(shared: &Shared, mut q: Q) -> Q::Resul
 /// (any other code it sends is reported as `invalid_message`),
 /// `group_unsupported`, `relay_unavailable`, `group_timeout`, `queue_full`;
 /// `invalid_message` for a query that fails its checks or an answer out of
-/// bounds; and, for an answer that fails verification,
-/// `route_not_authorized` for a signer that does not host the namespace and
-/// `invalid_signature` otherwise. The result carries BBS's query ID.
+/// bounds; and, for an answer that fails verification, the reason as Hub's
+/// `asReason` keeps it (`route_not_authorized`, `invalid_credential`,
+/// `key_revoked`, `frame_too_large`, `invalid_message`), with
+/// `invalid_signature` for a bad signature, an answer not bound to this
+/// query, and anything else. The result carries BBS's query ID.
 pub(crate) async fn remote_group(shared: &Shared, mut q: mp::GroupQuery) -> mp::GroupResult {
     let bbs_query = q.query_id.clone();
     let failed = |code_: &str, detail: &str| mp::GroupResult {
@@ -1967,8 +1969,10 @@ pub(crate) async fn remote_group(shared: &Shared, mut q: mp::GroupQuery) -> mp::
     let a = match verified {
         Ok(a) => a,
         Err(r) => {
-            let code_ = if r.code == verify::NOT_AUTHORIZED {
-                verify::NOT_AUTHORIZED
+            // The specific reason, as Hub's asReason keeps it; one outside
+            // the relay's codes (a store failure) is invalid_signature.
+            let code_ = if groupread::RELAY_CODES.contains(&r.code) {
+                r.code
             } else {
                 verify::INVALID_SIGNATURE
             };
@@ -1981,6 +1985,14 @@ pub(crate) async fn remote_group(shared: &Shared, mut q: mp::GroupQuery) -> mp::
             return failed(code_, &format!("the answer failed verification: {r}"));
         }
     };
+    // Bound to this query and namespace, with a result (Hub's `bound`).
+    if a.namespace != namespace || a.query_record_hash[..] != hash[..] || a.result.is_none() {
+        tracing::warn!(namespace, "refused a group answer: not bound to this query");
+        return failed(
+            verify::INVALID_SIGNATURE,
+            "the answer is not bound to this query and namespace",
+        );
+    }
     let size = answer.as_ref().expect("verified").payload.len();
     if let Err(e) = groupread::check_answer(&q, &hash, &a, size) {
         tracing::warn!(namespace, "refused a group answer: {e}");

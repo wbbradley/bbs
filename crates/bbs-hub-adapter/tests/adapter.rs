@@ -3844,6 +3844,32 @@ async fn remote_group_reads_are_signed_and_their_answers_verified() {
                 )
             }),
         ),
+        // Bound to another namespace.
+        (
+            "invalid_signature",
+            Box::new(|hash, id| {
+                hub_group_answer(
+                    hash,
+                    "lab",
+                    ops_info(id),
+                    HUB_INSTALLATION,
+                    hub_credential(),
+                )
+            }),
+        ),
+        // A credential from an authority the trust store doesn't hold.
+        (
+            "invalid_credential",
+            Box::new(|hash, id| {
+                hub_group_answer(
+                    hash,
+                    "hub",
+                    ops_info(id),
+                    HUB_INSTALLATION,
+                    credential(9, "hub", "hub-1", HUB_INSTALLATION),
+                )
+            }),
+        ),
         // Signed by a key that isn't its credential's subject.
         (
             "invalid_signature",

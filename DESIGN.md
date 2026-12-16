@@ -1008,8 +1008,10 @@ BBS can't take a relay error for a home's answer: the relay's own code
 (`home_offline` when it has none, `invalid_message` for one outside the
 closed set), `group_unsupported`, `relay_unavailable`, `group_timeout`,
 `queue_full`, `invalid_message` for a query or answer out of bounds, and
-`route_not_authorized` or `invalid_signature` for an answer that fails
-verification. BBS gets every result under its own query ID. The checks live
+for an answer that fails verification the reason as Hub keeps it
+(`route_not_authorized`, `invalid_credential`, `key_revoked`,
+`frame_too_large`, `invalid_message`), with `invalid_signature` for a bad
+signature or an answer not bound to this query. BBS gets every result under its own query ID. The checks live
 in `bbs_core::groupread`, so BBS can apply them to what the adapter returns.
 
 **Streams.** The relay stream sends its hello, pages trust from the relay
