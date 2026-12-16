@@ -307,7 +307,13 @@ export function HubGroupPage({ namespace, entity, openNav }: { namespace: string
                   {new Date(r.authored_at_unix_micros / 1000).toLocaleString()}
                   {r.in_reply_to_id && <span> · reply</span>}
                 </div>
-                <div className="hub-body">{r.body}</div>
+                <div className="hub-body">
+                  {r.content_type === "" || r.content_type.startsWith("text/") ? (
+                    r.body
+                  ) : (
+                    <span className="faint">({r.content_type}, not shown)</span>
+                  )}
+                </div>
               </li>
             ))}
           </ol>
@@ -324,6 +330,8 @@ export function HubGroupPage({ namespace, entity, openNav }: { namespace: string
 
 const POLL_MS = 2000;
 const POLL_FOR_MS = 30000;
+/** Send states that no longer change. */
+const FINAL = new Set(["received", "rejected"]);
 
 /** Post as the person or one of their agents that holds a write grant. */
 function PostBox({ group }: { group: HubEntity }) {
@@ -363,13 +371,14 @@ function PostBox({ group }: { group: HubEntity }) {
     }
   };
 
-  // Pending posts are read again until the adapter takes them, for a while.
-  const pending = posts.filter((p) => p.state === "pending").map((p) => p.id);
-  const key = pending.join(",");
+  // Posts are read again until each is received or rejected (a sent post
+  // can still be rejected), for a while after the last post.
+  const [tick, setTick] = useState(0);
+  const open_ = posts.filter((p) => !FINAL.has(p.state)).map((p) => p.id);
+  const key = open_.join(",");
   useEffect(() => {
-    if (!key) return;
+    if (!key || Date.now() - started.current > POLL_FOR_MS) return;
     const t = setTimeout(async () => {
-      if (Date.now() - started.current > POLL_FOR_MS) return;
       try {
         const r = await rpc<{ states: { message_id: number; state: string }[] }>("hub_post_states", {
           message_ids: key.split(",").map(Number),
@@ -378,11 +387,12 @@ function PostBox({ group }: { group: HubEntity }) {
           old.map((p) => ({ ...p, state: r.states.find((s) => s.message_id === p.id)?.state ?? p.state })),
         );
       } catch {
-        // The next post reads them again.
+        // Read again on the next tick.
       }
+      setTick((n) => n + 1);
     }, POLL_MS);
     return () => clearTimeout(t);
-  }, [key]);
+  }, [key, tick]);
 
   return (
     <section className="hub-post">

@@ -324,9 +324,10 @@ pub fn groups_plan(
             let listed = enrolled.listed.get(&n).map(String::as_str);
             match route(ctx.conn, &n, listed)? {
                 Ok(integration) => {
-                    // Until its answer comes.
+                    // Until its answer comes; left only if the read itself failed.
                     out.set_outcome(O::Error);
-                    out.error_code = "storage_unavailable".into();
+                    out.error_code = INTERNAL.into();
+                    out.detail = "this server's read failed".into();
                     let q = query(
                         ctx,
                         &local,
@@ -737,6 +738,9 @@ pub fn post(
 }
 
 /// A handoff state as the group page shows it: attempted is pending.
+/// Not a Hub code: this server's own read failed, so no home said anything.
+pub const INTERNAL: &str = "internal_error";
+
 fn shown_state(s: &str) -> String {
     match s {
         "attempted" => "pending".into(),
@@ -757,11 +761,19 @@ pub fn post_states(
     }
     with_ctx(conn, caller, |ctx| {
         let me = person(ctx)?;
-        let mut senders = vec![db::native_address_row(ctx.conn, EntityKind::Human, me.id)?];
+        let address = |kind, id| -> Result<Option<i64>> {
+            Ok(ctx.conn.query_row(
+                &format!("SELECT {}", db::address_sql(kind, "?1")),
+                [id],
+                |r| r.get(0),
+            )?)
+        };
+        let mut senders: Vec<i64> = address(EntityKind::Human, me.id)?.into_iter().collect();
         for a in db::agent_summaries(ctx.conn, me.id)? {
-            if let Ok(row) = db::native_address_row(ctx.conn, EntityKind::Agent, a.agent_id) {
-                senders.push(row);
-            }
+            senders.extend(address(EntityKind::Agent, a.agent_id)?);
+        }
+        if senders.is_empty() {
+            return Ok(proto::HubPostStatesResponse::default());
         }
         let mut states = Vec::new();
         let marks = vec!["?"; senders.len()].join(",");

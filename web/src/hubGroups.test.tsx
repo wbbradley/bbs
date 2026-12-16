@@ -135,6 +135,14 @@ describe("a Hub group page", () => {
     states.resolve({ states: [{ message_id: 41, state: "sent" }] });
     await flush();
     expect(screen.getByText("scout · sent")).toBeTruthy();
+
+    // A sent post is read again: the home can still reject it.
+    await act(async () => vi.advanceTimersByTime(2000));
+    api.take("hub_post_states").resolve({ states: [{ message_id: 41, state: "rejected" }] });
+    await flush();
+    expect(screen.getByText("scout · rejected")).toBeTruthy();
+    await act(async () => vi.advanceTimersByTime(4000));
+    expect(api.pending("hub_post_states")).toEqual([]);
   });
 
   it("offers every sender when the grants couldn't all be read, and says when the home is away", async () => {
