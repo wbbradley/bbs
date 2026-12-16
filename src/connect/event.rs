@@ -893,24 +893,6 @@ pub fn unreachable(error: &anyhow::Error) -> bool {
             .any(|cause| cause.is::<tonic::codegen::http::uri::InvalidUri>())
 }
 
-fn transient_connection(error: &anyhow::Error) -> bool {
-    use tonic::Code;
-    if let Some(status) = error.downcast_ref::<tonic::Status>() {
-        return matches!(
-            status.code(),
-            Code::Unavailable
-                | Code::DeadlineExceeded
-                | Code::Unknown
-                | Code::Internal
-                | Code::Cancelled
-        );
-    }
-    error.downcast_ref::<tonic::transport::Error>().is_some()
-        && !error
-            .chain()
-            .any(|cause| cause.is::<tonic::codegen::http::uri::InvalidUri>())
-}
-
 impl Reconnect {
     fn new(opener: &Opener) -> Self {
         Self {
@@ -929,7 +911,7 @@ impl Reconnect {
         tx: &UnboundedSender<Event>,
         data: impl FnOnce(String) -> Data,
     ) -> bool {
-        let retry = self.remote && transient_connection(&error);
+        let retry = self.remote && crate::mail_wait::transient(&error);
         let text = if retry {
             format!("Connection interrupted; reconnecting… {error:#}")
         } else {
@@ -1185,7 +1167,7 @@ async fn history_error(backend: &mut Backend, error: anyhow::Error) -> HistorySt
             return HistoryStop::Halt(HistoryState::Unsupported);
         }
     }
-    if transient_connection(&error) {
+    if crate::mail_wait::transient(&error) {
         return HistoryStop::Retry(error);
     }
     HistoryStop::Halt(HistoryState::Paused(format!("{error:#}")))
@@ -1586,42 +1568,6 @@ mod tests {
         }
     }
     use tokio::sync::mpsc::unbounded_channel;
-
-    #[test]
-    fn reconnect_classifies_codes_without_matching_error_text() {
-        use tonic::Code;
-        for code in [
-            Code::Unavailable,
-            Code::DeadlineExceeded,
-            Code::Unknown,
-            Code::Internal,
-            Code::Cancelled,
-        ] {
-            assert!(transient_connection(&anyhow::Error::new(
-                tonic::Status::new(code, "permission denied")
-            )));
-        }
-        for code in [
-            Code::Unauthenticated,
-            Code::PermissionDenied,
-            Code::FailedPrecondition,
-            Code::Unimplemented,
-            Code::NotFound,
-            Code::InvalidArgument,
-            Code::ResourceExhausted,
-            Code::DataLoss,
-        ] {
-            assert!(!transient_connection(&anyhow::Error::new(
-                tonic::Status::new(code, "h2 connection lost")
-            )));
-        }
-        assert!(!transient_connection(&anyhow::anyhow!(
-            "h2 connection lost"
-        )));
-        let invalid =
-            tonic::transport::Endpoint::from_shared("http://bad host".to_string()).unwrap_err();
-        assert!(!transient_connection(&anyhow::Error::new(invalid)));
-    }
 
     #[tokio::test(start_paused = true)]
     async fn reconnect_backoff_is_capped_resettable_and_cancelled_when_closed() {
