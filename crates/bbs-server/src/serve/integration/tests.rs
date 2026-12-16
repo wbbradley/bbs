@@ -4655,7 +4655,7 @@ async fn hub_groups_asks_enrolled_namespaces_as_this_home() {
         let Some(mp::group_query::Query::Groups(g)) = &q.query else {
             panic!("a groups query");
         };
-        assert_eq!(g.member_namespace.as_deref(), Some("bbs"));
+        assert_eq!(g.member_namespace, None, "the home decides what it shares");
         let left = q.deadline_unix_micros - Utc::now().timestamp_micros();
         assert!((9_000_000..=10_000_000).contains(&left), "{left}");
     }
@@ -4764,29 +4764,21 @@ async fn hub_groups_asks_eight_at_a_time() {
     assert!(r.next_after.is_empty());
 }
 
-/// Hub groups are for people: an agent is refused. An adapter without
+/// An agent reads Hub groups as a person does. An adapter without
 /// group-read.v1 is unsupported, and no enrolled list is reported.
 #[tokio::test]
-async fn hub_groups_need_a_person_and_group_read() {
+async fn hub_groups_need_group_read() {
     let rig = Rig::new().await;
-    let err = server(&rig)
+    let r = server(&rig)
         .hub_groups(as_who(
             proto::HubGroupsRequest::default(),
             "",
             Some(&rig.agent),
         ))
         .await
-        .unwrap_err();
-    assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err:?}");
-    let err = server(&rig)
-        .hub_group_post(as_who(
-            proto::HubGroupPostRequest::default(),
-            "",
-            Some(&rig.agent),
-        ))
-        .await
-        .unwrap_err();
-    assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err:?}");
+        .unwrap()
+        .into_inner();
+    assert!(r.namespaces.is_empty());
 
     let mut adapter = rig.connect_find().await;
     let r = server(&rig)
@@ -5019,6 +5011,42 @@ async fn hub_group_posts_go_as_the_person_or_their_agent() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err:?}");
+
+    // An agent posts only as itself, and reads only its own posts' states.
+    let as_scout = |sender: &str| {
+        as_who(
+            proto::HubGroupPostRequest {
+                group: Some(ops_ref()),
+                sender: sender.into(),
+                body: "from scout".into(),
+            },
+            "",
+            Some(&rig.agent),
+        )
+    };
+    let by_scout = server(&rig)
+        .hub_group_post(as_scout(""))
+        .await
+        .unwrap()
+        .into_inner();
+    let err = server(&rig)
+        .hub_group_post(as_scout("will"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err:?}");
+    let scout_states = server(&rig)
+        .hub_post_states(as_who(
+            proto::HubPostStatesRequest {
+                message_ids: vec![by_scout.message_id, from_will.message_id],
+            },
+            "",
+            Some(&rig.agent),
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    let got: Vec<_> = scout_states.states.iter().map(|s| s.message_id).collect();
+    assert_eq!(got, [by_scout.message_id]);
 
     let states = server(&rig)
         .hub_post_states(will(proto::HubPostStatesRequest {

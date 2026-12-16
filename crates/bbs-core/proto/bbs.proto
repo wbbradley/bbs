@@ -187,15 +187,15 @@ service Bbs {
   // Read around a hit's cursor in the namespace whose answer held it.
   rpc FindContext(FindContextRequest) returns (FindContextResponse);
   // D134 (capability group-read.v1): Hub groups, read from their homes as
-  // this installation (the namespace's home requester), for people only:
-  // an agent caller is FAILED_PRECONDITION. Each answer is checked as Hub's
+  // this installation (the namespace's home requester), for people and
+  // agents alike: what a home shares is its policy. Each answer is checked as Hub's
   // groupread.CheckResult checks it; a namespace's or group's failure is
   // its outcome, never the call's.
   rpc HubGroups(HubGroupsRequest) returns (HubGroupsResponse);
   rpc HubGroup(HubGroupRequest) returns (HubGroupResponse);
   rpc HubGroupHistory(HubGroupHistoryRequest) returns (HubGroupHistoryResponse);
-  // Send to a Hub group as the caller or one of the caller's own agents,
-  // over the ordinary remote send path. The group's home checks the write
+  // Send to a Hub group as the caller or, for a person, one of their own
+  // agents, over the ordinary remote send path. The group's home checks the write
   // grant.
   rpc HubGroupPost(HubGroupPostRequest) returns (HubGroupPostResponse);
   // The send states of the caller's own Hub group posts.
@@ -1254,7 +1254,7 @@ message HubGroupSummary {
   string display_name = 2;
   string description = 3;
   uint32 member_count = 4;
-  repeated HubParty bbs_members = 5;  // the group's current members in this namespace
+  repeated HubParty bbs_members = 5;  // the group's current members in this namespace, if any
 }
 
 message HubGroupsRequest {

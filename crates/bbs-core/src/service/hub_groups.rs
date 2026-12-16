@@ -1,15 +1,16 @@
-//! D134: Hub groups for BBS people. BBS keeps no view of them: each call
-//! asks the groups' homes, as this installation (the namespace's home
-//! requester), through the integration that reaches them, as find does.
-//! Only people may call: BBS agents get no Hub-group tools, so an agent
-//! can't read groups it was never in.
+//! D134: Hub groups, for BBS people and agents. BBS keeps no view of them:
+//! each call asks the groups' homes, as this installation (the namespace's
+//! home requester), through the integration that reaches them, as find
+//! does. What a home shares is its own policy, so every caller sees the same
+//! groups; a person posts as themself or one of their agents, an agent only
+//! as itself.
 //!
 //! Planning runs here under the database lock; the server asks the
 //! adapters, then shapes each checked answer here for the web UI.
 
 use std::collections::HashMap;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
 
 use super::find::{Enrolled, RELAY_UNAVAILABLE};
@@ -35,21 +36,23 @@ fn bad(detail: impl Into<String>) -> anyhow::Error {
     InvalidRequest(detail.into()).into()
 }
 
-/// The caller, who must be a person.
-fn person(ctx: &Ctx) -> Result<db::Principal> {
-    let me = ctx.actor()?;
-    if me.kind != db::Kind::Human {
-        bail!("Hub groups are for people, in the web UI; agents have no Hub-group tools");
-    }
-    Ok(me)
+/// The caller: a person or an agent. Every caller sees the same groups.
+fn caller_of(ctx: &Ctx) -> Result<db::Principal> {
+    ctx.actor()
 }
 
-/// The caller's own Hub entities, the person's and each of their agents',
-/// each with the BBS name to post as.
+/// The entities the caller may post as, each with its BBS name: a person
+/// and each of their agents, or an agent itself.
 pub type Mine = HashMap<String, String>;
 
 fn mine(ctx: &Ctx, me: &db::Principal) -> Result<Mine> {
     let mut out = Mine::new();
+    if me.kind != db::Kind::Human {
+        if let Some(id) = db::native_entity_id(ctx.conn, EntityKind::Agent, me.id)? {
+            out.insert(id, me.name.clone());
+        }
+        return Ok(out);
+    }
     if let Some(id) = db::native_entity_id(ctx.conn, EntityKind::Human, me.id)? {
         out.insert(id, me.name.clone());
     }
@@ -277,7 +280,7 @@ pub fn groups_plan(
     enrolled: &Enrolled,
 ) -> Result<GroupsPlan> {
     with_ctx(conn, caller, |ctx| {
-        let me = person(ctx)?;
+        let me = caller_of(ctx)?;
         let local = db::namespace(ctx.conn)?;
         let mut response = proto::HubGroupsResponse::default();
         // (namespace, Hub page token, last group ID before it)
@@ -333,7 +336,7 @@ pub fn groups_plan(
                         &local,
                         &n,
                         Query::Groups(mp::GroupsQuery {
-                            member_namespace: Some(local.clone()),
+                            member_namespace: None,
                             page_token: token,
                         }),
                     );
@@ -467,7 +470,7 @@ fn group_plan(
     make: impl FnOnce(mp::EntityRef) -> Result<Query>,
 ) -> Result<GroupPlan> {
     with_ctx(conn, caller, |ctx| {
-        let me = person(ctx)?;
+        let me = caller_of(ctx)?;
         let local = db::namespace(ctx.conn)?;
         let g = group_ref(group, &local)?;
         let ns = g.namespace.clone();
@@ -679,7 +682,7 @@ impl Senders {
     }
 
     /// The senders to offer: those holding a grant when every page was
-    /// read; otherwise the person and all their agents, marked incomplete,
+    /// read; otherwise everything the caller may post as, marked incomplete,
     /// so the group's home decides.
     pub fn response(self, mine: &Mine, me: &str) -> proto::HubGroupResponse {
         let mut out = proto::HubGroupResponse::default();
@@ -710,12 +713,14 @@ pub fn post(
     req: proto::HubGroupPostRequest,
 ) -> Result<proto::HubGroupPostResponse> {
     with_ctx(conn, caller, |ctx| {
-        let me = person(ctx)?;
+        let me = caller_of(ctx)?;
         let local = db::namespace(ctx.conn)?;
         let g = group_ref(req.group.as_ref(), &local)?;
         super::validate_body(&req.body)?;
         let sender = if req.sender.is_empty() || req.sender.eq_ignore_ascii_case(&me.name) {
             me
+        } else if me.kind != db::Kind::Human {
+            return Err(bad("an agent posts only as itself"));
         } else {
             let Some(agent) = db::live_agent_by_name(ctx.conn, &req.sender)? else {
                 return Err(bad(format!("no live agent named {}", req.sender)));
@@ -760,7 +765,7 @@ pub fn post_states(
         return Err(bad(format!("at most {MAX_POST_STATES} message IDs")));
     }
     with_ctx(conn, caller, |ctx| {
-        let me = person(ctx)?;
+        let me = caller_of(ctx)?;
         let address = |kind, id| -> Result<Option<i64>> {
             Ok(ctx.conn.query_row(
                 &format!("SELECT {}", db::address_sql(kind, "?1")),
@@ -768,9 +773,14 @@ pub fn post_states(
                 |r| r.get(0),
             )?)
         };
-        let mut senders: Vec<i64> = address(EntityKind::Human, me.id)?.into_iter().collect();
-        for a in db::agent_summaries(ctx.conn, me.id)? {
-            senders.extend(address(EntityKind::Agent, a.agent_id)?);
+        let mut senders: Vec<i64> = Vec::new();
+        if me.kind == db::Kind::Human {
+            senders.extend(address(EntityKind::Human, me.id)?);
+            for a in db::agent_summaries(ctx.conn, me.id)? {
+                senders.extend(address(EntityKind::Agent, a.agent_id)?);
+            }
+        } else {
+            senders.extend(address(EntityKind::Agent, me.id)?);
         }
         if senders.is_empty() {
             return Ok(proto::HubPostStatesResponse::default());

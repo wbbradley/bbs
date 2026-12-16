@@ -10,11 +10,11 @@ under the new package version and its publication date.
 
 ### Added
 
-- The web UI's Groups page shows Hub groups (D134). It lists every Hub group a
-  BBS agent or person belongs to, by namespace, read from each group's home
-  when the page opens. A group's page shows its members, write grants and
+- The web UI's Groups page shows Hub groups (D134). It lists every Hub group each
+  enrolled home shares with this BBS, by namespace, read from each group's
+  home when the page opens. A group's page shows its members, write grants and
   history, and lets you post as yourself or one of your agents that holds a
-  write grant. People only; agents get no Hub-group tools. Needs a
+  write grant. Needs a
   `bbs-hub-adapter` with `group-read.v1`.
 - `bbs-hub-adapter` supports Hub group reads (D134, `group-read.v1`). It
   signs BBS's group queries as the `bbs` home and checks the answers. It

@@ -656,17 +656,17 @@ its own namespace; no other namespace is asked.
 **Hub groups (D134).** BBS's hello lists `group-read.v1`, and with an adapter
 that lists it too, BBS asks group queries through it as this installation,
 the namespace's home requester; it hosts no Hub groups and answers none. Five
-RPCs serve the web UI, for people only: an agent caller is refused, so an
-agent can't read groups it was never in. BBS keeps no view: every person sees
-the same groups, so each call asks the groups' homes, with Hub's 10 second
+RPCs serve people and agents alike. BBS asks with no filter of its own: what
+a home shares is its policy (Hub shares groups with a member in the
+requester's namespace). BBS keeps no view: every caller sees the same groups, so each call asks the groups' homes, with Hub's 10 second
 group deadline, as `Find` does, and each answer is checked as Hub's
 `groupread.CheckResult` checks it, also accepting the relay's codes; one that
 fails is `invalid_message`. Outcomes are find's (`group_not_exposed` is not
 exposed, `group_unsupported` unsupported, `home_offline` and
 `relay_unavailable` offline, `group_timeout` timed out, any other code
 error). `HubGroups` asks the next 8 namespaces the adapters list as enrolled,
-by name after `after`, without this one, at once, with `GroupsQuery
-{member_namespace: bbs}`, and says where to go on from (`next_after`); with a
+by name after `after`, without this one, at once, with an unfiltered
+`GroupsQuery`, and says where to go on from (`next_after`); with a
 namespace and page token it reads that namespace's next page only. Its page
 token carries the last group ID shown beside the home's token, so the next
 page is checked with Hub's `ListPages` without state kept here. An
@@ -678,7 +678,7 @@ hold a write grant, or, when it couldn't read every page, all of them, marked
 incomplete, so the group's home decides. `HubGroupHistory` reads one page of
 history; a record whose sender is on another home than the group's is marked
 reported (D127 rule 9). `HubGroupPost` sends to `ENTITY@NAMESPACE` as the
-caller or one of their own agents over `send_remote`, so the post is an
+caller or, for a person, one of their own agents over `send_remote`, so the post is an
 ordinary outgoing message with its handoff; `HubPostStates` reads the caller's
 own posts' handoff states, attempted shown as pending.
 

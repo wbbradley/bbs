@@ -1,6 +1,6 @@
-// D134: Hub groups that BBS entities belong to, read from the groups' homes
-// each time a page opens. BBS keeps no copy, and every person sees the same
-// groups.
+// D134: Hub groups the enrolled homes share with this BBS, read from the
+// groups' homes each time a page opens. BBS keeps no copy, and every person
+// sees the same groups.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { rpc } from "../api";
 import type { PageProps } from "../App";
@@ -161,7 +161,7 @@ export function HubGroupsSection() {
               {n.namespace}
               {note && <span className="faint"> · {note}</span>}
             </h3>
-            {!note && n.groups.length === 0 && <div className="faint">No groups with a BBS member.</div>}
+            {!note && n.groups.length === 0 && <div className="faint">No groups shared.</div>}
             <div className="cards">
               {n.groups.map((g) => (
                 <div
