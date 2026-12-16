@@ -864,7 +864,10 @@ verified find queries are answered by BBS and signed by the adapter, and
 BBS's finds of other namespaces are signed, sent and their answers verified,
 including their size and page bounds. A relay or BBS without `find.v1` is
 never sent a find frame; Hub's asker then hears `find_unsupported`, as it
-hears `home_offline` while BBS is away. `status` shows the relay
+hears `home_offline` while BBS is away. Group reads (D134, `group-read.v1`)
+are asked by the adapter as the `bbs` home and verified the same way; BBS
+hosts no Hub groups, so every group query for it is answered
+`group_not_exposed`. `status` shows the relay
 session, trusted namespaces, the catalog revision and the handoffs by state.
 
 `backup` copies the store named by the configuration to `--out` through

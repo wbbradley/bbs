@@ -3,7 +3,7 @@
 //! and its signed records, and BBS's integration stream,
 //! `bbs.integration.v1`. Modules mirror the proto packages so the generated
 //! cross-package paths resolve.
-#![allow(dead_code)]
+#![allow(dead_code, clippy::large_enum_variant)]
 
 pub mod msgproto {
     pub mod v1 {

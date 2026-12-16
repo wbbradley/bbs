@@ -319,3 +319,123 @@ message FindContextResult {
   string error_code = 5;
   string detail = 6;
 }
+
+// ---- Group reads (D134; capability group-read.v1) ----
+
+// A home asking as itself, with no entity. Only group queries take it. The
+// asking installation signs with a HOST_NAMESPACE credential for this
+// namespace.
+message HomeRequester {
+  string namespace = 1;
+}
+
+// The payload of a group-query record. msgproto sets no rule on which
+// groups a home discloses: the destination applies its own policy, again on
+// every page, and answers not_found for any group it won't disclose.
+message GroupQuery {
+  string query_id = 1;
+  HomeRequester requester = 2;
+  string namespace = 3; // The destination home.
+  int64 deadline_unix_micros = 4; // Required; at most 30 seconds ahead.
+  // Exactly one. An encoded GroupQuery is at most 1 KiB.
+  oneof query {
+    GroupsQuery groups = 5;
+    GroupInfoQuery info = 6;
+    GroupHistoryQuery history = 7;
+  }
+}
+
+// The groups the destination hosts that its policy discloses to the
+// requester, in group ID order.
+message GroupsQuery {
+  // Only groups with a current member in this namespace. It only narrows
+  // the answer; a home never ignores it.
+  optional string member_namespace = 1;
+  // At most 256 bytes. A keyset cursor, bound to the query, the requester's
+  // namespace and the filter; otherwise invalid_cursor.
+  bytes page_token = 2;
+}
+
+// A group's descriptor, members and write grants.
+message GroupInfoQuery {
+  EntityRef group = 1; // In the GroupQuery's namespace.
+  bytes page_token = 2; // As GroupsQuery's, also bound to the group.
+}
+
+// What was sent to a group, notices included, newest first, as far back as
+// the destination's policy allows. A page without next_page_token is the
+// oldest the requester may see; it says nothing of older messages.
+message GroupHistoryQuery {
+  EntityRef group = 1; // In the GroupQuery's namespace.
+  uint32 page_size = 2; // 0: 10. At most 50.
+  bytes page_token = 3; // As GroupInfoQuery's.
+}
+
+// A member of a group, a holder of a write grant on it, or both.
+message GroupParty {
+  EntityRef entity = 1;
+  bool member = 2;
+  // An explicit grant, not effective permission: a group home's own people
+  // may write without one (D127).
+  bool write = 3;
+}
+
+message GroupSummary {
+  EntityDescriptor group = 1;
+  uint32 member_count = 2;
+  // The requester namespace's current members, with their write grants.
+  // Empty when it has none.
+  repeated GroupParty requester_members = 3;
+}
+
+message GroupList {
+  repeated GroupSummary groups = 1; // At most 50, in group ID order.
+}
+
+message GroupInfo {
+  EntityDescriptor group = 1; // On the first page only.
+  // At most 200 per page, in (namespace, entity) order; at most 256 members
+  // and 256 grants in all, and in order across pages too, which a
+  // requester checks as it follows them.
+  repeated GroupParty parties = 2;
+}
+
+message GroupHistoryRecord {
+  MessageRef id = 1;
+  int64 authored_at_unix_micros = 2;
+  // As the group's home records it. For a notice it is the group itself,
+  // as GroupCopy's is.
+  AddressRef original_sender = 3;
+  string content_type = 4;
+  bytes body = 5; // Never cut; at most 64 KiB.
+  MessageRef in_reply_to = 6;
+  // Kept for D133's ThreadRef until threads ship.
+  reserved 7;
+  reserved "thread";
+}
+
+message GroupHistory {
+  repeated GroupHistoryRecord records = 1; // Newest first.
+}
+
+// What a home answers a GroupQuery. Its GroupAnswer payload is at most
+// 96 KiB; one record always fits a page alone.
+message GroupResult {
+  string query_id = 1;
+  // Exactly one of a result, of the query's kind, or error_code.
+  oneof result {
+    GroupList groups = 2;
+    GroupInfo info = 3;
+    GroupHistory history = 4;
+  }
+  // Set whenever more may exist; empty is the end. At most 256 bytes. A
+  // page with a token has at least one group, party or record, unlike
+  // find's, so a token always names the last entry returned. A home that
+  // can't reach its first entry by the deadline doesn't answer.
+  bytes next_page_token = 5;
+  // A closed set: group_not_exposed, not_found, invalid_argument,
+  // invalid_cursor or storage_unavailable. Never not_found for a
+  // GroupsQuery: a home that discloses nothing answers an empty list.
+  string error_code = 6;
+  string detail = 7;
+}

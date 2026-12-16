@@ -1052,6 +1052,13 @@ impl Session {
                     ));
                 }
                 Some(In::Hello(_)) => return Err(Status::invalid_argument("repeated hello")),
+                // This server's hello doesn't list group-read.v1, so it
+                // never asks a group query.
+                Some(In::RemoteGroupResult(_)) => {
+                    return Err(Status::invalid_argument(
+                        "a group result, but this server asked no group query",
+                    ));
+                }
                 Some(In::Incoming(offer)) => {
                     let result = call(&self.state, move |conn| {
                         Ok(integration::import(conn, &id, &offer))

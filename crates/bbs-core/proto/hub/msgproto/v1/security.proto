@@ -15,6 +15,8 @@ enum RecordKind {
   RECORD_KIND_FIND_ANSWER = 8;
   RECORD_KIND_FIND_CONTEXT_QUERY = 9;
   RECORD_KIND_FIND_CONTEXT_ANSWER = 10;
+  RECORD_KIND_GROUP_QUERY = 11;         // D134
+  RECORD_KIND_GROUP_ANSWER = 12;
 }
 
 message SignedRecord {
@@ -29,7 +31,8 @@ enum InstallationPermission {
   INSTALLATION_PERMISSION_UNSPECIFIED = 0;
   // Assert senders and directory requesters within this namespace.
   INSTALLATION_PERMISSION_ASSERT_SENDERS = 1;
-  // Register the namespace home route and answer its directory queries.
+  // Register the namespace home route, answer its directory queries, and
+  // ask and answer group queries as the home (D134).
   INSTALLATION_PERMISSION_HOST_NAMESPACE = 2;
 }
 

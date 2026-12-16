@@ -112,6 +112,10 @@ message FederationFrame {
     FederatedFindContextQuery find_context_query = 16;
     FederatedFindContextAnswer find_context_answer = 17;
     FindUnavailable find_unavailable = 18;
+    // D134; only to peers whose PeerHello lists group-read.v1.
+    FederatedGroupQuery group_query = 19;
+    FederatedGroupAnswer group_answer = 20;
+    GroupUnavailable group_unavailable = 21;
   }
 }
 
@@ -147,5 +151,31 @@ message FederatedFindContextAnswer {
 message FindUnavailable {
   string query_id = 1;
   string error_code = 2; // For example find_unsupported, home_offline.
+  string detail = 3;
+}
+
+// ---- Group reads (D134) ----
+
+message GroupAnswer {
+  bytes query_record_hash = 1; // SHA-256 of framed signed query input.
+  string namespace = 2; // The GroupQuery's namespace.
+  GroupResult result = 3;
+}
+message FederatedGroupQuery {
+  SignedRecord query = 1; // Payload: GroupQuery.
+  SignedRecord credential = 2; // HOST_NAMESPACE for requester.namespace.
+}
+message FederatedGroupAnswer {
+  SignedRecord answer = 1; // Payload: GroupAnswer.
+  SignedRecord credential = 2; // HOST_NAMESPACE for the query's namespace.
+}
+// From a relay. Never a home's refusal: a requester reports it by its code
+// and never as group_not_exposed or not_found. Codes: namespace_unknown,
+// home_offline, group_unsupported, queue_full, invalid_signature,
+// invalid_credential, key_revoked, route_not_authorized, invalid_message,
+// frame_too_large. A requester reports any other code as an error.
+message GroupUnavailable {
+  string query_id = 1;
+  string error_code = 2;
   string detail = 3;
 }
