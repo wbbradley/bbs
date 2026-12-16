@@ -6,6 +6,7 @@ import { MicButton } from "../components/Dictation";
 import { PageHeader } from "../components/PageHeader";
 import { navigate, paths } from "../router";
 import { useBoard } from "../store";
+import { HubGroupsSection } from "./HubGroups";
 
 export function GroupsPage({ openNav }: PageProps) {
   const board = useBoard();
@@ -41,6 +42,7 @@ export function GroupsPage({ openNav }: PageProps) {
             })}
           </div>
         )}
+        <HubGroupsSection />
       </div>
       {creating && <CreateGroup onClose={() => setCreating(false)} />}
     </>
