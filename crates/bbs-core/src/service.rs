@@ -1857,10 +1857,7 @@ fn send_to_mailbox(
     body: &str,
 ) -> Result<proto::SendResponse> {
     if me.kind != db::Kind::Agent {
-        return Err(integration::InvalidRequest(
-            "a human sends from a reply mailbox with `mailbox`, not to one".into(),
-        )
-        .into());
+        return Err(human_to_mailbox());
     }
     if !is_mailbox_id(mailbox) {
         return Err(integration::InvalidRequest(format!(
@@ -1871,18 +1868,45 @@ fn send_to_mailbox(
     let Some(human) = db::find_human(ctx.conn, name)? else {
         bail!("no such human: {name}; only humans have reply mailboxes");
     };
+    let unused = format!(
+        "{}#{mailbox} has no mail; send only to a mailbox already in use",
+        human.name
+    );
+    send_to_used_mailbox(ctx, me, human, mailbox, body, unused)
+}
+
+/// An agent's send to `human`'s reply mailbox `mailbox`, by name or by
+/// canonical address: only to one already in use, so a mistyped ID opens no
+/// mailbox nobody watches. `unused` is the caller's refusal when it is not.
+fn send_to_used_mailbox(
+    ctx: &Ctx,
+    me: &db::Principal,
+    human: db::Principal,
+    mailbox: &str,
+    body: &str,
+    unused: String,
+) -> Result<proto::SendResponse> {
+    if me.kind != db::Kind::Agent {
+        return Err(human_to_mailbox());
+    }
     if !db::mailbox_used(ctx.conn, human.id, mailbox)? {
-        bail!(
-            "{}#{mailbox} has no mail; send only to a mailbox already in use",
-            human.name
-        );
+        bail!(unused);
     }
     send_direct(ctx, (me, ""), (human, mailbox), body, None)
 }
 
+fn human_to_mailbox() -> anyhow::Error {
+    integration::InvalidRequest(
+        "a human sends from a reply mailbox with `mailbox`, not to one".into(),
+    )
+    .into()
+}
+
 /// Send to `id:{reference}`, parsed as `address`, which names an entity of
 /// this installation: a human or agent, found by its entity ID ignoring case
-/// (local-ids.v1). The response names it by its exact canonical address.
+/// (local-ids.v1). The response names it by its exact canonical address. A
+/// run, `#RUN`, is a human's reply mailbox, under the same rules as an
+/// agent's send to `NAME#MAILBOX`.
 fn send_local_id(
     ctx: &Ctx,
     me: &db::Principal,
@@ -1890,9 +1914,6 @@ fn send_local_id(
     address: &entity::RemoteAddress,
     body: &str,
 ) -> Result<proto::SendResponse> {
-    if address.run.is_some() {
-        bail!("id:{reference} names a run, but this installation's addresses have none");
-    }
     let target = &address.address;
     let Some(found) = db::local_entity(ctx.conn, &target.entity.entity_id, &target.address_id)?
     else {
@@ -1904,16 +1925,26 @@ fn send_local_id(
     if !found.active {
         bail!("id:{reference} is offline (retired)");
     }
+    let run = address.run.as_deref().unwrap_or("");
     let to = entity::remote_display(
         &target.entity.namespace,
         &found.entity_id,
         &target.address_id,
-        "",
+        run,
     );
-    Ok(proto::SendResponse {
-        to,
-        ..send_direct(ctx, (me, ""), (principal, ""), body, None)?
-    })
+    let sent = if run.is_empty() {
+        send_direct(ctx, (me, ""), (principal, ""), body, None)?
+    } else {
+        // An agent's refusals of a run say "names a run", which callers match.
+        if principal.kind != db::Kind::Human {
+            bail!("id:{reference} names a run, but only a human's reply mailbox is one");
+        }
+        let unused = format!(
+            "id:{reference} names a run that has no mail; send only to a mailbox already in use"
+        );
+        send_to_used_mailbox(ctx, me, principal, run, body, unused)?
+    };
+    Ok(proto::SendResponse { to, ..sent })
 }
 
 /// Reply to message `id`, which must have been delivered to `me`: to its
@@ -3839,9 +3870,7 @@ mod tests {
         );
         assert_eq!(
             refused(&mut conn, &will, format!("id:will/Mateo@{ns}#r1")),
-            format!(
-                "id:will/Mateo@{ns}#r1 names a run, but this installation's addresses have none"
-            )
+            format!("id:will/Mateo@{ns}#r1 names a run, but only a human's reply mailbox is one")
         );
         assert_eq!(
             refused(&mut conn, &will, format!("id:will/Nobody@{ns}")),
@@ -7641,6 +7670,43 @@ mod tests {
         );
         assert_eq!(
             invalid(say_to(&mut conn, &will, &format!("will#{mb}")).unwrap_err()),
+            "a human sends from a reply mailbox with `mailbox`, not to one"
+        );
+    }
+
+    #[test]
+    fn an_agent_sends_to_a_mailbox_by_its_canonical_address() {
+        let (mut conn, will, [mateo, zed, _]) = board();
+        let ns = db::namespace(&conn).unwrap();
+        let mb = mailbox_send(&mut conn, &will, "Zed", None)
+            .unwrap()
+            .mailbox
+            .unwrap();
+        // `id:ENTITY@NS#RUN` is Hub's form of `will#MAILBOX`, whatever the case.
+        let r = say_to(&mut conn, &mateo, &format!("id:WILL@{ns}#{mb}")).unwrap();
+        assert_eq!(r.to, format!("id:will@{ns}#{mb}"));
+        assert!(r.id.is_some() && r.recipients.is_none());
+        let got = mailbox_read(&mut conn, &will, &mb);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].from_name, "Mateo");
+        assert!(inbox(&mut conn, &will).iter().all(|m| m.body != "hello"));
+
+        let err = |conn: &mut Connection, from: &Caller, to: String| {
+            format!("{:#}", say_to(conn, from, &to).unwrap_err())
+        };
+        assert_eq!(
+            err(&mut conn, &zed, format!("id:will@{ns}#mb-typo")),
+            format!(
+                "id:will@{ns}#mb-typo names a run that has no mail; send only to a mailbox \
+                 already in use"
+            )
+        );
+        assert_eq!(
+            err(&mut conn, &zed, format!("id:will/Mateo@{ns}#{mb}")),
+            format!("id:will/Mateo@{ns}#{mb} names a run, but only a human's reply mailbox is one")
+        );
+        assert_eq!(
+            invalid(say_to(&mut conn, &will, &format!("id:will@{ns}#{mb}")).unwrap_err()),
             "a human sends from a reply mailbox with `mailbox`, not to one"
         );
     }
