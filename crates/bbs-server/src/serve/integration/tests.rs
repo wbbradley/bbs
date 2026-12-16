@@ -18,6 +18,7 @@ use crate::service::{self, Caller};
 use crate::{db, proto};
 use bbs_core::hub_proto::msgproto_v1 as mp;
 use pb::integration_client::IntegrationClient;
+use proto::bbs_server::Bbs as _;
 
 const WAIT: Duration = Duration::from_secs(5);
 const QUIET: Duration = Duration::from_millis(300);
@@ -257,7 +258,10 @@ impl Rig {
         assert_eq!(hello.integration_id, id);
         assert_eq!(hello.protocol_major, 1);
         assert_eq!(hello.namespace, "bbs");
-        assert_eq!(hello.capabilities, ["find.v1", "namespaces.v1"]);
+        assert_eq!(
+            hello.capabilities,
+            ["find.v1", "namespaces.v1", "group-read.v1"]
+        );
         let Out::Published(catalog) = adapter.next().await.unwrap() else {
             panic!("expected the catalog");
         };
@@ -4508,4 +4512,528 @@ fn find_hello_without_namespaces(id: &str) -> pb::AdapterHello {
         capabilities: vec!["find.v1".into()],
         ..hello(id)
     }
+}
+
+// ---- Hub groups (D134) ------------------------------------------------------
+
+fn group_hello(id: &str) -> pb::AdapterHello {
+    pb::AdapterHello {
+        capabilities: vec![
+            "find.v1".into(),
+            "namespaces.v1".into(),
+            "group-read.v1".into(),
+        ],
+        ..hello(id)
+    }
+}
+
+impl Rig {
+    /// Connect as `hub` with group-read.v1.
+    async fn connect_groups(&self) -> Adapter {
+        let adapter = self
+            .connect_with(&self.token, group_hello("hub"))
+            .await
+            .unwrap();
+        Self::greeted(adapter, "hub").await.0
+    }
+}
+
+/// A web-style request, as `who` (a human name, or an agent's token).
+fn as_who<T>(message: T, who: &str, token: Option<&str>) -> Request<T> {
+    let mut req = Request::new(message);
+    let m = req.metadata_mut();
+    m.insert(
+        "bbs-protocol-epoch",
+        bbs_core::protocol::EPOCH.to_string().parse().unwrap(),
+    );
+    m.insert(
+        "bbs-client-version",
+        bbs_core::release::VERSION.parse().unwrap(),
+    );
+    match token {
+        Some(t) => m.insert("bbs-token", t.parse().unwrap()),
+        None => m.insert("bbs-human", who.parse().unwrap()),
+    };
+    req
+}
+
+fn will<T>(message: T) -> Request<T> {
+    as_who(message, "will", None)
+}
+
+fn server(rig: &Rig) -> super::super::Server {
+    super::super::Server(rig.state.clone())
+}
+
+/// The next group query the adapter is asked, skipping catalogs.
+async fn remote_group_query(adapter: &mut Adapter) -> mp::GroupQuery {
+    loop {
+        match adapter.next().await.unwrap() {
+            Out::RemoteGroupQuery(q) => return q,
+            Out::Published(_) => {}
+            other => panic!("expected a remote group query, got {other:?}"),
+        }
+    }
+}
+
+fn hub_group(ns: &str, id: &str) -> mp::EntityDescriptor {
+    mp::EntityDescriptor {
+        entity: Some(mp::EntityRef {
+            namespace: ns.into(),
+            entity_id: id.into(),
+        }),
+        kind: "group".into(),
+        display_name: id.to_uppercase(),
+        ..Default::default()
+    }
+}
+
+fn scout_party(write: bool) -> mp::GroupParty {
+    mp::GroupParty {
+        entity: Some(mp::EntityRef {
+            namespace: "bbs".into(),
+            entity_id: "will/scout".into(),
+        }),
+        member: true,
+        write,
+    }
+}
+
+fn group_list(q: &mp::GroupQuery, ids: &[&str], token: &[u8]) -> mp::GroupResult {
+    mp::GroupResult {
+        query_id: q.query_id.clone(),
+        result: Some(mp::group_result::Result::Groups(mp::GroupList {
+            groups: ids
+                .iter()
+                .map(|id| mp::GroupSummary {
+                    group: Some(hub_group(&q.namespace, id)),
+                    member_count: 3,
+                    requester_members: vec![scout_party(true)],
+                })
+                .collect(),
+        })),
+        next_page_token: token.to_vec(),
+        ..Default::default()
+    }
+}
+
+fn group_outcomes(r: &proto::HubGroupsResponse) -> Vec<String> {
+    r.namespaces
+        .iter()
+        .map(|n| {
+            let o = format!("{:?}", n.outcome());
+            if n.error_code.is_empty() {
+                format!("{}={o}", n.namespace)
+            } else {
+                format!("{}={o}({})", n.namespace, n.error_code)
+            }
+        })
+        .collect()
+}
+
+/// The enrolled namespaces are asked at once as this home, for groups with
+/// a member here; each answer is checked and becomes that namespace's
+/// outcome, and a next page is checked against the last group before it.
+#[tokio::test]
+async fn hub_groups_asks_enrolled_namespaces_as_this_home() {
+    let rig = Rig::new().await;
+    let mut adapter = rig.connect_groups().await;
+    adapter.enroll(&["thmtz", "hub", "bbs"]).await;
+    let srv = server(&rig);
+    let asked = tokio::spawn(async move {
+        srv.hub_groups(will(proto::HubGroupsRequest::default()))
+            .await
+            .map(|r| r.into_inner())
+    });
+    let mut qs = vec![
+        remote_group_query(&mut adapter).await,
+        remote_group_query(&mut adapter).await,
+    ];
+    qs.sort_by(|a, b| a.namespace.cmp(&b.namespace));
+    for q in &qs {
+        assert_eq!(q.requester.as_ref().unwrap().namespace, "bbs");
+        let Some(mp::group_query::Query::Groups(g)) = &q.query else {
+            panic!("a groups query");
+        };
+        assert_eq!(g.member_namespace.as_deref(), Some("bbs"));
+        let left = q.deadline_unix_micros - Utc::now().timestamp_micros();
+        assert!((9_000_000..=10_000_000).contains(&left), "{left}");
+    }
+    adapter
+        .send(In::RemoteGroupResult(group_list(
+            &qs[0],
+            &["dev", "ops"],
+            b"t1",
+        )))
+        .await;
+    adapter
+        .send(In::RemoteGroupResult(mp::GroupResult {
+            query_id: qs[1].query_id.clone(),
+            error_code: "group_not_exposed".into(),
+            ..Default::default()
+        }))
+        .await;
+    let r = asked.await.unwrap().unwrap();
+    assert_eq!(
+        group_outcomes(&r),
+        ["hub=More", "thmtz=NotExposed(group_not_exposed)"]
+    );
+    assert!(r.next_after.is_empty());
+    let hub = &r.namespaces[0];
+    assert_eq!(hub.groups.len(), 2);
+    assert_eq!(hub.groups[1].display_name, "OPS");
+    let scout = &hub.groups[1].bbs_members[0];
+    assert_eq!((scout.sender.as_str(), scout.write), ("scout", true));
+    assert!(
+        hub.next_page_token.starts_with("ops."),
+        "{}",
+        hub.next_page_token
+    );
+
+    // The next page carries the home's token, and must go past ops.
+    let srv = server(&rig);
+    let token = hub.next_page_token.clone();
+    let asked = tokio::spawn(async move {
+        srv.hub_groups(will(proto::HubGroupsRequest {
+            namespace: "hub".into(),
+            page_token: token,
+            ..Default::default()
+        }))
+        .await
+        .map(|r| r.into_inner())
+    });
+    let q = remote_group_query(&mut adapter).await;
+    let Some(mp::group_query::Query::Groups(g)) = &q.query else {
+        panic!("a groups query");
+    };
+    assert_eq!(g.page_token, b"t1");
+    adapter
+        .send(In::RemoteGroupResult(group_list(&q, &["aaa"], b"")))
+        .await;
+    let r = asked.await.unwrap().unwrap();
+    assert_eq!(group_outcomes(&r), ["hub=Error(invalid_message)"]);
+    assert!(
+        r.namespaces[0].detail.contains("across pages"),
+        "{:?}",
+        r.namespaces[0]
+    );
+    assert_eq!(waiting(&rig), 0, "no waiter is left behind");
+}
+
+/// Past 8 enrolled namespaces, the call says where to go on from.
+#[tokio::test]
+async fn hub_groups_asks_eight_at_a_time() {
+    let rig = Rig::new().await;
+    let mut adapter = rig.connect_groups().await;
+    let names: Vec<String> = (0..10).map(|i| format!("ns{i:02}")).collect();
+    adapter
+        .enroll(&names.iter().map(String::as_str).collect::<Vec<_>>())
+        .await;
+    let srv = server(&rig);
+    let asked = tokio::spawn(async move {
+        srv.hub_groups(will(proto::HubGroupsRequest::default()))
+            .await
+            .map(|r| r.into_inner())
+    });
+    for _ in 0..8 {
+        let q = remote_group_query(&mut adapter).await;
+        adapter
+            .send(In::RemoteGroupResult(group_list(&q, &[], b"")))
+            .await;
+    }
+    let r = asked.await.unwrap().unwrap();
+    assert_eq!(r.namespaces.len(), 8);
+    assert_eq!(r.next_after, "ns07");
+    let srv = server(&rig);
+    let asked = tokio::spawn(async move {
+        srv.hub_groups(will(proto::HubGroupsRequest {
+            after: "ns07".into(),
+            ..Default::default()
+        }))
+        .await
+        .map(|r| r.into_inner())
+    });
+    for _ in 0..2 {
+        let q = remote_group_query(&mut adapter).await;
+        adapter
+            .send(In::RemoteGroupResult(group_list(&q, &[], b"")))
+            .await;
+    }
+    let r = asked.await.unwrap().unwrap();
+    assert_eq!(group_outcomes(&r), ["ns08=Complete", "ns09=Complete"]);
+    assert!(r.next_after.is_empty());
+}
+
+/// Hub groups are for people: an agent is refused. An adapter without
+/// group-read.v1 is unsupported, and no enrolled list is reported.
+#[tokio::test]
+async fn hub_groups_need_a_person_and_group_read() {
+    let rig = Rig::new().await;
+    let err = server(&rig)
+        .hub_groups(as_who(
+            proto::HubGroupsRequest::default(),
+            "",
+            Some(&rig.agent),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err:?}");
+    let err = server(&rig)
+        .hub_group_post(as_who(
+            proto::HubGroupPostRequest::default(),
+            "",
+            Some(&rig.agent),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err:?}");
+
+    let mut adapter = rig.connect_find().await;
+    let r = server(&rig)
+        .hub_groups(will(proto::HubGroupsRequest::default()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(r.namespaces.is_empty());
+    assert_eq!(r.enrolled_unknown, ["hub"]);
+    adapter.enroll(&["thmtz"]).await;
+    let r = server(&rig)
+        .hub_groups(will(proto::HubGroupsRequest::default()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(group_outcomes(&r), ["thmtz=Unsupported(group_unsupported)"]);
+    assert!(r.enrolled_unknown.is_empty());
+}
+
+fn ops_ref() -> proto::HubEntity {
+    proto::HubEntity {
+        namespace: "hub".into(),
+        entity_id: "ops".into(),
+    }
+}
+
+/// A group page, its history, and who the caller may post as.
+#[tokio::test]
+async fn a_hub_group_page_reads_info_history_and_senders() {
+    let rig = Rig::new().await;
+    let mut adapter = rig.connect_groups().await;
+    adapter.enroll(&["hub"]).await;
+
+    let srv = server(&rig);
+    let asked = tokio::spawn(async move {
+        srv.hub_group(will(proto::HubGroupRequest {
+            group: Some(ops_ref()),
+            ..Default::default()
+        }))
+        .await
+        .map(|r| r.into_inner())
+    });
+    let q = remote_group_query(&mut adapter).await;
+    let info = |q: &mp::GroupQuery, first: bool, parties: Vec<mp::GroupParty>, token: &[u8]| {
+        mp::GroupResult {
+            query_id: q.query_id.clone(),
+            result: Some(mp::group_result::Result::Info(mp::GroupInfo {
+                group: first.then(|| hub_group("hub", "ops")),
+                parties,
+            })),
+            next_page_token: token.to_vec(),
+            ..Default::default()
+        }
+    };
+    let ada = mp::GroupParty {
+        entity: Some(mp::EntityRef {
+            namespace: "hub".into(),
+            entity_id: "ada".into(),
+        }),
+        member: true,
+        write: false,
+    };
+    adapter
+        .send(In::RemoteGroupResult(info(
+            &q,
+            true,
+            vec![scout_party(true)],
+            b"p2",
+        )))
+        .await;
+    let r = asked.await.unwrap().unwrap();
+    assert_eq!(r.outcome(), proto::FindOutcome::More);
+    assert_eq!(r.group.as_ref().unwrap().display_name, "OPS");
+    assert_eq!(r.parties[0].sender, "scout");
+    assert_eq!(r.next_page_token, "cDI");
+
+    // Senders: every page read, then only those holding a grant.
+    let srv = server(&rig);
+    let asked = tokio::spawn(async move {
+        srv.hub_group(will(proto::HubGroupRequest {
+            group: Some(ops_ref()),
+            senders: true,
+            ..Default::default()
+        }))
+        .await
+        .map(|r| r.into_inner())
+    });
+    let q = remote_group_query(&mut adapter).await;
+    adapter
+        .send(In::RemoteGroupResult(info(
+            &q,
+            true,
+            vec![scout_party(true)],
+            b"p2",
+        )))
+        .await;
+    let q2 = remote_group_query(&mut adapter).await;
+    assert_eq!(
+        q2.deadline_unix_micros, q.deadline_unix_micros,
+        "one budget"
+    );
+    adapter
+        .send(In::RemoteGroupResult(info(&q2, false, vec![ada], b"")))
+        .await;
+    let r = asked.await.unwrap().unwrap();
+    assert_eq!(
+        (r.senders.clone(), r.senders_complete),
+        (vec!["scout".to_string()], true)
+    );
+
+    // A home that pages past 3: every sender, marked incomplete.
+    let srv = server(&rig);
+    let asked = tokio::spawn(async move {
+        srv.hub_group(will(proto::HubGroupRequest {
+            group: Some(ops_ref()),
+            senders: true,
+            ..Default::default()
+        }))
+        .await
+        .map(|r| r.into_inner())
+    });
+    let mut first = true;
+    for i in 0..3 {
+        let q = remote_group_query(&mut adapter).await;
+        let p = mp::GroupParty {
+            entity: Some(mp::EntityRef {
+                namespace: "hub".into(),
+                entity_id: format!("p{i}"),
+            }),
+            member: true,
+            write: false,
+        };
+        adapter
+            .send(In::RemoteGroupResult(info(&q, first, vec![p], b"more")))
+            .await;
+        first = false;
+    }
+    let r = asked.await.unwrap().unwrap();
+    assert_eq!(r.senders, ["will", "scout"]);
+    assert!(!r.senders_complete);
+
+    // History: a sender from another home than the group's is reported.
+    let srv = server(&rig);
+    let asked = tokio::spawn(async move {
+        srv.hub_group_history(will(proto::HubGroupHistoryRequest {
+            group: Some(ops_ref()),
+            ..Default::default()
+        }))
+        .await
+        .map(|r| r.into_inner())
+    });
+    let q = remote_group_query(&mut adapter).await;
+    let record = |id: &str, ns: &str, entity: &str| mp::GroupHistoryRecord {
+        id: Some(mp::MessageRef {
+            namespace: "hub".into(),
+            message_id: id.into(),
+        }),
+        authored_at_unix_micros: 1,
+        original_sender: Some(mp::AddressRef {
+            entity: Some(mp::EntityRef {
+                namespace: ns.into(),
+                entity_id: entity.into(),
+            }),
+            address_id: "native".into(),
+            run_id: None,
+        }),
+        content_type: "text/plain; charset=utf-8".into(),
+        body: b"hello".to_vec(),
+        in_reply_to: None,
+    };
+    adapter
+        .send(In::RemoteGroupResult(mp::GroupResult {
+            query_id: q.query_id.clone(),
+            result: Some(mp::group_result::Result::History(mp::GroupHistory {
+                records: vec![record("m2", "thmtz", "joey"), record("m1", "hub", "ada")],
+            })),
+            ..Default::default()
+        }))
+        .await;
+    let r = asked.await.unwrap().unwrap();
+    assert_eq!(r.outcome(), proto::FindOutcome::Complete);
+    let reported: Vec<_> = r
+        .records
+        .iter()
+        .map(|r| (r.body.as_str(), r.reported))
+        .collect();
+    assert_eq!(reported, [("hello", true), ("hello", false)]);
+
+    // A group in this namespace is no Hub group.
+    let err = server(&rig)
+        .hub_group(will(proto::HubGroupRequest {
+            group: Some(proto::HubEntity {
+                namespace: "bbs".into(),
+                entity_id: "ops".into(),
+            }),
+            ..Default::default()
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), tonic::Code::InvalidArgument);
+    assert_eq!(waiting(&rig), 0, "no waiter is left behind");
+}
+
+/// A post goes over the ordinary send path as the person or one of their
+/// own agents, and its send state can be read back by them alone.
+#[tokio::test]
+async fn hub_group_posts_go_as_the_person_or_their_agent() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    let post = |sender: &str| {
+        will(proto::HubGroupPostRequest {
+            group: Some(ops_ref()),
+            sender: sender.into(),
+            body: "hello, ops".into(),
+        })
+    };
+    let r = server(&rig)
+        .hub_group_post(post("scout"))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(r.state, "pending");
+    let from_will = server(&rig)
+        .hub_group_post(post(""))
+        .await
+        .unwrap()
+        .into_inner();
+    let err = server(&rig)
+        .hub_group_post(post("nobody"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err:?}");
+
+    let states = server(&rig)
+        .hub_post_states(will(proto::HubPostStatesRequest {
+            message_ids: vec![r.message_id, from_will.message_id, 999_999],
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    let got: Vec<_> = states
+        .states
+        .iter()
+        .map(|s| (s.message_id, s.state.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [(r.message_id, "pending"), (from_will.message_id, "pending")]
+    );
 }

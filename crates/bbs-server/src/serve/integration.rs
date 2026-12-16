@@ -84,6 +84,7 @@ enum Answer {
     Directory(mp::DirectoryResult),
     Find(mp::FindResult),
     Context(mp::FindContextResult),
+    Group(mp::GroupResult),
 }
 
 /// An open stream, as the server reaches it.
@@ -97,6 +98,8 @@ pub(super) struct Link {
     /// Whether the adapter's hello lists find.v1 (D130): find frames are
     /// never sent to one without it.
     find: bool,
+    /// Whether the adapter's hello lists group-read.v1 (D134), likewise.
+    group: bool,
     /// Whether the adapter's hello lists namespaces.v1: without it, no
     /// enrolled list will come.
     namespaces: bool,
@@ -191,6 +194,7 @@ pub(super) async fn remote_directory(
         query_id: query.query_id.clone(),
         caller: requester_id(query.requester.as_ref()),
         find: false,
+        group: false,
     };
     match ask
         .ask(
@@ -253,6 +257,7 @@ pub(super) async fn remote_find(
         query_id: qid.clone(),
         caller: requester_id(q.requester.as_ref()),
         find: true,
+        group: false,
     };
     let deadline = find_deadline(q.deadline_unix_micros);
     let failed = |code: String, detail: String| mp::FindResult {
@@ -290,6 +295,7 @@ pub(super) async fn remote_find_context(
         query_id: qid.clone(),
         caller: requester_id(q.requester.as_ref()),
         find: true,
+        group: false,
     };
     let deadline = find_deadline(q.deadline_unix_micros);
     let failed = |code: String, detail: String| mp::FindContextResult {
@@ -314,6 +320,50 @@ pub(super) async fn remote_find_context(
     }
 }
 
+/// Ask `integration`'s adapter a group query (D134) for another namespace,
+/// for `caller` (a person's name, for the per-caller bound), and wait for its
+/// answer, unchecked: the caller checks it against `q`. Every failure is a
+/// result with an error code: `group_unsupported` when the adapter lacks
+/// group-read.v1, `relay_unavailable` when it is not connected,
+/// `group_timeout` when it does not answer in time.
+pub(super) async fn remote_group(
+    state: &State,
+    integration: &str,
+    caller: &str,
+    q: mp::GroupQuery,
+) -> mp::GroupResult {
+    let qid = q.query_id.clone();
+    let ask = Asking {
+        what: "remote group",
+        timeout_code: bbs_core::groupread::TIMEOUT,
+        query_id: qid.clone(),
+        caller: caller.to_string(),
+        find: false,
+        group: true,
+    };
+    let deadline = find_deadline(q.deadline_unix_micros);
+    let failed = |code: String, detail: String| mp::GroupResult {
+        query_id: qid.clone(),
+        error_code: code,
+        detail,
+        ..Default::default()
+    };
+    match ask
+        .ask(state, integration, deadline, Out::RemoteGroupQuery(q))
+        .await
+    {
+        Ok(Answer::Group(r)) => r,
+        Ok(_) => failed(
+            "invalid_message".into(),
+            format!("integration {integration}'s adapter answered with another kind of result"),
+        ),
+        Err(s) => {
+            let (code, detail) = split_status(&s);
+            failed(code, detail)
+        }
+    }
+}
+
 /// One remote query to ask an integration's adapter.
 struct Asking {
     /// What the query is, for messages: "remote directory", "remote find".
@@ -325,6 +375,8 @@ struct Asking {
     caller: String,
     /// Whether the adapter must list find.v1.
     find: bool,
+    /// Whether the adapter must list group-read.v1.
+    group: bool,
 }
 
 impl Asking {
@@ -350,6 +402,12 @@ impl Asking {
                      adapter running?"
                 ))
             })?;
+        if self.group && !link.group {
+            return Err(Status::unavailable(format!(
+                "group_unsupported: integration {integration}'s adapter does not support group \
+                 reads; it needs an update"
+            )));
+        }
         if self.find && !link.find {
             return Err(Status::unavailable(format!(
                 "find_unsupported: integration {integration}'s adapter does not support find; \
@@ -724,6 +782,7 @@ impl Integration {
         id: &str,
         tx: &mpsc::Sender<Item>,
         find: bool,
+        group: bool,
         namespaces: bool,
     ) -> Arc<Link> {
         let mine = Arc::new(Link {
@@ -731,6 +790,7 @@ impl Integration {
             tx: tx.downgrade(),
             queries: Mutex::new(Some(HashMap::new())),
             find,
+            group,
             namespaces,
             enrolled: Mutex::new(None),
         });
@@ -852,11 +912,16 @@ impl IntegrationRpc for Integration {
             .capabilities
             .iter()
             .any(|c| c == integration::NAMESPACES_CAPABILITY);
-        let link = self.supersede(&id, &tx, find, namespaces);
+        let group = hello
+            .capabilities
+            .iter()
+            .any(|c| c == bbs_core::groupread::CAPABILITY);
+        let link = self.supersede(&id, &tx, find, group, namespaces);
         tracing::info!(
             integration = id,
             build = hello.build,
             find,
+            group,
             namespaces,
             ?peer,
             "integration connected"
@@ -1052,12 +1117,24 @@ impl Session {
                     ));
                 }
                 Some(In::Hello(_)) => return Err(Status::invalid_argument("repeated hello")),
-                // This server's hello doesn't list group-read.v1, so it
-                // never asks a group query.
-                Some(In::RemoteGroupResult(_)) => {
+                // Only from an adapter that listed group-read.v1, which is
+                // the only kind asked a group query.
+                Some(In::RemoteGroupResult(_)) if !self.link.group => {
                     return Err(Status::invalid_argument(
-                        "a group result, but this server asked no group query",
+                        "a group result from an adapter without group-read.v1",
                     ));
+                }
+                Some(In::RemoteGroupResult(r)) => {
+                    let query_id = r.query_id.clone();
+                    if bbs_core::entity::valid_id(&query_id) {
+                        self.link.answered(&query_id, Ok(Answer::Group(r)));
+                    } else {
+                        tracing::warn!(
+                            integration = id,
+                            "a remote group result has an invalid query_id"
+                        );
+                    }
+                    None
                 }
                 Some(In::Incoming(offer)) => {
                     let result = call(&self.state, move |conn| {

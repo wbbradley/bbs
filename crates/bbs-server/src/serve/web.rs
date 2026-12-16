@@ -698,6 +698,11 @@ async fn rpc(
         "timer_list" => timer_list,
         "timer_update" => timer_update,
         "timer_remove" => timer_remove,
+        "hub_groups" => hub_groups,
+        "hub_group" => hub_group,
+        "hub_group_history" => hub_group_history,
+        "hub_group_post" => hub_group_post,
+        "hub_post_states" => hub_post_states,
     };
     Ok(finish(&app, &id, result))
 }
