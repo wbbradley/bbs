@@ -202,11 +202,11 @@ pub fn replies_unsupported(e: anyhow::Error) -> anyhow::Error {
     }
 }
 
-/// A v2 server older than an RPC answers UNIMPLEMENTED before it checks the
-/// required capability; report the capability as the server itself would.
 const NO_HUB_GROUPS: &str = "Hub groups are read through a server's Hub integration; this board has no server \
      (configure one with `bbs init --server`)";
 
+/// A v2 server older than an RPC answers UNIMPLEMENTED before it checks the
+/// required capability; report the capability as the server itself would.
 fn missing_rpc(error: anyhow::Error, capability: &str) -> anyhow::Error {
     match error.downcast_ref::<tonic::Status>() {
         Some(status) if status.code() == tonic::Code::Unimplemented => {

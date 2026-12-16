@@ -55,7 +55,8 @@ pub fn history_request(args: &Value) -> Result<proto::HubGroupHistoryRequest> {
         Some(v) => v
             .as_u64()
             .and_then(|n| u32::try_from(n).ok())
-            .context("page_size must be a positive integer")?,
+            .filter(|n| (1..=50).contains(n))
+            .context("page_size must be 1 to 50")?,
     };
     Ok(proto::HubGroupHistoryRequest {
         group: Some(group_arg(args)?),
@@ -99,10 +100,7 @@ fn tidy(v: &mut Value) {
                 o.insert("outcome".into(), json!(outcome(n)));
             }
             o.retain(|_, x| {
-                !(x.is_null()
-                    || *x == json!("")
-                    || *x == json!(false)
-                    || *x == json!([]))
+                !(x.is_null() || *x == json!("") || *x == json!(false) || *x == json!([]))
             });
             o.values_mut().for_each(tidy);
         }
@@ -200,5 +198,15 @@ mod tests {
         assert!(post_request(&json!({"body": "hi"})).is_err());
         let r = post_request(&json!({"group": "ops@hub", "body": "hi"})).unwrap();
         assert_eq!(r.sender, "", "an agent posts as itself");
+        for bad in [json!(0), json!(51), json!(-1), json!("5")] {
+            let args = json!({"group": "ops@hub", "page_size": bad});
+            assert!(history_request(&args).is_err(), "{args}");
+        }
+        assert_eq!(
+            history_request(&json!({"group": "ops@hub"}))
+                .unwrap()
+                .page_size,
+            0
+        );
     }
 }
