@@ -91,14 +91,11 @@ fn outcome(o: i64) -> &'static str {
     }
 }
 
-/// Outcomes by name, and empty text, lists and false flags left out, so
-/// answers stay short. Numbers stay, since 0 can be a count.
+/// Empty text, lists and false flags left out, so answers stay short.
+/// Numbers stay, since 0 can be a count.
 fn tidy(v: &mut Value) {
     match v {
         Value::Object(o) => {
-            if let Some(n) = o.get("outcome").and_then(Value::as_i64) {
-                o.insert("outcome".into(), json!(outcome(n)));
-            }
             o.retain(|_, x| {
                 !(x.is_null() || *x == json!("") || *x == json!(false) || *x == json!([]))
             });
@@ -109,11 +106,81 @@ fn tidy(v: &mut Value) {
     }
 }
 
-/// An answer as compact JSON.
-pub fn format(resp: &impl serde::Serialize) -> Result<String> {
-    let mut v = serde_json::to_value(resp)?;
+fn entity(e: &Option<proto::HubEntity>) -> Value {
+    e.as_ref()
+        .map(|e| json!(format!("{}@{}", e.entity_id, e.namespace)))
+        .unwrap_or(Value::Null)
+}
+
+fn party(p: &proto::HubParty) -> Value {
+    json!({ "entity": entity(&p.entity), "member": p.member, "write": p.write, "sender": p.sender })
+}
+
+fn summary(g: &proto::HubGroupSummary) -> Value {
+    json!({
+        "group": entity(&g.group),
+        "display_name": g.display_name,
+        "description": g.description,
+        "member_count": g.member_count,
+        "bbs_members": g.bbs_members.iter().map(party).collect::<Vec<_>>(),
+    })
+}
+
+fn done(mut v: Value) -> String {
     tidy(&mut v);
-    Ok(v.to_string())
+    v.to_string()
+}
+
+pub fn format_groups(r: &proto::HubGroupsResponse) -> String {
+    done(json!({
+        "namespaces": r.namespaces.iter().map(|n| json!({
+            "namespace": n.namespace,
+            "outcome": outcome(n.outcome.into()),
+            "error_code": n.error_code,
+            "detail": n.detail,
+            "groups": n.groups.iter().map(summary).collect::<Vec<_>>(),
+            "next_page_token": n.next_page_token,
+        })).collect::<Vec<_>>(),
+        "next_after": r.next_after,
+        "enrolled_unknown": r.enrolled_unknown,
+    }))
+}
+
+pub fn format_group(r: &proto::HubGroupResponse) -> String {
+    done(json!({
+        "outcome": outcome(r.outcome.into()),
+        "error_code": r.error_code,
+        "detail": r.detail,
+        "group": r.group.as_ref().map(summary),
+        "parties": r.parties.iter().map(party).collect::<Vec<_>>(),
+        "next_page_token": r.next_page_token,
+    }))
+}
+
+pub fn format_history(r: &proto::HubGroupHistoryResponse) -> String {
+    done(json!({
+        "outcome": outcome(r.outcome.into()),
+        "error_code": r.error_code,
+        "detail": r.detail,
+        "records": r.records.iter().map(|h| json!({
+            "id": format!("{}:{}", h.id_namespace, h.message_id),
+            "authored_at_unix_micros": h.authored_at_unix_micros,
+            "sender": entity(&h.sender),
+            "reported": h.reported,
+            "content_type": h.content_type,
+            "body": h.body,
+            "in_reply_to": if h.in_reply_to_id.is_empty() {
+                String::new()
+            } else {
+                format!("{}:{}", h.in_reply_to_namespace, h.in_reply_to_id)
+            },
+        })).collect::<Vec<_>>(),
+        "next_page_token": r.next_page_token,
+    }))
+}
+
+pub fn format_post(r: &proto::HubGroupPostResponse) -> String {
+    done(json!({ "message_id": r.message_id, "state": r.state }))
 }
 
 /// The Hub-group tools, listed after the find tools.
@@ -187,7 +254,7 @@ mod tests {
         n.error_code = "group_not_exposed".into();
         r.namespaces.push(n);
         assert_eq!(
-            format(&r).unwrap(),
+            format_groups(&r),
             r#"{"namespaces":[{"namespace":"hub","outcome":"not_exposed","error_code":"group_not_exposed"}]}"#
         );
     }

@@ -452,44 +452,44 @@ async fn dispatch(backend: &mut Backend, command: Command) -> Result<String> {
                     after,
                     namespace,
                     page_token,
-                } => hg::format(
+                } => hg::format_groups(
                     &backend
                         .hub_groups(hg::groups_request(&json!({
                             "after": after, "namespace": namespace, "page_token": page_token,
                         })))
                         .await?,
-                )?,
-                H::Show { group, page_token } => hg::format(
+                ),
+                H::Show { group, page_token } => hg::format_group(
                     &backend
                         .hub_group(hg::group_request(&json!({
                             "group": group, "page_token": page_token,
                         }))?)
                         .await?,
-                )?,
+                ),
                 H::History {
                     group,
                     page_size,
                     page_token,
-                } => hg::format(
+                } => hg::format_history(
                     &backend
                         .hub_group_history(hg::history_request(&json!({
                             "group": group, "page_size": page_size, "page_token": page_token,
                         }))?)
                         .await?,
-                )?,
+                ),
                 H::Post {
                     group,
                     body,
                     sender,
                 } => {
                     let body = read_body(Some(body))?;
-                    hg::format(
+                    hg::format_post(
                         &backend
                             .hub_group_post(hg::post_request(&json!({
                                 "group": group, "body": body, "sender": sender,
                             }))?)
                             .await?,
-                    )?
+                    )
                 }
             }
         }

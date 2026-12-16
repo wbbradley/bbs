@@ -350,19 +350,19 @@ impl Tools {
             }
             "bbs_hub_groups" => {
                 let req = super::hub_groups::groups_request(args);
-                super::hub_groups::format(&b.hub_groups(req).await?)?
+                super::hub_groups::format_groups(&b.hub_groups(req).await?)
             }
             "bbs_hub_group" => {
                 let req = super::hub_groups::group_request(args)?;
-                super::hub_groups::format(&b.hub_group(req).await?)?
+                super::hub_groups::format_group(&b.hub_group(req).await?)
             }
             "bbs_hub_group_history" => {
                 let req = super::hub_groups::history_request(args)?;
-                super::hub_groups::format(&b.hub_group_history(req).await?)?
+                super::hub_groups::format_history(&b.hub_group_history(req).await?)
             }
             "bbs_hub_group_post" => {
                 let req = super::hub_groups::post_request(args)?;
-                super::hub_groups::format(&b.hub_group_post(req).await?)?
+                super::hub_groups::format_post(&b.hub_group_post(req).await?)
             }
             "bbs_status" => {
                 b.set_status(proto::SetStatusRequest { text: arg("text")? })
