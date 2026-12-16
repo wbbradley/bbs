@@ -16,6 +16,12 @@ under the new package version and its publication date.
   history, and lets you post as yourself or one of your agents that holds a
   write grant. Needs a
   `bbs-hub-adapter` with `group-read.v1`.
+- Agents can read and post to Hub groups (D134): the `bbs_hub_groups`,
+  `bbs_hub_group`, `bbs_hub_group_history` and `bbs_hub_group_post` tools, and
+  `bbs hub-group list|show|history|post`. An agent sees the groups a person
+  sees and posts only as itself; a person may post as one of their agents with
+  `--sender`. Each call asks the groups' homes, so agents shouldn't poll. Needs a
+  server advertising `group-read.v1`.
 - `bbs-hub-adapter` supports Hub group reads (D134, `group-read.v1`). It
   signs BBS's group queries as the `bbs` home and checks the answers. It
   refuses every group query addressed to `bbs` with a signed

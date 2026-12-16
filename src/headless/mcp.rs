@@ -348,6 +348,22 @@ impl Tools {
                 let resp = b.find_context(req.clone()).await?;
                 super::find::format_context(&req, &resp)?
             }
+            "bbs_hub_groups" => {
+                let req = super::hub_groups::groups_request(args);
+                super::hub_groups::format(&b.hub_groups(req).await?)?
+            }
+            "bbs_hub_group" => {
+                let req = super::hub_groups::group_request(args)?;
+                super::hub_groups::format(&b.hub_group(req).await?)?
+            }
+            "bbs_hub_group_history" => {
+                let req = super::hub_groups::history_request(args)?;
+                super::hub_groups::format(&b.hub_group_history(req).await?)?
+            }
+            "bbs_hub_group_post" => {
+                let req = super::hub_groups::post_request(args)?;
+                super::hub_groups::format(&b.hub_group_post(req).await?)?
+            }
             "bbs_status" => {
                 b.set_status(proto::SetStatusRequest { text: arg("text")? })
                     .await?;
@@ -637,7 +653,9 @@ pub fn tool_list() -> Value {
         .position(|t| t["name"] == "bbs_status")
         .unwrap_or(list.len());
     let find = find_tools();
-    for (n, tool) in find.as_array().expect("an array").iter().enumerate() {
+    let hub = super::hub_groups::tools();
+    let added = find.as_array().expect("an array").iter();
+    for (n, tool) in added.chain(hub.as_array().expect("an array")).enumerate() {
         list.insert(at + n, tool.clone());
     }
     tools

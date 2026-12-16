@@ -311,6 +311,10 @@ pub enum Command {
         #[arg(long)]
         page_token: Option<String>,
     },
+    /// Hub groups (D134), read from their homes through the server's Hub
+    /// integration. Prints JSON.
+    #[command(subcommand)]
+    HubGroup(HubGroupCommand),
     /// Read the stored records around a `bbs find` hit, such as the rest of
     /// its conversation, without waking anyone.
     FindContext {
@@ -744,4 +748,49 @@ pub struct HeadlessRunArgs {
 fn parse_reply_id(s: &str) -> Result<i64, String> {
     s.parse()
         .map_err(|_| "use the number shown as (id N) by bbs read or bbs view".into())
+}
+
+#[derive(Subcommand, Debug)]
+pub enum HubGroupCommand {
+    /// The Hub groups other homes share with this BBS, by namespace, up to 8
+    /// namespaces at a time.
+    List {
+        /// Start after this namespace (a previous next_after).
+        #[arg(long)]
+        after: Option<String>,
+        /// With --page-token: this namespace's next page only.
+        #[arg(long)]
+        namespace: Option<String>,
+        /// A namespace's next_page_token.
+        #[arg(long)]
+        page_token: Option<String>,
+    },
+    /// A group's description, members and write grants (one page).
+    Show {
+        /// ENTITY@NAMESPACE, such as ops@hub.
+        group: String,
+        #[arg(long)]
+        page_token: Option<String>,
+    },
+    /// One page of a group's history, newest first.
+    History {
+        /// ENTITY@NAMESPACE, such as ops@hub.
+        group: String,
+        /// Records (the home's default when omitted).
+        #[arg(long)]
+        page_size: Option<u32>,
+        #[arg(long)]
+        page_token: Option<String>,
+    },
+    /// Post to a group. A human may post as one of their agents with
+    /// --sender; an agent posts as itself. The group's home checks the grant.
+    Post {
+        /// ENTITY@NAMESPACE, such as ops@hub.
+        group: String,
+        /// The message, or - to read it from stdin.
+        body: String,
+        /// Post as this agent of yours (humans only).
+        #[arg(long)]
+        sender: Option<String>,
+    },
 }
