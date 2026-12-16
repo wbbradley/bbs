@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use anyhow::{Result, bail};
-use rusqlite::{Connection, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, params_from_iter};
 
 use super::find::{Enrolled, RELAY_UNAVAILABLE};
 use super::integration::{InvalidRequest, Reach, reach};
@@ -776,7 +776,7 @@ pub fn post_states(
             args.extend(&senders);
             let row: Option<(String, Option<String>)> = stmt
                 .query_row(params_from_iter(args), |r| Ok((r.get(0)?, r.get(1)?)))
-                .ok();
+                .optional()?;
             if let Some((state, detail)) = row {
                 states.push(proto::HubPostState {
                     message_id: *id,
