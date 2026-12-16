@@ -95,6 +95,9 @@ export function outcomeNote(o: { outcome: number; error_code: string; detail: st
   }
 }
 
+/** MIME types ignore case; a record without one is text. */
+const isText = (t: string | undefined) => !t || t.toLowerCase().startsWith("text/");
+
 const ref = (e: HubEntity | null) => (e ? `${e.entity_id}@${e.namespace}` : "?");
 
 /** The "Hub groups" section of the groups page, by namespace. */
@@ -308,7 +311,7 @@ export function HubGroupPage({ namespace, entity, openNav }: { namespace: string
                   {r.in_reply_to_id && <span> · reply</span>}
                 </div>
                 <div className="hub-body">
-                  {r.content_type === "" || r.content_type.startsWith("text/") ? (
+                  {isText(r.content_type) ? (
                     r.body
                   ) : (
                     <span className="faint">({r.content_type}, not shown)</span>

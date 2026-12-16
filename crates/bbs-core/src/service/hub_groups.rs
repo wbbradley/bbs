@@ -737,10 +737,10 @@ pub fn post(
     })
 }
 
-/// A handoff state as the group page shows it: attempted is pending.
 /// Not a Hub code: this server's own read failed, so no home said anything.
 pub const INTERNAL: &str = "internal_error";
 
+/// A handoff state as the group page shows it: attempted is pending.
 fn shown_state(s: &str) -> String {
     match s {
         "attempted" => "pending".into(),
