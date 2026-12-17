@@ -56,9 +56,9 @@ fn mine(ctx: &Ctx, me: &db::Principal) -> Result<Mine> {
     if let Some(id) = db::native_entity_id(ctx.conn, EntityKind::Human, me.id)? {
         out.insert(id, me.name.clone());
     }
-    for a in db::agent_summaries(ctx.conn, me.id)? {
-        if let Some(id) = db::native_entity_id(ctx.conn, EntityKind::Agent, a.agent_id)? {
-            out.insert(id, a.agent);
+    for a in db::owned_live_agents(ctx.conn, me.id)? {
+        if let Some(id) = db::native_entity_id(ctx.conn, EntityKind::Agent, a.id)? {
+            out.insert(id, a.name);
         }
     }
     Ok(out)
@@ -689,13 +689,16 @@ impl Senders {
         }
     }
 
-    /// The senders to offer: those holding a grant when every page was
+    /// The senders to offer, the caller first, so the web UI's default is the
+    /// caller whenever it may post: those holding a grant when every page was
     /// read; otherwise everything the caller may post as, marked incomplete,
     /// so the group's home decides.
     pub fn response(self, mine: &Mine, me: &str) -> proto::HubGroupResponse {
         let mut out = proto::HubGroupResponse::default();
         if self.done {
-            out.senders = self.granted;
+            let mut senders = self.granted;
+            senders.sort_by_key(|s| (s != me, s.to_lowercase()));
+            out.senders = senders;
             out.senders_complete = true;
         } else {
             let mut all: Vec<String> = mine.values().filter(|n| *n != me).cloned().collect();
@@ -875,8 +878,8 @@ pub fn post_states(
         let mut senders: Vec<i64> = Vec::new();
         if me.kind == db::Kind::Human {
             senders.extend(address(EntityKind::Human, me.id)?);
-            for a in db::agent_summaries(ctx.conn, me.id)? {
-                senders.extend(address(EntityKind::Agent, a.agent_id)?);
+            for a in db::owned_live_agents(ctx.conn, me.id)? {
+                senders.extend(address(EntityKind::Agent, a.id)?);
             }
         } else {
             senders.extend(address(EntityKind::Agent, me.id)?);
