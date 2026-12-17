@@ -1078,7 +1078,7 @@ impl Backend {
                 )
                 .map_err(|e| missing_rpc(e, MAILBOXES))?;
                 // The server holds the inbox's wait from here on.
-                tracing::info!("waiting for mail");
+                tracing::debug!("waiting for mail");
                 let mut msgs = Vec::new();
                 while let Some(m) = stream.message().await.map_err(status_error)? {
                     msgs.push(m);

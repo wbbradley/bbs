@@ -2469,7 +2469,7 @@ impl Bbs {
     fn waiter(&self, token: &str) -> (Child, std::sync::mpsc::Receiver<String>) {
         let (child, stderr) = self.spawn_traced(
             &["--token", token, "read", "--wait"],
-            "bbs_core::backend=info",
+            "bbs_core::backend=debug",
         );
         traced(&stderr, "waiting for mail");
         (child, stderr)

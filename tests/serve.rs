@@ -2517,7 +2517,7 @@ async fn read_wait_reconnects_after_the_server_goes_away() {
         .env("HOME", home.join("client"))
         .env("BBS_SERVER", &addr)
         .env("BBS_LOG_STDERR", "1")
-        .env("BBS_LOG", "bbs_core::backend=info")
+        .env("BBS_LOG", "bbs_core::backend=debug")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
