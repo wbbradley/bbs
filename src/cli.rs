@@ -471,8 +471,8 @@ pub enum AdminHumanCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum DrainCommand {
-    /// Pause delivery and ask every agent you own to finish its work. Starting
-    /// an existing drain changes nothing.
+    /// Pause delivery and ask every agent you own that a headless runner drives
+    /// to finish its work. Starting an existing drain changes nothing.
     Start {
         /// Wait until the drain is `ready` (exit 0); exit 1 if it times out or
         /// is resumed first.

@@ -49,11 +49,14 @@ pub fn agent_drain_with_changes(
                 )?;
                 if !exists {
                     changed = true;
-                    // Snapshot every live owned agent, including offline/older runners.
-                    // They must never silently disappear from the safety assessment;
-                    // the snapshot names the send-only ones left out.
-                    let ids = ctx.conn.prepare("SELECT a.id FROM agents a JOIN agent_owners o ON o.agent_id = a.id WHERE o.human_id = ?1 AND a.retired_at IS NULL AND a.send_only = 0 ORDER BY a.id")?
-                        .query_map([me.id], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?;
+                    // Snapshot every live owned agent a headless runner may drive,
+                    // including offline and older runners that never reported a client
+                    // kind: they must never silently disappear from the safety
+                    // assessment. An agent last seen from another client, such as an
+                    // interactive session's CLI, can't confirm and isn't restarted;
+                    // the snapshot names it, like the send-only ones left out.
+                    let ids = ctx.conn.prepare("SELECT a.id FROM agents a JOIN agent_owners o ON o.agent_id = a.id WHERE o.human_id = ?1 AND a.retired_at IS NULL AND a.send_only = 0 AND (a.client_kind IS NULL OR a.client_kind = ?2) ORDER BY a.id")?
+                        .query_map(params![me.id, crate::protocol::HEADLESS], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?;
                     let deadline = fmt_time(ctx.now + chrono::Duration::minutes(20));
                     ctx.conn.execute("INSERT INTO agent_drains(human_id, watermark, deadline, status) VALUES (?1, 0, ?2, 'draining')", params![me.id, deadline])?;
                     for id in ids {
@@ -233,6 +236,18 @@ fn snapshot(ctx: &Ctx<'_>, human: i64) -> Result<proto::AgentDrainResponse> {
         )?
         .query_map([human], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
+    let interactive = ctx
+        .conn
+        .prepare(
+            "SELECT a.name FROM agents a JOIN agent_owners o ON o.agent_id = a.id
+             WHERE o.human_id = ?1 AND a.retired_at IS NULL AND a.send_only = 0
+               AND a.client_kind IS NOT NULL AND a.client_kind != ?2
+               AND NOT EXISTS (SELECT 1 FROM agent_drain_targets t
+                               WHERE t.human_id = ?1 AND t.agent_id = a.id)
+             ORDER BY lower(a.name)",
+        )?
+        .query_map(params![human, crate::protocol::HEADLESS], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
     Ok(proto::AgentDrainResponse {
         frozen: true,
         status,
@@ -240,6 +255,7 @@ fn snapshot(ctx: &Ctx<'_>, human: i64) -> Result<proto::AgentDrainResponse> {
         deadline,
         agents,
         send_only,
+        interactive,
     })
 }
 
@@ -287,6 +303,12 @@ fn reconcile(ctx: &Ctx<'_>) -> Result<usize> {
             body.push_str(&format!(
                 " Not waited for, as send-only: {}.",
                 state.send_only.join(", ")
+            ));
+        }
+        if !state.interactive.is_empty() {
+            body.push_str(&format!(
+                " Not waited for, as not run by a headless runner: {}.",
+                state.interactive.join(", ")
             ));
         }
         let human = db::find_human(ctx.conn, &name)?.expect("human joined above");
@@ -690,6 +712,51 @@ mod tests {
         let drain = b.drain("start");
         assert_eq!((drain.status.as_str(), drain.agents.len()), ("draining", 1));
         assert!(drain.send_only.is_empty());
+    }
+
+    #[test]
+    fn only_agents_a_headless_runner_may_drive_are_waited_for() {
+        let mut b = Board::new();
+        let kind = |b: &Board, kind: Option<&str>| {
+            b.conn
+                .execute(
+                    "UPDATE agents SET client_kind = ?2 WHERE id = ?1",
+                    params![b.id, kind],
+                )
+                .unwrap();
+        };
+        // Last seen from an interactive session's CLI: named, not notified,
+        // not waited for.
+        kind(&b, Some(crate::protocol::CLI));
+        let drain = b.drain("start");
+        assert_eq!(drain.status, "ready");
+        assert!(drain.agents.is_empty());
+        assert_eq!(drain.interactive, ["worker"]);
+        assert!(b.read().iter().all(|m| m.body != NOTICE));
+        let told: String = b
+            .conn
+            .query_row(
+                "SELECT body FROM messages ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            told.ends_with("Not waited for, as not run by a headless runner: worker."),
+            "{told}"
+        );
+        b.drain("resume");
+        assert!(b.drain("").interactive.is_empty());
+
+        // A headless runner's agent, or one that never reported a client, is
+        // waited for.
+        for k in [Some(crate::protocol::HEADLESS), None] {
+            kind(&b, k);
+            let drain = b.drain("start");
+            assert_eq!((drain.status.as_str(), drain.agents.len()), ("draining", 1));
+            assert!(drain.interactive.is_empty());
+            b.drain("resume");
+        }
     }
 
     #[test]
