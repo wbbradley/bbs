@@ -241,11 +241,12 @@ fn snapshot(ctx: &Ctx<'_>, human: i64) -> Result<proto::AgentDrainResponse> {
         .prepare(
             "SELECT a.name FROM agents a JOIN agent_owners o ON o.agent_id = a.id
              WHERE o.human_id = ?1 AND a.retired_at IS NULL AND a.send_only = 0
+               AND a.client_kind IS NOT NULL AND a.client_kind != ?2
                AND NOT EXISTS (SELECT 1 FROM agent_drain_targets t
                                WHERE t.human_id = ?1 AND t.agent_id = a.id)
              ORDER BY lower(a.name)",
         )?
-        .query_map([human], |r| r.get(0))?
+        .query_map(params![human, crate::protocol::HEADLESS], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     Ok(proto::AgentDrainResponse {
         frozen: true,
