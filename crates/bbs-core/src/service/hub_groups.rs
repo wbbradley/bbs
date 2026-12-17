@@ -814,11 +814,11 @@ fn mentioned_agents(
     Ok(out)
 }
 
-/// What a mentioned agent is sent (D136): the post, its thread, and how to
-/// read and answer the thread.
 /// The most of a post's body a mention note quotes; the thread has it all.
 const MENTION_QUOTE_BYTES: usize = 8 * 1024;
 
+/// What a mentioned agent is sent (D136): the post, its thread, and how to
+/// read and answer the thread.
 fn mention_note(sender: &str, group: &str, root: &str, body: &str) -> String {
     let body = if body.len() <= MENTION_QUOTE_BYTES {
         body.to_string()
