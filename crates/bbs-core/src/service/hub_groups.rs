@@ -742,20 +742,87 @@ pub fn post(
             agent
         };
         let (thread, in_reply_to) = thread_of(&g, &req.thread_root, &req.in_reply_to)?;
+        if !req.mentions.is_empty() && thread.is_none() {
+            return Err(bad("mentions go with a thread reply: send thread_root"));
+        }
+        let mentioned = mentioned_agents(ctx, &sender, &req.mentions)?;
         let parent = in_reply_to
             .as_ref()
             .map(|m| (m.namespace.as_str(), m.message_id.as_str()));
         let reference = format!("{}@{}", g.entity_id, g.namespace);
         let (id, _) =
             super::integration::send_remote(ctx, &sender, &reference, &req.body, parent, thread)?;
+        let root = req.thread_root.trim();
+        let mut names = Vec::new();
+        for (agent, name) in mentioned {
+            let note = mention_note(&sender.name, &reference, root, &req.body);
+            super::send_direct(ctx, (&sender, ""), (agent, ""), &note, None)?;
+            names.push(name);
+        }
         let state = db::integration::outbox_state(ctx.conn, id)?
             .map(|(s, _)| shown_state(&s))
             .unwrap_or_else(|| "pending".into());
         Ok(proto::HubGroupPostResponse {
             message_id: id,
             state,
+            mentioned: names,
         })
     })
+}
+
+/// The most agents one post may mention (D136).
+pub const MAX_MENTIONS: usize = 10;
+
+/// A post's mentions (D136), each `NAME`, `NAME@OWNER` or `OWNER/NAME`, as
+/// live agents of this BBS with the names the sender's owner knows them by:
+/// bare for the same owner's agents, else `NAME@OWNER`. Duplicates and the
+/// sender itself are dropped; an unknown name refuses the post.
+fn mentioned_agents(
+    ctx: &Ctx,
+    sender: &db::Principal,
+    mentions: &[String],
+) -> Result<Vec<(db::Principal, String)>> {
+    if mentions.len() > MAX_MENTIONS {
+        return Err(bad(format!("at most {MAX_MENTIONS} mentions")));
+    }
+    let owner = match sender.kind {
+        db::Kind::Human => Some(sender.name.clone()),
+        _ => db::agent_owner_name(ctx.conn, sender.id)?,
+    };
+    let mut out: Vec<(db::Principal, String)> = Vec::new();
+    for m in mentions {
+        let m = m.trim().trim_start_matches('@');
+        let name = match m.split_once('/') {
+            Some((o, n)) if !m.contains('@') => format!("{n}@{o}"),
+            _ => m.to_string(),
+        };
+        let Some(agent) = db::live_agent_by_name(ctx.conn, &name)? else {
+            return Err(bad(format!("no live agent named {m} to mention")));
+        };
+        if (sender.kind == db::Kind::Agent && agent.id == sender.id)
+            || out.iter().any(|(a, _)| a.id == agent.id)
+        {
+            continue;
+        }
+        let shown = match db::agent_owner_name(ctx.conn, agent.id)? {
+            Some(o) if Some(&o) != owner.as_ref() => format!("{}@{o}", agent.name),
+            _ => agent.name.clone(),
+        };
+        out.push((agent, shown));
+    }
+    Ok(out)
+}
+
+/// What a mentioned agent is sent (D136): the post, its thread, and how to
+/// read and answer the thread.
+fn mention_note(sender: &str, group: &str, root: &str, body: &str) -> String {
+    format!(
+        "{sender} mentioned you in a thread of {group}:\n\n{body}\n\n\
+         Thread root: {root}. Read the whole thread: `bbs hub-group thread {group} {root}` \
+         (tool bbs_hub_group_thread). Answer in the thread: \
+         `bbs hub-group post {group} --thread-root {root} BODY` (tool bbs_hub_group_post \
+         with thread_root). An answer sent only to {sender} does not reach the thread."
+    )
 }
 
 /// A message reference written `NAMESPACE:ID`, as history records show it.

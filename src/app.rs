@@ -500,6 +500,7 @@ async fn dispatch(backend: &mut Backend, command: Command) -> Result<String> {
                     sender,
                     thread_root,
                     in_reply_to,
+                    mentions,
                 } => {
                     let body = read_body(Some(body))?;
                     hg::format_post(
@@ -507,9 +508,15 @@ async fn dispatch(backend: &mut Backend, command: Command) -> Result<String> {
                             .hub_group_post(hg::post_request(&json!({
                                 "group": group, "body": body, "sender": sender,
                                 "thread_root": thread_root, "in_reply_to": in_reply_to,
+                                "mentions": mentions,
                             }))?)
                             .await?,
                     )
+                }
+                H::Thread { group, root } => {
+                    let (group, root) =
+                        hg::thread_request(&json!({ "group": group, "root": root }))?;
+                    hg::read_thread(backend, group, &root).await?
                 }
             }
         }

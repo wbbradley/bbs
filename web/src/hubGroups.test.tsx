@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./api", () => import("./test/fakeApi"));
@@ -216,5 +216,37 @@ describe("Hub group threads (D133)", () => {
     post.resolve({ message_id: 42, state: "pending" });
     await flush();
     expect(screen.queryByText(/Replying in thread/)).toBeNull();
+  });
+
+  it("mentions an agent picked after @ in a thread reply (D136)", async () => {
+    render(<HubGroupPage namespace="hub" entity="ops" openNav={() => {}} />);
+    api.take("hub_group").resolve({ outcome: Outcome.Complete, group: null, parties: [], next_page_token: "", senders: [] });
+    api.take("hub_group_history").resolve({ outcome: Outcome.Complete, records: [rec("r1")], next_page_token: "" });
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    api.take("hub_group").resolve({ outcome: Outcome.Complete, senders: ["will"], senders_complete: true, parties: [] });
+    await flush();
+    const agent = (name: string, owner: string, extra = {}) => ({ name, owner, last_sent_at: null, retired: false, ...extra });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "please look, @sh" } });
+    api.take("list_agents").resolve({
+      agents: [agent("Sherlock", "will"), agent("Shadow", "ada"), agent("Gone", "will", { retired: true }), agent("Scout", "will")],
+      humans: [],
+    });
+    await flush();
+    const list = within(screen.getByRole("listbox", { name: "Mention an agent" }));
+    expect(list.getAllByRole("option").map((o) => o.textContent)).toEqual(["Sherlock", "Shadow"]);
+    fireEvent.click(list.getByRole("option", { name: "Sherlock" }));
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("please look, @will/Sherlock ");
+    expect(screen.queryByRole("listbox", { name: "Mention an agent" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    const post = api.take("hub_group_post");
+    expect(post.req).toEqual({
+      group: ops,
+      sender: "will",
+      body: "please look, @will/Sherlock ",
+      thread_root: "hub:r1",
+      in_reply_to: "hub:r1",
+      mentions: ["will/Sherlock"],
+    });
   });
 });

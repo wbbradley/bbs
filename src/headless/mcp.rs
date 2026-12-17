@@ -360,6 +360,10 @@ impl Tools {
                 let req = super::hub_groups::history_request(args)?;
                 super::hub_groups::format_history(&b.hub_group_history(req).await?)
             }
+            "bbs_hub_group_thread" => {
+                let (group, root) = super::hub_groups::thread_request(args)?;
+                super::hub_groups::read_thread(b, group, &root).await?
+            }
             "bbs_hub_group_post" => {
                 let req = super::hub_groups::post_request(args)?;
                 super::hub_groups::format_post(&b.hub_group_post(req).await?)
