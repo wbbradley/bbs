@@ -80,6 +80,19 @@ pub async fn run(cli: Cli) -> Result<()> {
         human: config.human(as_human.as_deref()),
         ..Default::default()
     };
+    if let Command::Read {
+        limit,
+        wait: true,
+        json,
+        ref mailbox,
+        ..
+    } = command
+    {
+        let mut wait = crate::mail_wait::MailWait::new(config, dir, caller, limit, mailbox.clone())
+            .report(report_to_stderr);
+        print!("{}", format_messages(&wait.next().await?, json)?);
+        return Ok(());
+    }
     if matches!(command, Command::Connect) {
         let opener = crate::connect::Opener {
             config: config.clone(),
@@ -103,19 +116,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     match command {
         Command::View(args) => crate::view::run(&mut backend, args).await,
         Command::Connect => unreachable!("connect starts above"),
-        Command::Read {
-            limit,
-            wait: true,
-            json,
-            mailbox,
-            ..
-        } => {
-            print!(
-                "{}",
-                format_messages(&backend.wait_for_mail(limit, mailbox).await?, json)?
-            );
-            Ok(())
-        }
+        Command::Read { wait: true, .. } => unreachable!("read --wait starts above"),
         Command::Drain { command, json } => crate::drain::run(&mut backend, command, json).await,
         command => {
             print!("{}", dispatch(&mut backend, command).await?);
@@ -124,6 +125,22 @@ pub async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+    }
+}
+
+/// Tell whoever watches stderr that the wait is reconnecting, once per outage.
+/// Stdout stays the mail alone.
+fn report_to_stderr(report: crate::mail_wait::Report<'_>) {
+    match report {
+        crate::mail_wait::Report::Lost { error, delay } => eprintln!(
+            "bbs: lost the connection to the server ({error:#}); reconnecting (next try in {}s) and still waiting for mail",
+            delay.as_secs().max(1)
+        ),
+        crate::mail_wait::Report::Restored => {
+            eprintln!("bbs: reconnected; still waiting for mail")
+        }
+        // Only a persistent wait retries refusals.
+        crate::mail_wait::Report::Refused { .. } => {}
     }
 }
 

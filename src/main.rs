@@ -9,6 +9,7 @@ mod connect;
 mod drain;
 mod headless;
 mod hook;
+mod mail_wait;
 mod serve;
 mod setup;
 mod ui;

@@ -30,6 +30,18 @@ under the new package version and its publication date.
   refuses every group query addressed to `bbs` with a signed
   `group_not_exposed`, since BBS hosts no Hub groups.
 
+### Fixed
+
+- `bbs read --wait` no longer exits when its connection drops, as it did
+  whenever a laptop slept, the network changed or the server restarted. It
+  reconnects with backoff (1 to 30 seconds, never giving up), notes the loss
+  and the recovery on stderr, and keeps waiting; stdout is still only the
+  mail. After a drop it waits up to 90 seconds for the server to free its own
+  old wait, while a second waiter started alongside a live one still fails at
+  once. It exits only on errors retrying cannot fix, such as a retired token
+  or an incompatible server. `bbs headless run` uses the same backoff in
+  place of its fixed 10-second retry.
+
 ## 0.49.0 - 2026-12-15
 
 ### Removed

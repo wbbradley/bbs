@@ -2418,3 +2418,101 @@ async fn the_integration_stream_follows_local_administration() {
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// Start `bbs serve` on `port` with `home`'s state, kept across restarts.
+#[cfg(unix)]
+fn serve_at(home: &std::path::Path, port: u16) -> Child {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bbs"))
+        .args(["serve", "--listen", &format!("127.0.0.1:{port}")])
+        .env("HOME", home)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(line.contains("listening"), "{line}");
+    child
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn read_wait_reconnects_after_the_server_goes_away() {
+    let home = std::env::temp_dir().join(format!("bbs-serve-{}-reconnect", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(home.join("client")).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let addr = format!("127.0.0.1:{port}");
+    let mut server = serve_at(&home, port);
+    let connect = || async {
+        let channel = Channel::from_shared(format!("http://{addr}"))
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+        BbsClient::with_interceptor(channel, with_contract as fn(_) -> _)
+    };
+    let mut client: Client = connect().await;
+    let agent = register(&mut client).await;
+    drop(client);
+
+    let reader = Command::new(env!("CARGO_BIN_EXE_bbs"))
+        .args(["--token", &agent.token, "read", "--wait"])
+        .env("HOME", home.join("client"))
+        .env("BBS_SERVER", &addr)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // The server goes away under the open wait, and stays away a while.
+    Command::new("kill")
+        .args(["-TERM", &server.id().to_string()])
+        .status()
+        .unwrap();
+    server.wait().unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let mut server = serve_at(&home, port);
+
+    let mut client: Client = connect().await;
+    client
+        .send(as_human(
+            "will",
+            proto::SendRequest {
+                to: agent.name.clone(),
+                body: "still there?".into(),
+                control: None,
+                reply_to: None,
+                not_to_owner: false,
+                mailbox: None,
+                new_mailbox: false,
+                request_key: None,
+            },
+        ))
+        .await
+        .unwrap();
+
+    let output = tokio::time::timeout(
+        Duration::from_secs(30),
+        tokio::task::spawn_blocking(move || reader.wait_with_output().unwrap()),
+    )
+    .await
+    .expect("the wait came back with the mail")
+    .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stdout.contains("still there?"), "{stdout}");
+    assert!(stderr.contains("lost the connection"), "{stderr}");
+    assert!(stderr.contains("reconnected"), "{stderr}");
+
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&home);
+}
