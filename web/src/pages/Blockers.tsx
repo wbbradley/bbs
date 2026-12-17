@@ -74,7 +74,12 @@ export function BlockersPage({ openNav }: PageProps) {
   const board = useBoard();
   const unsupported = board.info !== null && !board.has("blockers-mine.v1");
   return <>
-    <PageHeader title="Blockers" sub={`${board.blockers?.active_count ?? 0} open`} openNav={openNav} />
+    <PageHeader
+      title="Blockers"
+      sub={`${board.blockers?.active_count ?? 0} open`}
+      afterSub={!unsupported && board.has("blockers-order.v1") && <SortControl />}
+      openNav={openNav}
+    />
     {unsupported
       ? <div className="page"><div className="notice warning">The blockers queue needs a newer server (blockers-mine.v1).</div></div>
       : <section className="blocker-mode" aria-label="Blockers"><Queue /></section>}
@@ -113,6 +118,29 @@ const SORTS: [BlockerSort, string, string][] = [
   ["newest", "Newest", "Newest first; a rewritten blocker keeps its place"],
   ["updated", "Updated", "Most recently written or rewritten first"],
 ];
+
+/** The open queue's order, shown in the page header beside the open count. */
+function SortControl() {
+  const [prefs, setPrefs] = usePrefs();
+  return (
+    <div className="blocker-sort">
+      <span className="faint">Sort</span>
+      <div className="segmented" role="group" aria-label="Sort open blockers">
+        {SORTS.map(([sort, label, title]) => (
+          <button
+            key={sort}
+            className={prefs.blockerSort === sort ? "on" : ""}
+            aria-pressed={prefs.blockerSort === sort}
+            title={title}
+            onClick={() => setPrefs({ blockerSort: sort })}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 /** Open blockers to answer, then the most recently closed, read only. */
 function Queue() {
@@ -168,7 +196,7 @@ function Queue() {
   const roots = rows.map((b) => b.root_id);
   // A version that closes leaves the open listing, so a change there may add
   // to the closed one.
-  const [prefs, setPrefs] = usePrefs();
+  const [prefs] = usePrefs();
   const closed = useClosedBlockers(
     prefs.showClosedBlockers && board.has("blockers-closed-order.v1") && board.blockers !== null,
     `${board.blockers?.active_count}:${listed.map((b) => b.id).join(",")}`,
@@ -291,24 +319,6 @@ function Queue() {
   return (
         <div className="blockers">
           <div className="blocker-list">
-            {board.has("blockers-order.v1") && (
-              <div className="blocker-toolbar">
-                <span className="faint">Sort</span>
-                <div className="segmented" role="group" aria-label="Sort open blockers">
-                  {SORTS.map(([sort, label, title]) => (
-                    <button
-                      key={sort}
-                      className={prefs.blockerSort === sort ? "on" : ""}
-                      aria-pressed={prefs.blockerSort === sort}
-                      title={title}
-                      onClick={() => setPrefs({ blockerSort: sort })}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
             <div className="blocker-list-title">Open</div>
             {rows.length === 0 && (
               <div className="empty">{board.blockers ? "No open blockers." : board.blockersError ?? "Loading…"}</div>

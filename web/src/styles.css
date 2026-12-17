@@ -1160,12 +1160,11 @@ mark {
   border-right: 1px solid var(--border);
   overflow-y: auto;
 }
-.blocker-toolbar {
+.blocker-sort {
   display: flex;
   align-items: center;
   gap: 8px;
   font-size: 12px;
-  padding: 10px 14px 0;
 }
 .blocker-list-title {
   color: var(--faint);
