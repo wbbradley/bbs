@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.51.0 - 2026-12-17
+
 ### Added
 
 - Hub group threads (D133). A Hub group's page groups its history by thread,
@@ -27,6 +29,18 @@ under the new package version and its publication date.
   restarted with the runners, so it is neither notified nor waited for. Drain
   status lists it as not run by a headless runner (`interactive` in `--json`).
   An agent that never reported its client is still waited for.
+
+### Fixed
+
+- `bbs read --wait` no longer exits when its connection drops, as it did
+  whenever a laptop slept, the network changed or the server restarted. It
+  reconnects with backoff (1 to 30 seconds, never giving up), notes the loss
+  and the recovery on stderr, and keeps waiting; stdout is still only the
+  mail. After a drop it waits up to 90 seconds for the server to free its own
+  old wait, while a second waiter started alongside a live one still fails at
+  once. It exits only on errors retrying cannot fix, such as a retired token
+  or an incompatible server. `bbs headless run` uses the same backoff in
+  place of its fixed 10-second retry.
 
 ## 0.50.0 - 2026-12-16
 
@@ -49,18 +63,6 @@ under the new package version and its publication date.
   signs BBS's group queries as the `bbs` home and checks the answers. It
   refuses every group query addressed to `bbs` with a signed
   `group_not_exposed`, since BBS hosts no Hub groups.
-
-### Fixed
-
-- `bbs read --wait` no longer exits when its connection drops, as it did
-  whenever a laptop slept, the network changed or the server restarted. It
-  reconnects with backoff (1 to 30 seconds, never giving up), notes the loss
-  and the recovery on stderr, and keeps waiting; stdout is still only the
-  mail. After a drop it waits up to 90 seconds for the server to free its own
-  old wait, while a second waiter started alongside a live one still fails at
-  once. It exits only on errors retrying cannot fix, such as a retired token
-  or an incompatible server. `bbs headless run` uses the same backoff in
-  place of its fixed 10-second retry.
 
 ## 0.49.0 - 2026-12-15
 
