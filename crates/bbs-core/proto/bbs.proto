@@ -291,6 +291,9 @@ message RemoteEntity {
   repeated string aliases = 5;
   string description = 6;
   string lifecycle = 7;     // "active", "retired", or "" when unspecified
+  // What the entity's default address supports, lowercase without the
+  // OPERATION_ prefix: "send", "read", "history", "thread_reply" (D133).
+  repeated string supported_operations = 8;
 }
 message RemoteDirectoryResponse {
   repeated RemoteEntity entities = 1;
@@ -1331,6 +1334,13 @@ message HubHistoryRecord {
   string body = 7;       // as UTF-8, invalid sequences replaced
   string in_reply_to_namespace = 8;
   string in_reply_to_id = 9;
+  // D133: a follow-up names its thread's root; a root, a notice and a
+  // record whose thread is unknown leave both empty.
+  string thread_root_namespace = 10;
+  string thread_root_id = 11;
+  // The group's home couldn't read this record's thread: show it flat,
+  // with no reply-in-thread action, as a notice.
+  bool thread_unknown = 12;
 }
 
 message HubGroupHistoryResponse {
@@ -1345,6 +1355,13 @@ message HubGroupPostRequest {
   HubEntity group = 1;
   string sender = 2;  // empty: the caller; else one of the caller's own agents
   string body = 3;
+  // D133, as NAMESPACE:ID: a thread reply to this root. The group's home
+  // must advertise thread replies in a fresh directory result, else
+  // FAILED_PRECONDITION before anything is sent.
+  string thread_root = 4;
+  // The immediate parent, as NAMESPACE:ID: the thread root when empty.
+  // Needs thread_root.
+  string in_reply_to = 5;
 }
 
 message HubGroupPostResponse {

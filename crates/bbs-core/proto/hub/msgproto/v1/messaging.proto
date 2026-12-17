@@ -66,6 +66,9 @@ enum Operation {
   OPERATION_SEND = 1;
   OPERATION_READ = 2;
   OPERATION_HISTORY = 3;
+  // Explicit group-thread replies (D133). Its presence is a preflight
+  // capability, never a destination preservation acknowledgement.
+  OPERATION_THREAD_REPLY = 4;
 }
 
 message AddressDescriptor {
@@ -137,6 +140,15 @@ message Message {
   // it, at the exact address replies go to. For a notice, the original
   // sender is the group itself.
   GroupCopy group_copy = 12;
+  // Present only on a follow-up. Roots and their member copies are flat.
+  ThreadRef thread = 13;
+}
+
+// The canonical identity of a single-level group thread (D133). Root is the
+// original sent to the group, never a member-copy ID.
+message ThreadRef {
+  EntityRef group = 1;
+  MessageRef root = 2;
 }
 
 message GroupCopy {
@@ -409,9 +421,13 @@ message GroupHistoryRecord {
   string content_type = 4;
   bytes body = 5; // Never cut; at most 64 KiB.
   MessageRef in_reply_to = 6;
-  // Kept for D133's ThreadRef until threads ship.
-  reserved 7;
-  reserved "thread";
+  // The original's thread (D133), as the group's home keeps it: present on
+  // a follow-up, empty on a root, on a notice and when thread_unknown is set.
+  ThreadRef thread = 7;
+  // Set when the home could not read the original's thread, so thread is
+  // empty but the record may not be a root (D133). A reader shows it flat,
+  // with no reply-in-thread action, as it does a notice.
+  bool thread_unknown = 8;
 }
 
 message GroupHistory {

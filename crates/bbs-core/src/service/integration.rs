@@ -616,13 +616,15 @@ fn route(ctx: &Ctx, namespace: &str, what: &str) -> Result<String> {
 /// Send a native message to a remote address: the message and its pending
 /// handoff are stored together, in the caller's transaction. Publication must
 /// be on for the integration that reaches the address. A reply names the
-/// origin `(namespace, message ID)` it answers as `in_reply_to`.
+/// origin `(namespace, message ID)` it answers as `in_reply_to`. A thread
+/// reply (D133) to a group also carries the thread's `ThreadRef`.
 pub(super) fn send_remote(
     ctx: &Ctx,
     me: &db::Principal,
     reference: &str,
     body: &str,
     in_reply_to: Option<(&str, &str)>,
+    thread: Option<mp::ThreadRef>,
 ) -> Result<(i64, String)> {
     let remote = entity::parse_remote(reference)?;
     let (namespace, entity_id, address_id) = (
@@ -671,6 +673,7 @@ pub(super) fn send_remote(
         kind: mp::MessageKind::Application as i32,
         delivery_error: None,
         group_copy: None,
+        thread,
     };
     // Frozen once: the adapter signs exactly these bytes.
     let encoded = message.encode_to_vec();
@@ -1244,12 +1247,31 @@ pub fn remote_directory_page(
                     _ => "",
                 }
                 .to_string(),
+                supported_operations: d
+                    .addresses
+                    .iter()
+                    .filter(|a| a.is_default)
+                    .flat_map(|a| &a.supported_operations)
+                    .filter_map(|&o| operation_name(o))
+                    .map(str::to_string)
+                    .collect(),
             }
         })
         .collect();
     crate::proto::RemoteDirectoryResponse {
         entities,
         next_page_token: result.next_page_token.clone(),
+    }
+}
+
+/// An operation as `RemoteEntity.supported_operations` names it.
+fn operation_name(o: i32) -> Option<&'static str> {
+    match mp::Operation::try_from(o).ok()? {
+        mp::Operation::Send => Some("send"),
+        mp::Operation::Read => Some("read"),
+        mp::Operation::History => Some("history"),
+        mp::Operation::ThreadReply => Some("thread_reply"),
+        mp::Operation::Unspecified => None,
     }
 }
 

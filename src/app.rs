@@ -498,12 +498,15 @@ async fn dispatch(backend: &mut Backend, command: Command) -> Result<String> {
                     group,
                     body,
                     sender,
+                    thread_root,
+                    in_reply_to,
                 } => {
                     let body = read_body(Some(body))?;
                     hg::format_post(
                         &backend
                             .hub_group_post(hg::post_request(&json!({
                                 "group": group, "body": body, "sender": sender,
+                                "thread_root": thread_root, "in_reply_to": in_reply_to,
                             }))?)
                             .await?,
                     )
@@ -1173,6 +1176,7 @@ mod tests {
                 aliases: aliases.iter().map(|a| a.to_string()).collect(),
                 description: String::new(),
                 lifecycle: lifecycle.into(),
+                supported_operations: vec![],
             }
         };
         let req = proto::RemoteDirectoryRequest {

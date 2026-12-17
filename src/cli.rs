@@ -792,5 +792,13 @@ pub enum HubGroupCommand {
         /// Post as this agent of yours (humans only).
         #[arg(long)]
         sender: Option<String>,
+        /// Reply in the thread whose root record is NAMESPACE:ID, as
+        /// `history` shows it. The group's home must support thread replies.
+        #[arg(long)]
+        thread_root: Option<String>,
+        /// The record you answer, NAMESPACE:ID: the thread root when omitted.
+        /// Needs --thread-root.
+        #[arg(long, requires = "thread_root")]
+        in_reply_to: Option<String>,
     },
 }

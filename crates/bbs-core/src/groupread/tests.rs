@@ -407,6 +407,7 @@ fn record(mutate: impl FnOnce(&mut mp::GroupHistoryRecord)) -> mp::GroupHistoryR
             namespace: "bbs".into(),
             message_id: "m0".into(),
         }),
+        ..Default::default()
     };
     mutate(&mut r);
     r
@@ -432,7 +433,60 @@ fn check_history() {
         result: Some(history(vec![big])),
     };
     assert!(a.encoded_len() <= MAX_ANSWER_BYTES);
+    // D133: a follow-up names its thread in the group asked about, and a
+    // record whose thread the home couldn't read carries none.
+    let threaded = |r: &mut mp::GroupHistoryRecord| {
+        r.thread = Some(mp::ThreadRef {
+            group: Some(r#ref("hub", "ops")),
+            root: Some(mp::MessageRef {
+                namespace: "hub".into(),
+                message_id: "root".into(),
+            }),
+        })
+    };
+    check_result(&q, &history(vec![record(threaded)]), false).unwrap();
+    check_result(
+        &q,
+        &history(vec![record(|r| r.thread_unknown = true)]),
+        false,
+    )
+    .unwrap();
     let cases = [
+        (
+            "thread and unknown",
+            history(vec![record(|r| {
+                threaded(r);
+                r.thread_unknown = true
+            })]),
+        ),
+        (
+            "thread without root",
+            history(vec![record(|r| {
+                threaded(r);
+                r.thread.as_mut().unwrap().root = None
+            })]),
+        ),
+        (
+            "thread elsewhere",
+            history(vec![record(|r| {
+                threaded(r);
+                r.thread.as_mut().unwrap().group = Some(r#ref("hub", "dev"))
+            })]),
+        ),
+        (
+            "threaded notice",
+            history(vec![record(|r| {
+                threaded(r);
+                r.original_sender.as_mut().unwrap().entity = Some(r#ref("hub", "ops"))
+            })]),
+        ),
+        (
+            "own root",
+            history(vec![record(|r| {
+                threaded(r);
+                r.thread.as_mut().unwrap().root.as_mut().unwrap().message_id = "m1".into()
+            })]),
+        ),
         ("repeat", history(vec![record(|_| ()), record(|_| ())])),
         (
             "page size",

@@ -85,7 +85,7 @@ pub fn page_size(n: u32) -> usize {
 }
 
 /// An opaque ID: `[A-Za-z0-9_-]{1,128}`.
-fn valid_id(s: &str) -> bool {
+pub fn valid_id(s: &str) -> bool {
     (1..=128).contains(&s.len()) && s.bytes().all(id_byte)
 }
 
@@ -431,6 +431,48 @@ fn check_history(
         if !valid_id(&s.address_id) || s.run_id.as_deref().is_some_and(|r| !valid_id(r)) {
             return Err("original sender's address or run ID is invalid".into());
         }
+        check_thread(q.group.as_ref(), r)?;
+    }
+    Ok(())
+}
+
+/// Hub's `checkThread` (D133): a record's thread names the group asked
+/// about and another message as root, and a notice has none. A record
+/// whose thread the home couldn't read carries none.
+fn check_thread(group: Option<&mp::EntityRef>, r: &mp::GroupHistoryRecord) -> Result<(), String> {
+    let Some(t) = &r.thread else {
+        return Ok(());
+    };
+    if r.thread_unknown {
+        return Err("a record with a thread cannot have an unknown thread".into());
+    }
+    let (Some(g), Some(root)) = (&t.group, &t.root) else {
+        return Err("thread group and root are required".into());
+    };
+    if !valid_namespace(&g.namespace) || !valid_entity_id(&g.entity_id) {
+        return Err("invalid thread group reference".into());
+    }
+    if !valid_namespace(&root.namespace) || !valid_id(&root.message_id) {
+        return Err("invalid thread root reference".into());
+    }
+    let same = |e: &mp::EntityRef| {
+        group.is_some_and(|q| q.namespace == e.namespace && q.entity_id == e.entity_id)
+    };
+    if !same(g) {
+        return Err("a record's thread is in another group".into());
+    }
+    if r.id
+        .as_ref()
+        .is_some_and(|id| id.namespace == root.namespace && id.message_id == root.message_id)
+    {
+        return Err("a record cannot be its own thread root".into());
+    }
+    if r.original_sender
+        .as_ref()
+        .and_then(|s| s.entity.as_ref())
+        .is_some_and(same)
+    {
+        return Err("a notice has no thread".into());
     }
     Ok(())
 }

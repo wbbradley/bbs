@@ -685,6 +685,25 @@ through the `bbs_hub_*` tools and `bbs hub-group`; each call fans out to up to
 8 homes and shares the relay's pending-query limit with every other caller, so
 the tool descriptions tell agents not to poll.
 
+**Hub group threads (D133).** Hub's history records carry a follow-up's
+`thread` root, or `thread_unknown` when the home couldn't read the thread; the
+answer check refuses a thread in another group, a record that is its own root,
+a threaded notice and a record with both. `HubHistoryRecord` passes them on
+(`thread_root_*`, `thread_unknown`). The group page groups the loaded records
+by thread, one level: a record with a thread follows its root, a notice or a
+`thread_unknown` record stands alone with no reply action, and any other
+record is a root. A thread's follow-ups show oldest first under its root, or
+under a placeholder naming the root while it is on a page not yet loaded; BBS
+asks for no extra pages. `HubGroupPost` takes `thread_root` and `in_reply_to`
+(`NAMESPACE:ID`): `thread_root` alone answers the root itself, and
+`in_reply_to` without it is refused. Before anything is stored, a thread reply
+asks the group's home directory as the caller, and is refused
+(`FAILED_PRECONDITION`) unless the group is active and its default address
+supports `OPERATION_THREAD_REPLY`. The post is then an ordinary `send_remote`
+message carrying the group's `ThreadRef` and the parent as `in_reply_to`; the
+group's home validates the root. `RemoteDirectory` lists each entity's default
+address's supported operations. BBS's own groups have no threads.
+
 **Group copies and replies (D092, D127).** An imported group copy stays from
 the group, which sent it: `from_name` is the group's `id:ENTITY@NAMESPACE`, of
 kind `remote`, as for any remote sender, so a client that knows nothing of

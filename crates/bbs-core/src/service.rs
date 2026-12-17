@@ -1780,7 +1780,7 @@ fn send_as(ctx: &Ctx, me: db::Principal, req: &proto::SendRequest) -> Result<pro
         if address.address.entity.namespace == db::namespace(ctx.conn)? {
             return send_local_id(ctx, &me, reference, &address, body);
         }
-        let (id, to) = integration::send_remote(ctx, &me, reference, body, None)?;
+        let (id, to) = integration::send_remote(ctx, &me, reference, body, None, None)?;
         return Ok(proto::SendResponse {
             to,
             recipients: None,
@@ -1954,7 +1954,7 @@ fn reply(
         .into()),
         db::ReplyTarget::Remote(reference) => {
             let reference = reference.strip_prefix("id:").unwrap_or(&reference);
-            let (id, to) = integration::send_remote(ctx, me, reference, body, answers)?;
+            let (id, to) = integration::send_remote(ctx, me, reference, body, answers, None)?;
             Ok(proto::SendResponse {
                 to,
                 recipients: None,
