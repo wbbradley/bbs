@@ -37,6 +37,8 @@ pub const BLOCKERS: &str = "blockers.v1";
 pub const BLOCKERS_MINE: &str = "blockers-mine.v1";
 /// Closed-only blocker lists ordered by when each closed.
 pub const BLOCKERS_CLOSED_ORDER: &str = "blockers-closed-order.v1";
+/// Open blocker lists newest first or by latest version.
+pub const BLOCKERS_ORDER: &str = "blockers-order.v1";
 /// Structured blocker options and answers selecting them.
 pub const BLOCKER_CHOICES: &str = "blocker-choices.v1";
 /// Goal proposals: blockers whose approval sets the agent's goal.
@@ -473,6 +475,9 @@ impl Backend {
             Backend::Remote(r) => {
                 let capability = if req.closed_only || req.before_closed_id.is_some() {
                     BLOCKERS_CLOSED_ORDER
+                } else if req.order != proto::BlockerOrder::Queue as i32 || req.before_id.is_some()
+                {
+                    BLOCKERS_ORDER
                 } else if req.mine {
                     BLOCKERS_MINE
                 } else {
@@ -1522,6 +1527,15 @@ mod tests {
                 before_closed_id: Some(9),
                 ..Default::default()
             },
+            proto::ListBlockersRequest {
+                mine: true,
+                order: proto::BlockerOrder::Newest as i32,
+                ..Default::default()
+            },
+            proto::ListBlockersRequest {
+                before_id: Some(9),
+                ..Default::default()
+            },
         ] {
             assert!(backend.list_blockers(req).await.is_err());
         }
@@ -1591,6 +1605,8 @@ mod tests {
             ("ListBlockers", Some("blockers-mine.v1")),
             ("ListBlockers", Some("blockers-closed-order.v1")),
             ("ListBlockers", Some("blockers-closed-order.v1")),
+            ("ListBlockers", Some("blockers-order.v1")),
+            ("ListBlockers", Some("blockers-order.v1")),
             ("GetBlocker", Some("blockers.v1")),
             ("PutBlocker", Some("blockers.v1")),
             ("AnswerBlocker", Some("blockers.v1")),

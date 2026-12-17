@@ -12,7 +12,7 @@ import { PageHeader } from "../components/PageHeader";
 import { BlockerOptions } from "../components/BlockerOptions";
 import { MicButton } from "../components/Dictation";
 import { Link, paths } from "../router";
-import { useBoard } from "../store";
+import { useBoard, usePrefs, type BlockerSort } from "../store";
 import { BlockerChoiceMode, BlockerStatus, Kind, type Blocker, type BlockerMutationResponse } from "../types";
 import { ago, draftOwnerNow, loadDraft, ownedKey, randomKey, revealDetail, same, saveDraft, storage } from "../util";
 
@@ -108,6 +108,12 @@ export function BlockerPage({ id, openNav }: { id: number } & PageProps) {
   </>;
 }
 
+const SORTS: [BlockerSort, string, string][] = [
+  ["oldest", "Oldest", "Oldest first; a rewritten blocker keeps its place"],
+  ["newest", "Newest", "Newest first; a rewritten blocker keeps its place"],
+  ["updated", "Updated", "Most recently written or rewritten first"],
+];
+
 /** Open blockers to answer, then the most recently closed, read only. */
 function Queue() {
   const board = useBoard();
@@ -162,8 +168,9 @@ function Queue() {
   const roots = rows.map((b) => b.root_id);
   // A version that closes leaves the open listing, so a change there may add
   // to the closed one.
+  const [prefs, setPrefs] = usePrefs();
   const closed = useClosedBlockers(
-    board.has("blockers-closed-order.v1") && board.blockers !== null,
+    prefs.showClosedBlockers && board.has("blockers-closed-order.v1") && board.blockers !== null,
     `${board.blockers?.active_count}:${listed.map((b) => b.id).join(",")}`,
   );
   const closedRows = (closed.rows ?? []).filter((b) => !roots.includes(b.root_id));
@@ -284,6 +291,24 @@ function Queue() {
   return (
         <div className="blockers">
           <div className="blocker-list">
+            {board.has("blockers-order.v1") && (
+              <div className="blocker-toolbar">
+                <span className="faint">Sort</span>
+                <div className="segmented" role="group" aria-label="Sort open blockers">
+                  {SORTS.map(([sort, label, title]) => (
+                    <button
+                      key={sort}
+                      className={prefs.blockerSort === sort ? "on" : ""}
+                      aria-pressed={prefs.blockerSort === sort}
+                      title={title}
+                      onClick={() => setPrefs({ blockerSort: sort })}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="blocker-list-title">Open</div>
             {rows.length === 0 && (
               <div className="empty">{board.blockers ? "No open blockers." : board.blockersError ?? "Loading…"}</div>

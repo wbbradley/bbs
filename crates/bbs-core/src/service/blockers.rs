@@ -199,6 +199,22 @@ pub fn list_blockers(
     if !req.closed_only && req.before_closed_id.is_some() {
         bail!("before_closed_id requires closed_only");
     }
+    let Ok(order) = proto::BlockerOrder::try_from(req.order) else {
+        bail!("unknown blocker order {}", req.order);
+    };
+    let queue = order == proto::BlockerOrder::Queue;
+    if let Some(id) = req.before_id {
+        positive(id, "order cursor")?;
+    }
+    if req.closed_only && !queue {
+        bail!("closed-only blockers are listed by when they closed; set no order");
+    }
+    if queue && req.before_id.is_some() {
+        bail!("before_id requires the newest or updated order");
+    }
+    if !queue && req.after_root_id.is_some() {
+        bail!("the newest and updated orders use before_id, not after_root_id");
+    }
     with_ctx(conn, caller, |ctx| {
         let actor = ctx.actor()?;
         let human = if req.mine {
@@ -224,9 +240,19 @@ pub fn list_blockers(
                     before: req.before_closed_id,
                 }
             } else {
-                store::ListMode::All {
-                    include_closed: req.include_closed,
-                    after: req.after_root_id.unwrap_or(0),
+                match order {
+                    proto::BlockerOrder::Queue => store::ListMode::All {
+                        include_closed: req.include_closed,
+                        after: req.after_root_id.unwrap_or(0),
+                    },
+                    proto::BlockerOrder::Newest => store::ListMode::Newest {
+                        include_closed: req.include_closed,
+                        before: req.before_id,
+                    },
+                    proto::BlockerOrder::Updated => store::ListMode::Updated {
+                        include_closed: req.include_closed,
+                        before: req.before_id,
+                    },
                 }
             },
             limit + 1,
@@ -234,10 +260,17 @@ pub fn list_blockers(
         let has_more = rows.len() > limit;
         rows.truncate(limit);
         let last = has_more.then(|| rows.last().expect("nonempty page"));
-        let next_after_root_id = last.filter(|_| !req.closed_only).map(|r| r.root_id);
+        let next_after_root_id = last
+            .filter(|_| !req.closed_only && queue)
+            .map(|r| r.root_id);
         let next_before_closed_id = last
             .filter(|_| req.closed_only)
             .map(|r| r.outcome.as_ref().expect("a closed blocker").id);
+        let next_before_id = last.and_then(|r| match order {
+            proto::BlockerOrder::Queue => None,
+            proto::BlockerOrder::Newest => Some(r.root_id),
+            proto::BlockerOrder::Updated => Some(r.id),
+        });
         Ok(proto::ListBlockersResponse {
             blockers: rows
                 .into_iter()
@@ -247,6 +280,7 @@ pub fn list_blockers(
             has_more,
             next_after_root_id,
             next_before_closed_id,
+            next_before_id,
         })
     })
 }
@@ -1892,6 +1926,85 @@ mod tests {
         .unwrap();
         assert_eq!(history.history[0].id, one.id);
         assert!(!history.has_more);
+    }
+
+    #[test]
+    fn newest_and_updated_orders_page_from_the_top_and_skip_closed_chains() {
+        let mut b = Board::memory();
+        let one = b.put(0, "one", None, "one");
+        let two = b.put(1, "two", None, "two");
+        let three = b.put(0, "three", None, "three");
+        let closed = b.put(1, "closed", None, "closed");
+        b.answer(0, closed.id, "answer").unwrap();
+        let new_one = b.put(0, "new one", Some(one.id), "new-one");
+        let ids = |b: &mut Board, order: proto::BlockerOrder| {
+            let mut ids = Vec::new();
+            let mut before_id = None;
+            loop {
+                let page = list_blockers(
+                    &mut b.conn,
+                    &b.humans[2],
+                    proto::ListBlockersRequest {
+                        order: order as i32,
+                        before_id,
+                        limit: Some(2),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                assert_eq!(page.active_count, 3);
+                assert_eq!(page.next_after_root_id, None);
+                ids.extend(page.blockers.iter().map(|x| x.id));
+                if !page.has_more {
+                    assert_eq!(page.next_before_id, None);
+                    return ids;
+                }
+                before_id = page.next_before_id;
+            }
+        };
+        // A rewrite keeps its root's place in the newest order and moves
+        // to the top in the updated one.
+        assert_eq!(
+            ids(&mut b, proto::BlockerOrder::Newest),
+            [three.id, two.id, new_one.id]
+        );
+        assert_eq!(
+            ids(&mut b, proto::BlockerOrder::Updated),
+            [new_one.id, three.id, two.id]
+        );
+    }
+
+    #[test]
+    fn orders_refuse_the_wrong_cursor_and_closed_only() {
+        let mut b = Board::memory();
+        let newest = proto::BlockerOrder::Newest as i32;
+        for req in [
+            proto::ListBlockersRequest {
+                order: newest,
+                after_root_id: Some(1),
+                ..Default::default()
+            },
+            proto::ListBlockersRequest {
+                before_id: Some(1),
+                ..Default::default()
+            },
+            proto::ListBlockersRequest {
+                order: newest,
+                closed_only: true,
+                ..Default::default()
+            },
+            proto::ListBlockersRequest {
+                order: newest,
+                before_id: Some(0),
+                ..Default::default()
+            },
+            proto::ListBlockersRequest {
+                order: 7,
+                ..Default::default()
+            },
+        ] {
+            assert!(list_blockers(&mut b.conn, &b.humans[0], req).is_err());
+        }
     }
 
     #[test]

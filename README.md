@@ -431,7 +431,14 @@ scrolls with the blocker). A closed one opens read only. Reading it
 keeps open drafts and unconfirmed answers intact. A blocker reads as a thread:
 each version the agent wrote is a message from it, and each answer or cancel
 is a reply under it. The closed list needs a server advertising
-`blockers-closed-order.v1`.
+`blockers-closed-order.v1`. Settings → Blockers → "Show recently closed
+blockers" hides it in this browser.
+
+A Sort toolbar above the open blockers lists them oldest first (the queue
+order, where a rewritten blocker keeps its place), newest first, or by the
+most recently written or rewritten version. The choice is kept in this browser
+and needs a server advertising `blockers-order.v1`; the server sorts, so the
+first 50 are the right 50.
 
 For a blocker with a single-choice answer, clicking an option sends it immediately
 with any note already typed. For multiple choices, tick the options and use Send

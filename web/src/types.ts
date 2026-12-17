@@ -248,7 +248,12 @@ export interface ListBlockersResponse {
   next_after_root_id: number | null;
   /** With closed_only and has_more: the next page's before_closed_id. */
   next_before_closed_id?: number | null;
+  /** With the newest or updated order and has_more: the next page's before_id. */
+  next_before_id?: number | null;
 }
+
+/** ListBlockersRequest.order (blockers-order.v1); the queue order is the default. */
+export const BlockerOrder = { Queue: 0, Newest: 1, Updated: 2 } as const;
 
 export interface AgentNote {
   agent_id: number;

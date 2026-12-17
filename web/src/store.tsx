@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { rpc, useWatch, type WatchState } from "./api";
 import {
+  BlockerOrder,
   Kind,
   type Agent,
   type AgentNote,
@@ -72,31 +73,43 @@ const BLOCKER_POLL_MS = 3000;
 const BLOCKER_BACKSTOP_MS = 60000;
 const BLOCKER_PAGE = 50;
 
+/** The list_blockers arguments for a sort and, past the first page, its cursor. */
+export function blockerOrderArgs(sort: BlockerSort, cursor?: number): Record<string, number> {
+  if (sort === "oldest") return cursor === undefined ? {} : { after_root_id: cursor };
+  const order = sort === "newest" ? BlockerOrder.Newest : BlockerOrder.Updated;
+  return cursor === undefined ? { order } : { order, before_id: cursor };
+}
+
 /**
  * Count the open blockers of a listing by creating agent, and find the
- * newest root, reading the pages after `first` to the end; null if a page
- * fails, the cursor does not move on, or `going` says to stop, so no partial
- * count is ever taken for whole.
+ * newest root, reading the pages after `first`, listed in `sort` order, to
+ * the end; null if a page fails, the cursor does not move on, or `going`
+ * says to stop, so no partial count is ever taken for whole.
  */
 export async function tallyBlockers(
   first: ListBlockersResponse,
   going: () => boolean = () => true,
+  sort: BlockerSort = "oldest",
 ): Promise<{ counts: Map<number, number>; newest: number } | null> {
   const counts = new Map<number, number>();
   let newest = 0;
   let page = first;
-  let cursor = 0;
+  let cursor: number | null = null;
   for (;;) {
     for (const b of page.blockers) {
       if (b.creator?.kind === Kind.Agent) counts.set(b.creator.id, (counts.get(b.creator.id) ?? 0) + 1);
       newest = Math.max(newest, b.root_id);
     }
     if (!page.has_more) return { counts, newest };
-    const next = page.next_after_root_id;
-    if (next === null || next === undefined || next <= cursor || !going()) return null;
+    const next = sort === "oldest" ? page.next_after_root_id : page.next_before_id;
+    if (next === null || next === undefined || !going()) return null;
+    // Oldest first pages up through roots; the other orders page down.
+    if (cursor !== null && (sort === "oldest" ? next <= cursor : next >= cursor)) return null;
     cursor = next;
     try {
-      page = await rpc<ListBlockersResponse>("list_blockers", { mine: true, limit: BLOCKER_PAGE, after_root_id: next });
+      page = await rpc<ListBlockersResponse>("list_blockers", {
+        mine: true, limit: BLOCKER_PAGE, ...blockerOrderArgs(sort, next),
+      });
     } catch {
       return null;
     }
@@ -168,6 +181,11 @@ export function BoardProvider({
   const blockersListedAt = useRef(0);
   // The summary stream's blockers_revision; null until a server sends one.
   const blockersRevision = useRef<number | null>(null);
+  const [prefs] = usePrefs();
+  // An older server lists only in queue order.
+  const blockerSort: BlockerSort = has("blockers-order.v1") ? prefs.blockerSort : "oldest";
+  const blockerSortNow = useRef(blockerSort);
+  blockerSortNow.current = blockerSort;
   const refreshBlockers = useCallback(() => {
     if (!live.current || !has("blockers-mine.v1")) return;
     if (blockersBusy.current) {
@@ -177,14 +195,15 @@ export function BoardProvider({
     blockersBusy.current = true;
     blockersAgain.current = false;
     blockersListedAt.current = Date.now();
-    rpc<ListBlockersResponse>("list_blockers", { mine: true, limit: BLOCKER_PAGE })
+    const sort = blockerSortNow.current;
+    rpc<ListBlockersResponse>("list_blockers", { mine: true, limit: BLOCKER_PAGE, ...blockerOrderArgs(sort) })
       .then(async (r) => {
         if (!live.current) return;
         // The first page is the queue's, shown at once; any later pages
         // only complete the creators' counts.
         setBlockers(r);
         setBlockersError(null);
-        const tally = await tallyBlockers(r, () => live.current);
+        const tally = await tallyBlockers(r, () => live.current, sort);
         if (!tally || !live.current) return;
         const { counts, newest } = tally;
         setCreatedBlockers((old) => (sameCounts(old, counts) ? old : counts));
@@ -329,6 +348,14 @@ export function BoardProvider({
     };
   }, [refreshAgents, refreshGroups, refreshBlockers]);
 
+  // A new sort lists again in that order; the first listing is the mount's.
+  const listedSort = useRef(blockerSort);
+  useEffect(() => {
+    if (listedSort.current === blockerSort) return;
+    listedSort.current = blockerSort;
+    refreshBlockers();
+  }, [blockerSort, refreshBlockers]);
+
   const agents = useMemo<LiveAgent[]>(
     () =>
       listed.map((a) => {
@@ -427,6 +454,9 @@ export function sortAgents(
 
 // ---- Preferences: kept in this browser ----
 
+/** How the blockers queue lists open blockers. */
+export type BlockerSort = "oldest" | "newest" | "updated";
+
 export interface Prefs {
   theme: "dark" | "light";
   compact: boolean;
@@ -434,6 +464,9 @@ export interface Prefs {
   blockerSound: boolean;
   /** The launcher shows only your agents, their notes and groups, and your and their mail. */
   launcherMine: boolean;
+  blockerSort: BlockerSort;
+  /** The blockers queue lists the most recently closed below the open ones. */
+  showClosedBlockers: boolean;
 }
 
 const PREFS_KEY = "bbs-prefs";
@@ -443,6 +476,8 @@ const defaults: Prefs = {
   compactHidesThoughts: false,
   blockerSound: true,
   launcherMine: false,
+  blockerSort: "oldest",
+  showClosedBlockers: true,
 };
 
 function loadPrefs(): Prefs {

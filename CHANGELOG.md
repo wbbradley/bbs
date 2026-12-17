@@ -8,6 +8,15 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- Blockers page: a Sort toolbar lists open blockers oldest first (the queue
+  order), newest first, or most recently updated first, and Settings →
+  Blockers can hide the recently closed list. Both choices are kept in the
+  browser. `ListBlockersRequest` gains `order` and the `before_id` cursor,
+  with `next_before_id` in the response, under the capability
+  `blockers-order.v1`.
+
 ## 0.51.0 - 2026-12-17
 
 ### Added

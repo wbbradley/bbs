@@ -34,6 +34,16 @@ export function SettingsPage({ openNav }: PageProps) {
           Compact view also hides reasoning
         </label>
 
+        <h3 style={{ marginTop: 32 }}>Blockers</h3>
+        <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <input
+            type="checkbox"
+            checked={prefs.showClosedBlockers}
+            onChange={(e) => setPrefs({ showClosedBlockers: e.target.checked })}
+          />
+          Show recently closed blockers below the open ones
+        </label>
+
         <h3 style={{ marginTop: 32 }}>Sound</h3>
         <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <input

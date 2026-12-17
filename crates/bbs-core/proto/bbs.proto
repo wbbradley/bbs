@@ -419,6 +419,20 @@ message ListBlockersRequest {
   reserved 8;
   // Exclusive cursor, only with closed_only: next_before_closed_id.
   optional int64 before_closed_id = 9;
+  // Order of a list that is not closed_only. Anything but the queue order
+  // requires blockers-order.v1 and pages with before_id, not after_root_id.
+  BlockerOrder order = 10;
+  // Exclusive cursor for the newest and updated orders: next_before_id.
+  optional int64 before_id = 11;
+}
+
+enum BlockerOrder {
+  // Oldest root first: a rewrite keeps its chain's place.
+  BLOCKER_ORDER_QUEUE = 0;
+  // Newest root first.
+  BLOCKER_ORDER_NEWEST = 1;
+  // Newest current version first: a rewrite moves its chain to the top.
+  BLOCKER_ORDER_UPDATED = 2;
 }
 
 message ListBlockersResponse {
@@ -429,6 +443,8 @@ message ListBlockersResponse {
   reserved 5;
   // With closed_only and has_more: pass as before_closed_id for the next page.
   optional int64 next_before_closed_id = 6;
+  // With the newest or updated order and has_more: pass as before_id.
+  optional int64 next_before_id = 7;
 }
 
 message GetBlockerRequest {

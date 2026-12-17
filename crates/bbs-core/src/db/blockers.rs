@@ -130,6 +130,17 @@ pub enum ListMode {
     All { include_closed: bool, after: i64 },
     /// Closed chains, most recently closed first, before a terminal event id.
     Closed { before: Option<i64> },
+    /// Open (and optionally closed) chains, newest root first, before a root.
+    Newest {
+        include_closed: bool,
+        before: Option<i64>,
+    },
+    /// Open (and optionally closed) chains, newest current version first,
+    /// before a version id.
+    Updated {
+        include_closed: bool,
+        before: Option<i64>,
+    },
 }
 
 pub fn list(
@@ -139,18 +150,33 @@ pub fn list(
     mode: ListMode,
     limit: usize,
 ) -> Result<Vec<Row>> {
+    let open = |include_closed| if include_closed { "1" } else { "e.id IS NULL" };
     let (predicate, key, comparison, order, cursor) = match mode {
         ListMode::All {
             include_closed,
             after,
         } => (
-            if include_closed { "1" } else { "e.id IS NULL" },
+            open(include_closed),
             "COALESCE(b.root_id, b.id)",
             ">",
             "ASC",
             Some(after),
         ),
         ListMode::Closed { before } => ("e.id IS NOT NULL", "e.id", "<", "DESC", before),
+        ListMode::Newest {
+            include_closed,
+            before,
+        } => (
+            open(include_closed),
+            "COALESCE(b.root_id, b.id)",
+            "<",
+            "DESC",
+            before,
+        ),
+        ListMode::Updated {
+            include_closed,
+            before,
+        } => (open(include_closed), "b.id", "<", "DESC", before),
     };
     let mut query = conn.prepare(&format!(
         "{select} WHERE {scope} AND successor.id IS NULL
