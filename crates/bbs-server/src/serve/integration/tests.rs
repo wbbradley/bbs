@@ -4805,7 +4805,7 @@ fn ops_ref() -> proto::HubEntity {
     }
 }
 
-/// A group page, its history, and who the caller may post as.
+/// Another person's agent is never offered, even with a write grant.
 #[tokio::test]
 async fn hub_group_senders_are_the_caller_first_then_only_their_own_agents() {
     let rig = Rig::new().await;
@@ -4866,6 +4866,7 @@ async fn hub_group_senders_are_the_caller_first_then_only_their_own_agents() {
     );
 }
 
+/// A group page, its history, and who the caller may post as.
 #[tokio::test]
 async fn a_hub_group_page_reads_info_history_and_senders() {
     let rig = Rig::new().await;
