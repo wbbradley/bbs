@@ -756,6 +756,7 @@ pub fn post(
         let mut names = Vec::new();
         for (agent, name) in mentioned {
             let note = mention_note(&sender.name, &reference, root, &req.body);
+            super::validate_body(&note)?;
             super::send_direct(ctx, (&sender, ""), (agent, ""), &note, None)?;
             names.push(name);
         }
@@ -815,7 +816,22 @@ fn mentioned_agents(
 
 /// What a mentioned agent is sent (D136): the post, its thread, and how to
 /// read and answer the thread.
+/// The most of a post's body a mention note quotes; the thread has it all.
+const MENTION_QUOTE_BYTES: usize = 8 * 1024;
+
 fn mention_note(sender: &str, group: &str, root: &str, body: &str) -> String {
+    let body = if body.len() <= MENTION_QUOTE_BYTES {
+        body.to_string()
+    } else {
+        let mut end = MENTION_QUOTE_BYTES;
+        while !body.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!(
+            "{}…\n(cut here; read the thread for the rest)",
+            &body[..end]
+        )
+    };
     format!(
         "{sender} mentioned you in a thread of {group}:\n\n{body}\n\n\
          Thread root: {root}. Read the whole thread: `bbs hub-group thread {group} {root}` \

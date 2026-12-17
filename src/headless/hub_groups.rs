@@ -116,6 +116,8 @@ pub fn thread_request(args: &Value) -> Result<(proto::HubEntity, String)> {
 pub struct Thread {
     root: Option<proto::HubHistoryRecord>,
     replies: Vec<proto::HubHistoryRecord>,
+    /// Why reading stopped early: a page's outcome, code and detail.
+    error: String,
 }
 
 impl Thread {
@@ -161,7 +163,13 @@ pub async fn read_thread(
             proto::FindOutcome::Complete | proto::FindOutcome::More
         );
         if failed {
-            return Ok(format_history(&r));
+            thread.error = [outcome(r.outcome.into()), &r.error_code, &r.detail]
+                .iter()
+                .filter(|s| !s.is_empty())
+                .copied()
+                .collect::<Vec<_>>()
+                .join(": ");
+            break;
         }
         if thread.add(root, &r.records) || r.next_page_token.is_empty() {
             break;
@@ -174,6 +182,7 @@ pub async fn read_thread(
 pub fn format_thread(t: &Thread) -> String {
     done(json!({
         "complete": t.root.is_some(),
+        "error": t.error,
         "detail": if t.root.is_some() {
             ""
         } else {
