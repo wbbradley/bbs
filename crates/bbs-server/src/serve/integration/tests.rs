@@ -5049,6 +5049,12 @@ async fn hub_group_thread_replies_check_the_directory_first() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err:?}");
+    // So is a malformed root: the thread is checked before the directory.
+    let err = server(&rig)
+        .hub_group_post(reply("r1", ""))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err:?}");
 
     let group_with = |ops: &[mp::Operation]| mp::EntityDescriptor {
         addresses: vec![mp::AddressDescriptor {

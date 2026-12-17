@@ -869,6 +869,9 @@ impl Server {
     ) -> Result<(), Status> {
         const RPC: &str = "hub_group_post";
         self.0.protocol.validate(req.metadata())?;
+        let args = req.get_ref();
+        service::hub_groups::check_thread_args(&args.thread_root, &args.in_reply_to)
+            .map_err(Status::invalid_argument)?;
         let peer = req.remote_addr().map(|addr| addr.ip());
         let caller = Arc::new(caller(req, self.0.require_human_token));
         self.0.enforce_auth_rate(peer, &caller).await?;

@@ -796,6 +796,14 @@ fn thread_of(
     Ok((Some(thread), Some(parent)))
 }
 
+/// A thread reply's references, checked before the directory is asked.
+pub fn check_thread_args(thread_root: &str, in_reply_to: &str) -> Result<(), String> {
+    let group = mp::EntityRef::default();
+    thread_of(&group, thread_root, in_reply_to)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 /// The preflight a thread reply needs (D133): in a fresh directory result,
 /// the group is active and its default address supports thread replies.
 pub fn check_thread_reply(r: &mp::DirectoryResult, group: &proto::HubEntity) -> Result<(), String> {
