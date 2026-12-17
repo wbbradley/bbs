@@ -242,6 +242,45 @@ fn request_key(key: Option<String>) -> String {
     key.unwrap_or_else(|| data_encoding::HEXLOWER.encode(&rand::random::<[u8; 16]>()))
 }
 
+/// `bbs blocker put --option ID=LABEL ...`, validated before the RPC with the
+/// server's own rules. No options means a free-text blocker.
+fn cli_choices(
+    options: Vec<String>,
+    select_many: bool,
+    min: Option<u32>,
+    max: Option<u32>,
+) -> Result<Option<proto::BlockerChoices>> {
+    if options.is_empty() {
+        return Ok(None);
+    }
+    let options = options
+        .into_iter()
+        .map(|option| {
+            let (id, label) = option
+                .split_once('=')
+                .with_context(|| format!("--option {option:?} must be ID=LABEL"))?;
+            Ok(proto::BlockerOption {
+                id: id.to_owned(),
+                label: label.to_owned(),
+                detail: None,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mode = if select_many {
+        proto::BlockerChoiceMode::BlockerSelectMany
+    } else {
+        proto::BlockerChoiceMode::BlockerSelectOne
+    };
+    bbs_core::blocker_choices::validate(&proto::BlockerChoices {
+        mode: mode.into(),
+        options,
+        min,
+        max,
+    })
+    .context("invalid blocker choices")
+    .map(Some)
+}
+
 fn human_row(value: &Value) -> String {
     let mut text = format!(
         "#{} [{}] {}\n{}\n",
@@ -306,10 +345,15 @@ pub async fn run(
             group: _,
             replaces,
             request_key: key,
+            options,
+            select_many,
+            min,
+            max,
             body,
         } => {
+            let choices = cli_choices(options, select_many, min, max)?;
             let key = request_key(key);
-            let response = backend.put_blocker(proto::PutBlockerRequest { body: crate::app::read_body(body)?, replaces, request_key: key.clone(), ..Default::default() }).await
+            let response = backend.put_blocker(proto::PutBlockerRequest { body: crate::app::read_body(body)?, replaces, request_key: key.clone(), choices, ..Default::default() }).await
                 .with_context(|| format!("blocker request key {key}; reuse --request-key with the same payload if retrying"))?;
             mutation(&response, &key)
         }

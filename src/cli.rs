@@ -561,6 +561,19 @@ pub enum BlockerCommand {
         /// Reuse with the same payload after an uncertain acknowledgement.
         #[arg(long)]
         request_key: Option<String>,
+        /// A response option as ID=LABEL, repeatable, 2 to 8 in display order
+        /// (blocker-choices.v1). IDs are 1 to 32 of a-z, 0-9, _ or -.
+        #[arg(long = "option", value_name = "ID=LABEL")]
+        options: Vec<String>,
+        /// Let the owner pick several options (checkboxes) instead of one.
+        #[arg(long, requires = "options")]
+        select_many: bool,
+        /// With --select-many: fewest picks (default 1).
+        #[arg(long, requires = "select_many")]
+        min: Option<u32>,
+        /// With --select-many: most picks (default all options).
+        #[arg(long, requires = "select_many")]
+        max: Option<u32>,
         /// Markdown; omitted or "-" reads stdin. At most 2 KiB (2048 UTF-8 bytes).
         body: Option<String>,
     },

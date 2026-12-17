@@ -8,6 +8,13 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- `bbs blocker put` takes response options: repeat `--option ID=LABEL` for
+  buttons, or add `--select-many` (with optional `--min` and `--max`) for
+  checkboxes, as the `bbs_blocker_put` tool's `choices` does. The bundled skill
+  describes them.
+
 ## 0.53.0 - 2026-12-17
 
 ### Changed

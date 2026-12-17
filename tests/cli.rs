@@ -3175,6 +3175,74 @@ fn blocker_choices_are_checked_in_the_tool_and_answered_by_selection(mode: Mode)
         mail.contains("Answer:\nSelected: Merge now [merge]\nSelected: Wait for CI [wait]"),
         "{mail}"
     );
+
+    // The CLI takes the same choices as --option ID=LABEL flags.
+    let put_cli = |args: &[&str]| {
+        bbs.run(
+            &[
+                &["--token", &token, "blocker", "put", "--json"],
+                args,
+                &["Ship?"],
+            ]
+            .concat(),
+        )
+    };
+    for (args, reason) in [
+        (vec!["--option", "yes"], "must be ID=LABEL"),
+        (vec!["--option", "yes=Yes"], "2 to 8 options"),
+        (vec!["--option", "Yes=Yes", "--option", "no=No"], "a-z"),
+        (vec!["--min", "1", "--option", "yes=Yes"], "--select-many"),
+        (vec!["--select-many"], "--option"),
+    ] {
+        let out = put_cli(&args);
+        assert!(!out.status.success(), "{args:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(reason), "{args:?}: {err:?} lacks {reason:?}");
+    }
+    let one = put_cli(&["--option", "yes=Yes, ship it", "--option", "no=Not yet"]);
+    assert!(
+        one.status.success(),
+        "{}",
+        String::from_utf8_lossy(&one.stderr)
+    );
+    let one: Value = serde_json::from_slice(&one.stdout).unwrap();
+    let choices = &one["blocker"]["choices"];
+    assert_eq!(choices["mode"], "select_one");
+    assert_eq!(
+        (
+            choices["options"][0]["id"].clone(),
+            choices["options"][0]["label"].clone()
+        ),
+        (json!("yes"), json!("Yes, ship it"))
+    );
+    assert_eq!(choices["options"][1]["id"], "no");
+    let many = put_cli(&[
+        "--select-many",
+        "--max",
+        "2",
+        "--option",
+        "a=A=1",
+        "--option",
+        "b=B",
+        "--option",
+        "c=C",
+    ]);
+    assert!(
+        many.status.success(),
+        "{}",
+        String::from_utf8_lossy(&many.stderr)
+    );
+    let many: Value = serde_json::from_slice(&many.stdout).unwrap();
+    let choices = &many["blocker"]["choices"];
+    assert_eq!(
+        (
+            choices["mode"].clone(),
+            choices["min"].clone(),
+            choices["max"].clone()
+        ),
+        (json!("select_many"), json!(1), json!(2))
+    );
+    assert_eq!(choices["options"][0]["label"], "A=1");
 }
 
 // D131: `bbs find` and `bbs find-context` are the CLI's search; every term
