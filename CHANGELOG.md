@@ -8,6 +8,13 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.53.0 - 2026-12-17
+
+### Changed
+
+- Blockers page: the Sort control sits in the page header, beside the open
+  count.
+
 ### Fixed
 
 - A Hub group's **Post as** list offered every agent on the BBS with a write
