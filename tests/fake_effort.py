@@ -1,7 +1,6 @@
 """No accounts, tools or model calls: effort protocol fixture for local tests."""
 import json
 import sys
-import threading
 
 kind = sys.argv[1]
 scenario = sys.argv[2] if len(sys.argv) > 2 else ''
@@ -15,8 +14,10 @@ def record(kind, **fields):
         f.write(json.dumps(dict(kind=kind, **fields)) + '\n')
 
 def hang():
-    # Never answer: the runner's own timeout is under test.
-    threading.Event().wait()
+    # Never answer: the runner's own timeout is under test. Ends with the
+    # runner, whose exit closes stdin, so no orphan outlives the test.
+    sys.stdin.read()
+    sys.exit(0)
 
 def released(name):
     # Block until the test writes to the FIFO `name`.

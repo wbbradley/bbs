@@ -381,6 +381,20 @@ fn read_fifo(path: &std::path::Path) -> String {
         .expect("the FIFO was written and closed")
 }
 
+/// Release a fake blocked reading the FIFO at `path`. Opening a FIFO to
+/// write blocks until its reader opens it, so this fails the test after
+/// 20 seconds rather than hanging if the fake never gets there.
+fn release_fifo(path: &std::path::Path) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        std::fs::write(path, "go").unwrap();
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(20))
+        .expect("the fake opened the FIFO to wait on it");
+}
+
 /// Wait up to `within` for `child` to exit, and its output; on a timeout it
 /// is killed and the result is `None`.
 fn exited(child: Child, within: Duration) -> Option<Output> {
@@ -5243,7 +5257,7 @@ fn headless_goal_resumes_when_the_agent_reads_its_blocker_mail_itself() {
     db.execute_batch("ROLLBACK").unwrap();
     drop(db);
     bbs.ok(&["--token", &tp, "blocker", "cancel", &id]);
-    std::fs::write(&go, "go").unwrap();
+    release_fifo(&go);
     let read = read_fifo(&read_path);
     assert!(read.contains("was cancelled by"), "{read}");
     drop(thaw);
@@ -5360,7 +5374,7 @@ fn headless_goal_prompts_hold_for_restart_preparation() {
     let notice = "BBS restart preparation: delivery of new messages is paused. Finish your active turns and queued work, then become idle. Your headless process may be restarted. Record any long-running background tasks that you will need to restart or check after restart. Delivery resumes only when your human explicitly resumes it.";
     bbs.ok(&["send", "--to", "Zed", notice]);
     bbs.logged_text("the queued notice", "\"queued\":true");
-    std::fs::write(&hold, "go").unwrap();
+    release_fifo(&hold);
     bbs.until("the notice", || goal_prompts(&bbs).get(1).map(|_| ()));
     assert_eq!(goal_prompts(&bbs)[1], notice);
     // A goal prompt would come as the notice's turn ended, before the next
@@ -5970,7 +5984,7 @@ fn headless_mailbox_messages_are_turns_answered_in_the_mailbox(mode: Mode) {
     // Owner mail during the mailbox turn waits for a turn of its own.
     bbs.ok(&["send", "--to", "Zed", "plain during"]);
     bbs.logged_text("the queued mail", "\"queued\":true");
-    std::fs::write(&release, "").unwrap();
+    release_fifo(&release);
     bbs.until("plain prompt", || (prompts().len() == 2).then_some(()));
     let p = prompts();
     assert!(
@@ -6031,7 +6045,7 @@ fn headless_owner_outage_survives_restart_without_model_rerun() {
     let mut server = bbs.server.take().unwrap();
     server.child.kill().unwrap();
     server.child.wait().unwrap();
-    std::fs::write(&release, "").unwrap();
+    release_fifo(&release);
     bbs.logged_text("durable text while offline", "owner delivery delayed");
     let stopped = run.stop();
     assert!(

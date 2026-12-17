@@ -26,6 +26,20 @@ pub const TRACE: &str =
 /// it traces (its reports to the board), or a FIFO's file name.
 type Rows = HashMap<String, Vec<Value>>;
 
+/// Release a fake blocked reading the FIFO at `path`. Opening a FIFO to
+/// write blocks until its reader opens it, so this fails the test after
+/// `WAIT` rather than hanging if the fake never gets there.
+pub fn release(path: &Path) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        std::fs::write(path, "go").unwrap();
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(WAIT)
+        .expect("the fake opened the FIFO to wait on it");
+}
+
 #[derive(Clone)]
 pub struct Feed(Arc<watch::Sender<Rows>>);
 
@@ -70,8 +84,13 @@ impl Feed {
         std::thread::spawn(move || {
             for line in BufReader::new(stderr).lines() {
                 let Ok(line) = line else { return };
-                if let Some((_, record)) = line.split_once(" bbs::headless::log: ") {
-                    feed.add("log", serde_json::from_str(record).unwrap());
+                // A record that doesn't parse passes through, so the test
+                // fails on what it waited for, with the line in its output.
+                let record = line
+                    .split_once(" bbs::headless::log: ")
+                    .and_then(|(_, record)| serde_json::from_str(record).ok());
+                if let Some(record) = record {
+                    feed.add("log", record);
                 } else if let Some((_, traced)) = line.split_once(" bbs::headless::") {
                     feed.add("traced", traced.into());
                 } else {

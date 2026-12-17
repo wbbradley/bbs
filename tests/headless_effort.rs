@@ -568,7 +568,7 @@ async fn delayed_acp_ack_does_not_clear_new_pending() {
     r.report(|s| s.pending.as_ref().is_some_and(|p| p.request_id == second))
         .await;
     // Only now does the first setting's acknowledgment arrive.
-    std::fs::write(r.home.join("release-low"), "go").unwrap();
+    common::release(&r.home.join("release-low"));
     r.wait_wire(|v| v.iter().any(|v| v["kind"] == "delivered"))
         .await;
     let still_pending = r
@@ -704,7 +704,7 @@ async fn restart_drain(kind: &str) {
     };
     let fetched = Rig::drain(&mut client, draining, |s| s.agents[0].unread == 0).await;
     draining(&fetched);
-    std::fs::write(rig.home.join("release-drain-turn"), "go").unwrap();
+    common::release(&rig.home.join("release-drain-turn"));
     // The runner acknowledges the completed turns.
     Rig::drain(&mut client, |_| {}, |s| s.status == "ready").await;
     assert!(rig.wire().iter().any(|v| {

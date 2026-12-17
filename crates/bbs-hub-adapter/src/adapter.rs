@@ -191,16 +191,16 @@ pub(crate) struct Shared {
     pub enrolled: watch::Sender<Option<pb::EnrolledNamespaces>>,
     /// The last enrolled list queued for BBS, so a test can wait for it.
     pub enrolled_sent: watch::Sender<Option<pb::EnrolledNamespaces>>,
-    /// Bumped each time the store is unlocked, so a test can wait for a
-    /// change rather than poll.
+    /// Bumped as each hold of the store ends, just before its lock is
+    /// released, so a test can wait for a change rather than poll.
     changes: watch::Sender<()>,
     /// The last ping sent to BBS, and the last pong it answered.
     pub bbs_ping: std::sync::atomic::AtomicU64,
     pub bbs_pong: watch::Sender<u64>,
 }
 
-/// The locked store; unlocking it tells [`Adapter::store_changes`]'s
-/// watchers.
+/// The locked store; dropping it tells [`Adapter::store_changes`]'s
+/// watchers, then releases the lock.
 pub(crate) struct StoreGuard<'a> {
     store: MutexGuard<'a, Store>,
     changes: &'a watch::Sender<()>,
@@ -896,7 +896,8 @@ impl Adapter {
 
     /// Wait until BBS has read every control frame queued for it so far,
     /// by a ping queued behind them and its pong: for tests. False if there
-    /// is no BBS stream, or the adapter has stopped.
+    /// is no BBS stream, or the adapter has stopped. A ping lost with a
+    /// dropped stream is never answered, so callers bound the wait.
     #[doc(hidden)]
     pub fn bbs_sync(
         &self,
