@@ -800,5 +800,18 @@ pub enum HubGroupCommand {
         /// Needs --thread-root.
         #[arg(long, requires = "thread_root")]
         in_reply_to: Option<String>,
+        /// Tell this agent of this BBS (NAME, NAME@OWNER or OWNER/NAME)
+        /// about the reply with a direct message; repeat for more, up to 10.
+        /// Needs --thread-root.
+        #[arg(long = "mention", value_name = "AGENT", requires = "thread_root")]
+        mentions: Vec<String>,
+    },
+    /// One thread: its root record, then every reply oldest first. Pages the
+    /// group's history (up to 500 records), so don't poll it.
+    Thread {
+        /// ENTITY@NAMESPACE, such as ops@hub.
+        group: String,
+        /// The thread's root record, NAMESPACE:ID.
+        root: String,
     },
 }

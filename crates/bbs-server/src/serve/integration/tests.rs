@@ -5245,6 +5245,103 @@ async fn hub_group_thread_replies_check_the_directory_first() {
     );
 }
 
+/// D136: a thread reply may mention agents of this BBS. The post goes to the
+/// group as usual, and each mentioned agent gets a direct message from the
+/// sender with the post, the thread's root and how to read and answer it.
+/// A bad mention refuses the whole post, so nothing is sent.
+#[tokio::test]
+async fn hub_group_mentions_tell_each_agent_about_the_thread() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    let (mut adapter, _) = rig.connect().await;
+    let reply = |mentions: &[&str], root: &str| {
+        will(proto::HubGroupPostRequest {
+            group: Some(ops_ref()),
+            body: "can you look at this?".into(),
+            thread_root: root.into(),
+            mentions: mentions.iter().map(|m| m.to_string()).collect(),
+            ..Default::default()
+        })
+    };
+    let next_query = async |adapter: &mut Adapter| loop {
+        match adapter.next().await.unwrap() {
+            Out::RemoteDirectoryQuery(q) => return q,
+            Out::Published(_) => {}
+            other => panic!("expected a remote directory query, got {other:?}"),
+        }
+    };
+    let threads = || {
+        let mut d = descriptor("hub", "ops", "group");
+        d.addresses = vec![mp::AddressDescriptor {
+            address: address("hub", "ops"),
+            lifecycle: mp::Lifecycle::Active as i32,
+            availability: mp::Availability::Online as i32,
+            supported_operations: vec![
+                mp::Operation::Send as i32,
+                mp::Operation::ThreadReply as i32,
+            ],
+            is_default: true,
+            ..Default::default()
+        }];
+        d
+    };
+    let answer = |q: mp::DirectoryQuery| {
+        In::RemoteDirectoryResult(mp::DirectoryResult {
+            query_id: q.query_id,
+            entities: vec![threads()],
+            ..Default::default()
+        })
+    };
+
+    // Mentions go only with a thread reply: refused before any lookup.
+    let err = server(&rig)
+        .hub_group_post(reply(&["scout"], ""))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err:?}");
+
+    // An unknown agent refuses the post: nothing is queued or delivered.
+    let srv = server(&rig);
+    let asked = tokio::spawn(async move {
+        srv.hub_group_post(reply(&["scout", "nobody"], "hub:r1"))
+            .await
+    });
+    let q = next_query(&mut adapter).await;
+    adapter.send(answer(q)).await;
+    let err = asked.await.unwrap().unwrap_err();
+    assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err:?}");
+    assert_eq!(rig.count("SELECT count(*) FROM integration_outbox"), 0);
+    assert!(rig.read().is_empty());
+
+    // Each form of a name finds the same agent, told once.
+    let srv = server(&rig);
+    let asked = tokio::spawn(async move {
+        srv.hub_group_post(reply(&["scout", "@will/scout", "scout@will"], "hub:r1"))
+            .await
+    });
+    let q = next_query(&mut adapter).await;
+    adapter.send(answer(q)).await;
+    let r = asked.await.unwrap().unwrap().into_inner();
+    assert_eq!(r.mentioned, ["scout"]);
+    let (_, m) = adapter.outgoing().await;
+    assert_eq!(
+        m.body, b"can you look at this?",
+        "the post went to the group"
+    );
+    let mail = rig.read();
+    assert_eq!(mail.len(), 1);
+    assert_eq!(mail[0].from_name, "will");
+    for part in [
+        "will mentioned you in a thread of ops@hub",
+        "can you look at this?",
+        "Thread root: hub:r1.",
+        "`bbs hub-group thread ops@hub hub:r1`",
+        "`bbs hub-group post ops@hub --thread-root hub:r1 BODY`",
+    ] {
+        assert!(mail[0].body.contains(part), "{part:?} in {}", mail[0].body);
+    }
+}
+
 /// A post goes over the ordinary send path as the person or one of their
 /// own agents, and its send state can be read back by them alone.
 #[tokio::test]

@@ -1378,11 +1378,16 @@ message HubGroupPostRequest {
   // The immediate parent, as NAMESPACE:ID: the thread root when empty.
   // Needs thread_root.
   string in_reply_to = 5;
+  // D136: agents on this BBS to tell about a thread reply, each as NAME,
+  // NAME@OWNER or OWNER/NAME; at most 10. Each gets a direct message from
+  // the sender with the post and the thread's root. Needs thread_root.
+  repeated string mentions = 6;
 }
 
 message HubGroupPostResponse {
   int64 message_id = 1;
   string state = 2;   // as HubPostState.state
+  repeated string mentioned = 3;  // D136: the agents told, as the BBS names them
 }
 
 message HubPostStatesRequest {
