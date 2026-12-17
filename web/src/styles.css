@@ -1160,12 +1160,11 @@ mark {
   border-right: 1px solid var(--border);
   overflow-y: auto;
 }
-.blocker-toolbar {
+.blocker-sort {
   display: flex;
   align-items: center;
   gap: 8px;
   font-size: 12px;
-  padding: 10px 14px 0;
 }
 .blocker-list-title {
   color: var(--faint);
@@ -1408,6 +1407,17 @@ mark {
   }
   .menu-button {
     display: inline-block;
+  }
+  .page-header {
+    padding: 10px 12px 10px 8px;
+    gap: 8px;
+  }
+  /* The buttons name the order themselves; the group keeps its label. */
+  .blocker-sort > .faint {
+    display: none;
+  }
+  .blocker-sort .segmented button {
+    padding: 3px 7px;
   }
   .page {
     padding: 16px;
