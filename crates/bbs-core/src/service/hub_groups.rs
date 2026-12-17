@@ -592,6 +592,11 @@ pub fn history_response(q: &mp::GroupQuery, r: mp::GroupResult) -> proto::HubGro
                 let id = rec.id.clone().unwrap_or_default();
                 let sender = rec.original_sender.as_ref().and_then(|s| s.entity.as_ref());
                 let reply = rec.in_reply_to.clone().unwrap_or_default();
+                let root = rec
+                    .thread
+                    .as_ref()
+                    .and_then(|t| t.root.clone())
+                    .unwrap_or_default();
                 proto::HubHistoryRecord {
                     id_namespace: id.namespace,
                     message_id: id.message_id,
@@ -602,6 +607,9 @@ pub fn history_response(q: &mp::GroupQuery, r: mp::GroupResult) -> proto::HubGro
                     body: String::from_utf8_lossy(&rec.body).into_owned(),
                     in_reply_to_namespace: reply.namespace,
                     in_reply_to_id: reply.message_id,
+                    thread_root_namespace: root.namespace,
+                    thread_root_id: root.message_id,
+                    thread_unknown: rec.thread_unknown,
                 }
             })
             .collect();
@@ -730,8 +738,13 @@ pub fn post(
             }
             agent
         };
+        let (thread, in_reply_to) = thread_of(&g, &req.thread_root, &req.in_reply_to)?;
+        let parent = in_reply_to
+            .as_ref()
+            .map(|m| (m.namespace.as_str(), m.message_id.as_str()));
         let reference = format!("{}@{}", g.entity_id, g.namespace);
-        let (id, _) = super::integration::send_remote(ctx, &sender, &reference, &req.body, None)?;
+        let (id, _) =
+            super::integration::send_remote(ctx, &sender, &reference, &req.body, parent, thread)?;
         let state = db::integration::outbox_state(ctx.conn, id)?
             .map(|(s, _)| shown_state(&s))
             .unwrap_or_else(|| "pending".into());
@@ -740,6 +753,84 @@ pub fn post(
             state,
         })
     })
+}
+
+/// A message reference written `NAMESPACE:ID`, as history records show it.
+fn message_ref(what: &str, s: &str) -> Result<mp::MessageRef> {
+    match s.trim().split_once(':') {
+        Some((ns, id)) if groupread::valid_namespace(ns) && groupread::valid_id(id) => {
+            Ok(mp::MessageRef {
+                namespace: ns.to_string(),
+                message_id: id.to_string(),
+            })
+        }
+        _ => Err(bad(format!("{what} {s:?} is not NAMESPACE:ID"))),
+    }
+}
+
+/// A post's thread (D133) and immediate parent: `thread_root` alone
+/// answers the root itself, and `in_reply_to` needs `thread_root`.
+fn thread_of(
+    group: &mp::EntityRef,
+    thread_root: &str,
+    in_reply_to: &str,
+) -> Result<(Option<mp::ThreadRef>, Option<mp::MessageRef>)> {
+    if thread_root.trim().is_empty() {
+        if !in_reply_to.trim().is_empty() {
+            return Err(bad(
+                "in_reply_to needs thread_root: a Hub group post replies only in a thread",
+            ));
+        }
+        return Ok((None, None));
+    }
+    let root = message_ref("thread_root", thread_root)?;
+    let parent = if in_reply_to.trim().is_empty() {
+        root.clone()
+    } else {
+        message_ref("in_reply_to", in_reply_to)?
+    };
+    let thread = mp::ThreadRef {
+        group: Some(group.clone()),
+        root: Some(root),
+    };
+    Ok((Some(thread), Some(parent)))
+}
+
+/// The preflight a thread reply needs (D133): in a fresh directory result,
+/// the group is active and its default address supports thread replies.
+pub fn check_thread_reply(r: &mp::DirectoryResult, group: &proto::HubEntity) -> Result<(), String> {
+    let d = r
+        .entities
+        .iter()
+        .find(|d| {
+            d.entity
+                .as_ref()
+                .is_some_and(|e| e.namespace == group.namespace && e.entity_id == group.entity_id)
+        })
+        .ok_or_else(|| {
+            format!(
+                "{}@{} is not in its home's directory",
+                group.entity_id, group.namespace
+            )
+        })?;
+    if d.lifecycle != mp::Lifecycle::Active as i32 {
+        return Err(format!(
+            "{}@{} is not active",
+            group.entity_id, group.namespace
+        ));
+    }
+    let thread_reply = d.addresses.iter().any(|a| {
+        a.is_default
+            && a.supported_operations
+                .contains(&(mp::Operation::ThreadReply as i32))
+    });
+    if !thread_reply {
+        return Err(format!(
+            "{}@{}'s home doesn't support thread replies; post without a thread",
+            group.entity_id, group.namespace
+        ));
+    }
+    Ok(())
 }
 
 /// Not a Hub code: this server's own read failed, so no home said anything.

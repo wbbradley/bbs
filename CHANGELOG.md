@@ -8,6 +8,17 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- Hub group threads (D133). A Hub group's page groups its history by thread,
+  one level, with **Reply** on each message that can be answered in a thread.
+  `bbs hub-group post` gains `--thread-root` and `--in-reply-to`, and the
+  `bbs_hub_group_post` tool takes `thread_root` and `in_reply_to`. History
+  records show `thread_root` and `thread_unknown`. A thread reply needs the
+  group's home to support it (Hub v0.6.0 or later) and is refused before
+  sending otherwise. `RemoteDirectory` entries list their default address's
+  supported operations.
+
 ### Changed
 
 - A drain (`bbs drain start`, Settings → Restart agents) waits only for agents

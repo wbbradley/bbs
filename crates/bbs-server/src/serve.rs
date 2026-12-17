@@ -860,6 +860,51 @@ enum Effect {
 }
 
 impl Server {
+    /// D133: before a thread reply is stored, a fresh directory result must
+    /// show the group active with thread replies on its default address.
+    /// The lookup is the caller's, as `RemoteDirectory` is.
+    async fn thread_reply_preflight(
+        &self,
+        req: &Request<proto::HubGroupPostRequest>,
+    ) -> Result<(), Status> {
+        const RPC: &str = "hub_group_post";
+        self.0.protocol.validate(req.metadata())?;
+        let peer = req.remote_addr().map(|addr| addr.ip());
+        let caller = Arc::new(caller(req, self.0.require_human_token));
+        self.0.enforce_auth_rate(peer, &caller).await?;
+        let group = req.get_ref().group.clone().unwrap_or_default();
+        let dir = proto::RemoteDirectoryRequest {
+            namespace: group.namespace.clone(),
+            entity_id: group.entity_id.clone(),
+            ..Default::default()
+        };
+        let c = caller.clone();
+        let q = match self
+            .0
+            .call(move |conn| service::integration::remote_directory_query(conn, &c, &dir))
+            .await
+        {
+            Ok(q) => q,
+            Err(status) => {
+                self.0.record_auth_failure(peer, &status);
+                self.0.warn_failed(RPC, &caller, &status).await;
+                return Err(status);
+            }
+        };
+        let namespace = q.query.namespace.clone();
+        let checked = integration::remote_directory(&self.0, &q.integration, q.query)
+            .await
+            .and_then(|r| match r.error_code.is_empty() {
+                true => service::hub_groups::check_thread_reply(&r, &group)
+                    .map_err(Status::failed_precondition),
+                false => Err(integration::remote_status(&namespace, &r)),
+            });
+        if let Err(status) = &checked {
+            self.0.warn_failed(RPC, &caller, status).await;
+        }
+        checked
+    }
+
     async fn unary<Req, T, F>(
         &self,
         rpc: &str,
@@ -2170,6 +2215,9 @@ impl Bbs for Server {
         &self,
         req: Request<proto::HubGroupPostRequest>,
     ) -> Result<Response<proto::HubGroupPostResponse>, Status> {
+        if !req.get_ref().thread_root.trim().is_empty() {
+            self.thread_reply_preflight(&req).await?;
+        }
         self.unary(
             "hub_group_post",
             req,

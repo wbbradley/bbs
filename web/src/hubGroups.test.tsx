@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("./api", () => import("./test/fakeApi"));
 
 import * as api from "./test/fakeApi";
-import { HubGroupPage, HubGroupsSection, Outcome } from "./pages/HubGroups";
+import { byThread, HubGroupPage, HubGroupsSection, Outcome } from "./pages/HubGroups";
 
 afterEach(() => {
   cleanup();
@@ -156,5 +156,65 @@ describe("a Hub group page", () => {
     await flush();
     expect(screen.getByText(/Couldn't read every write grant/)).toBeTruthy();
     expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["will", "scout"]);
+  });
+});
+
+const rec = (id: string, extra: object = {}) => ({
+  id_namespace: "hub",
+  message_id: id,
+  authored_at_unix_micros: 1_800_000_000_000_000,
+  sender: { namespace: "hub", entity_id: "ada" },
+  reported: false,
+  content_type: "text/plain",
+  body: `body ${id}`,
+  in_reply_to_namespace: "",
+  in_reply_to_id: "",
+  ...extra,
+});
+const inThread = (root: string) => ({ thread_root_namespace: "hub", thread_root_id: root });
+
+describe("Hub group threads (D133)", () => {
+  it("groups loaded records by thread, one level, and leaves notices and unknown threads flat", () => {
+    // Newest first, as history pages come.
+    const items = byThread(
+      [
+        rec("f2", inThread("r1")),
+        rec("n1", { sender: ops }),
+        rec("f1", inThread("r1")),
+        rec("u1", { thread_unknown: true }),
+        rec("r1"),
+        rec("f9", inThread("old")),
+      ],
+      ops,
+    );
+    expect(
+      items.map((i) =>
+        i.kind === "flat" ? `flat ${i.record.message_id}` : `${i.root} ${i.record ? "loaded" : "placeholder"} ${i.followUps.map((f) => f.message_id).join(",")}`,
+      ),
+    ).toEqual(["hub:r1 loaded f1,f2", "flat n1", "flat u1", "hub:old placeholder f9"]);
+  });
+
+  it("replies in a thread with its root and the record answered", async () => {
+    render(<HubGroupPage namespace="hub" entity="ops" openNav={() => {}} />);
+    api.take("hub_group").resolve({ outcome: Outcome.Complete, group: null, parties: [], next_page_token: "", senders: [] });
+    api.take("hub_group_history").resolve({
+      outcome: Outcome.Complete,
+      records: [rec("f1", inThread("r1")), rec("n1", { sender: ops }), rec("r1")],
+      next_page_token: "",
+    });
+    await flush();
+    // The notice has no reply action; the root and its follow-up do.
+    expect(screen.getAllByRole("button", { name: "Reply" })).toHaveLength(2);
+    fireEvent.click(screen.getAllByRole("button", { name: "Reply" })[1]);
+    api.take("hub_group").resolve({ outcome: Outcome.Complete, senders: ["scout"], senders_complete: true, parties: [] });
+    await flush();
+    expect(screen.getByText(/Replying in thread hub:r1, to hub:f1/)).toBeTruthy();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "agreed" } });
+    fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    const post = api.take("hub_group_post");
+    expect(post.req).toEqual({ group: ops, sender: "scout", body: "agreed", thread_root: "hub:r1", in_reply_to: "hub:f1" });
+    post.resolve({ message_id: 42, state: "pending" });
+    await flush();
+    expect(screen.queryByText(/Replying in thread/)).toBeNull();
   });
 });

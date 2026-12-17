@@ -4948,12 +4948,33 @@ async fn a_hub_group_page_reads_info_history_and_senders() {
         content_type: "text/plain; charset=utf-8".into(),
         body: b"hello".to_vec(),
         in_reply_to: None,
+        ..Default::default()
     };
     adapter
         .send(In::RemoteGroupResult(mp::GroupResult {
             query_id: q.query_id.clone(),
             result: Some(mp::group_result::Result::History(mp::GroupHistory {
-                records: vec![record("m2", "thmtz", "joey"), record("m1", "hub", "ada")],
+                records: vec![
+                    // D133: a follow-up of m1, and a record whose thread is unknown.
+                    mp::GroupHistoryRecord {
+                        thread: Some(mp::ThreadRef {
+                            group: Some(mp::EntityRef {
+                                namespace: "hub".into(),
+                                entity_id: "ops".into(),
+                            }),
+                            root: Some(mp::MessageRef {
+                                namespace: "hub".into(),
+                                message_id: "m1".into(),
+                            }),
+                        }),
+                        ..record("m3", "hub", "ada")
+                    },
+                    mp::GroupHistoryRecord {
+                        thread_unknown: true,
+                        ..record("m2", "thmtz", "joey")
+                    },
+                    record("m1", "hub", "ada"),
+                ],
             })),
             ..Default::default()
         }))
@@ -4965,7 +4986,30 @@ async fn a_hub_group_page_reads_info_history_and_senders() {
         .iter()
         .map(|r| (r.body.as_str(), r.reported))
         .collect();
-    assert_eq!(reported, [("hello", true), ("hello", false)]);
+    assert_eq!(
+        reported,
+        [("hello", false), ("hello", true), ("hello", false)]
+    );
+    let threads: Vec<_> = r
+        .records
+        .iter()
+        .map(|r| {
+            (
+                r.message_id.as_str(),
+                r.thread_root_namespace.as_str(),
+                r.thread_root_id.as_str(),
+                r.thread_unknown,
+            )
+        })
+        .collect();
+    assert_eq!(
+        threads,
+        [
+            ("m3", "hub", "m1", false),
+            ("m2", "", "", true),
+            ("m1", "", "", false)
+        ]
+    );
 
     // A group in this namespace is no Hub group.
     let err = server(&rig)
@@ -4982,6 +5026,104 @@ async fn a_hub_group_page_reads_info_history_and_senders() {
     assert_eq!(waiting(&rig), 0, "no waiter is left behind");
 }
 
+/// D133: a thread reply first asks the group's home directory, as the
+/// caller. Only a group whose default address supports thread replies gets
+/// one, and the message carries the thread and the record answered.
+#[tokio::test]
+async fn hub_group_thread_replies_check_the_directory_first() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    let (mut adapter, _) = rig.connect().await;
+    let reply = |root: &str, parent: &str| {
+        will(proto::HubGroupPostRequest {
+            group: Some(ops_ref()),
+            body: "agreed".into(),
+            thread_root: root.into(),
+            in_reply_to: parent.into(),
+            ..Default::default()
+        })
+    };
+    // A parent without a root is refused before any lookup.
+    let err = server(&rig)
+        .hub_group_post(reply("", "hub:f1"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err:?}");
+
+    let group_with = |ops: &[mp::Operation]| mp::EntityDescriptor {
+        addresses: vec![mp::AddressDescriptor {
+            address: address("hub", "ops"),
+            lifecycle: mp::Lifecycle::Active as i32,
+            availability: mp::Availability::Online as i32,
+            supported_operations: ops.iter().map(|&o| o as i32).collect(),
+            is_default: true,
+            ..Default::default()
+        }],
+        ..descriptor("hub", "ops", "group")
+    };
+    let answer = |q: mp::DirectoryQuery, d: mp::EntityDescriptor| {
+        In::RemoteDirectoryResult(mp::DirectoryResult {
+            query_id: q.query_id,
+            entities: vec![d],
+            ..Default::default()
+        })
+    };
+    let next_query = async |adapter: &mut Adapter| loop {
+        match adapter.next().await.unwrap() {
+            Out::RemoteDirectoryQuery(q) => return q,
+            Out::Published(_) => {}
+            other => panic!("expected a remote directory query, got {other:?}"),
+        }
+    };
+
+    // A home that doesn't advertise thread replies: refused, nothing stored.
+    let srv = server(&rig);
+    let asked = tokio::spawn(async move { srv.hub_group_post(reply("hub:r1", "")).await });
+    let q = next_query(&mut adapter).await;
+    assert_eq!((q.namespace.as_str(), q.entity_id.as_str()), ("hub", "ops"));
+    let who = q.requester.clone().unwrap().entity.unwrap();
+    assert_eq!(who.entity_id, "will", "asked as the caller");
+    adapter
+        .send(answer(q, group_with(&[mp::Operation::Send])))
+        .await;
+    let err = asked.await.unwrap().unwrap_err();
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err:?}");
+
+    // One that does: the reply carries the thread and its parent.
+    let srv = server(&rig);
+    let asked = tokio::spawn(async move { srv.hub_group_post(reply("hub:r1", "hub:f1")).await });
+    let q = next_query(&mut adapter).await;
+    adapter
+        .send(answer(
+            q,
+            group_with(&[mp::Operation::Send, mp::Operation::ThreadReply]),
+        ))
+        .await;
+    asked.await.unwrap().unwrap();
+    let (_, m) = adapter.outgoing().await;
+    assert_eq!(m.body, b"agreed", "the refused reply was never stored");
+    assert_eq!(
+        m.thread,
+        Some(mp::ThreadRef {
+            group: Some(mp::EntityRef {
+                namespace: "hub".into(),
+                entity_id: "ops".into(),
+            }),
+            root: Some(mp::MessageRef {
+                namespace: "hub".into(),
+                message_id: "r1".into(),
+            }),
+        })
+    );
+    assert_eq!(
+        m.in_reply_to,
+        Some(mp::MessageRef {
+            namespace: "hub".into(),
+            message_id: "f1".into(),
+        })
+    );
+}
+
 /// A post goes over the ordinary send path as the person or one of their
 /// own agents, and its send state can be read back by them alone.
 #[tokio::test]
@@ -4993,6 +5135,7 @@ async fn hub_group_posts_go_as_the_person_or_their_agent() {
             group: Some(ops_ref()),
             sender: sender.into(),
             body: "hello, ops".into(),
+            ..Default::default()
         })
     };
     let r = server(&rig)
@@ -5019,6 +5162,7 @@ async fn hub_group_posts_go_as_the_person_or_their_agent() {
                 group: Some(ops_ref()),
                 sender: sender.into(),
                 body: "from scout".into(),
+                ..Default::default()
             },
             "",
             Some(&rig.agent),
