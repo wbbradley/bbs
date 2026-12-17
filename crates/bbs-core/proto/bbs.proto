@@ -1223,6 +1223,11 @@ message AgentDrainResponse {
   // The caller's live send-only agents, which the barrier does not wait for;
   // empty when there is no barrier.
   repeated string send_only = 6;
+  // The caller's other live agents the barrier does not wait for: those last
+  // seen from a client other than the headless runner (such as an interactive
+  // session's CLI) when it started, and any registered since. Empty when there
+  // is no barrier.
+  repeated string interactive = 7;
 }
 message ReportDrainRequest {
   int64 completed_through = 1;

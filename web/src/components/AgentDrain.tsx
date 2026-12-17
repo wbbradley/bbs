@@ -8,6 +8,7 @@ interface Drain {
   deadline: string;
   agents: { agent_id: number; name: string; unread: number; completed: boolean; unconfirmed?: string | null }[];
   send_only?: string[];
+  interactive?: string[];
 }
 
 export function AgentDrain() {
@@ -83,6 +84,7 @@ export function AgentDrain() {
             </li>)}
           </ul>}
           {!!drain.send_only?.length && <p className="muted">Not waited for, as send-only: {drain.send_only.join(", ")}.</p>}
+          {!!drain.interactive?.length && <p className="muted">Not waited for, as not run by a headless runner: {drain.interactive.join(", ")}.</p>}
         </>}
         <button disabled={busy} onClick={() => void act(drain.frozen ? "resume" : "start")}>
           {busy ? "Updating…" : drain.frozen ? "Resume delivery" : "Prepare agents for restart"}

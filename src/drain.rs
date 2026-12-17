@@ -93,6 +93,7 @@ fn format(state: &proto::AgentDrainResponse, json: bool) -> Result<String> {
                 "unconfirmed": a.unconfirmed,
             })).collect::<Vec<_>>(),
             "send_only": state.send_only,
+            "interactive": state.interactive,
         });
         return Ok(format!("{}\n", serde_json::to_string(&value)?));
     }
@@ -117,6 +118,11 @@ fn format(state: &proto::AgentDrainResponse, json: bool) -> Result<String> {
     }
     for name in &state.send_only {
         out.push_str(&format!("  {name}: send-only, not waited for\n"));
+    }
+    for name in &state.interactive {
+        out.push_str(&format!(
+            "  {name}: not run by a headless runner, not waited for\n"
+        ));
     }
     Ok(out)
 }

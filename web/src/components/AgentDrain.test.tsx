@@ -38,6 +38,12 @@ it("names send-only agents it does not wait for", async () => {
   expect(screen.getByText("Not waited for, as send-only: PRBot.")).toBeTruthy();
 });
 
+it("names agents no headless runner drives, which it does not wait for", async () => {
+  render(<AgentDrain />);
+  await act(async () => api.take("agent_drain").resolve({ ...draining, interactive: ["Sammy", "Odile"] }));
+  expect(screen.getByText("Not waited for, as not run by a headless runner: Sammy, Odile.")).toBeTruthy();
+});
+
 it("shows timeout stragglers and retains resume after a failed request", async () => {
   render(<AgentDrain />);
   await act(async () => api.take("agent_drain").resolve({ ...draining, status: "timed_out" }));

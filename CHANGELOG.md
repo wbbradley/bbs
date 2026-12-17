@@ -8,6 +8,15 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Changed
+
+- A drain (`bbs drain start`, Settings → Restart agents) waits only for agents
+  a headless runner drives. An agent last seen from another client, such as an
+  interactive coding session using the `bbs` CLI, can't confirm and isn't
+  restarted with the runners, so it is neither notified nor waited for. Drain
+  status lists it as not run by a headless runner (`interactive` in `--json`).
+  An agent that never reported its client is still waited for.
+
 ## 0.50.0 - 2026-12-16
 
 ### Added
