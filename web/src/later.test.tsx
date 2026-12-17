@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./api", () => import("./test/fakeApi"));
@@ -69,16 +69,21 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+/** Let the answered calls, all already settled, land on the page. */
+const settle = () => act(async () => {});
+
 describe("later queue", () => {
   it("lists only this agent's saved messages, and saves a new one", async () => {
     const s = server([message(1, "after the release"), message(2, "for someone else", 9)]);
     drawer();
-    await screen.findByText("after the release");
+    await settle();
+    expect(screen.getByText("after the release")).toBeTruthy();
     expect(screen.queryByText("for someone else")).toBeNull();
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "then the docs" } });
     expect(loadDraft("later:7")).toBe("then the docs");
     fireEvent.click(screen.getByText("Save for later"));
-    await screen.findByText("then the docs");
+    await settle();
+    expect(screen.getByText("then the docs")).toBeTruthy();
     expect(s.saved.map((m) => m.body)).toEqual(["after the release", "for someone else", "then the docs"]);
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
     expect(loadDraft("later:7")).toBe("");
@@ -87,12 +92,15 @@ describe("later queue", () => {
   it("sends a message as a DM and removes it; delete discards one", async () => {
     const s = server([message(1, "send me"), message(2, "drop me")]);
     drawer();
-    await screen.findByText("send me");
+    await settle();
+    expect(screen.getByText("send me")).toBeTruthy();
     fireEvent.click(screen.getAllByText("Send")[0]);
-    await waitFor(() => expect(screen.queryByText("send me")).toBeNull());
+    await settle();
+    expect(screen.queryByText("send me")).toBeNull();
     expect(s.sent).toEqual(["send me"]);
     fireEvent.click(screen.getByText("Delete"));
-    await waitFor(() => expect(screen.queryByText("drop me")).toBeNull());
+    await settle();
+    expect(screen.queryByText("drop me")).toBeNull();
     expect(s.sent).toEqual(["send me"]);
     expect(s.saved).toEqual([]);
   });
@@ -100,19 +108,22 @@ describe("later queue", () => {
   it("shows why a send failed, and lists again so a message sent elsewhere goes", async () => {
     const s = server([message(1, "sent in another tab")]);
     drawer();
-    await screen.findByText("sent in another tab");
+    await settle();
+    expect(screen.getByText("sent in another tab")).toBeTruthy();
     // Another tab sends it first.
     s.saved.splice(0, 1);
     fireEvent.click(screen.getByText("Send"));
-    await screen.findByText(/already sent or discarded/);
-    await waitFor(() => expect(screen.queryByText("sent in another tab")).toBeNull());
+    await settle();
+    expect(screen.getByText(/already sent or discarded/)).toBeTruthy();
+    expect(screen.queryByText("sent in another tab")).toBeNull();
   });
 
   it("sends once on a double click", async () => {
     server([message(1, "only once")]);
     api.auto.delete("send_later");
     drawer();
-    await screen.findByText("only once");
+    await settle();
+    expect(screen.getByText("only once")).toBeTruthy();
     const send = screen.getByText("Send");
     fireEvent.click(send);
     fireEvent.click(send);
@@ -123,7 +134,8 @@ describe("later queue", () => {
   it("never offers Send for a retired agent's message", async () => {
     server([{ ...message(1, "too late"), retired: true }]);
     drawer();
-    await screen.findByText("too late");
+    await settle();
+    expect(screen.getByText("too late")).toBeTruthy();
     expect((screen.getByText("Send") as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByText("Delete") as HTMLButtonElement).disabled).toBe(false);
   });
@@ -131,11 +143,12 @@ describe("later queue", () => {
   it("lists again when the summary's later revision grows", async () => {
     const s = server([]);
     drawer();
-    await screen.findByText(/Nothing saved/);
+    await settle();
+    expect(screen.getByText(/Nothing saved/)).toBeTruthy();
     s.saved.push(message(5, "saved in another browser"));
     api.auto.set("list_later", () => ({ messages: [...s.saved], revision: 3 }));
     await act(async () => api.stream("summary").push({ agents: [], notes_revision: 0, later_revision: 3 }));
-    await screen.findByText("saved in another browser");
+    expect(screen.getByText("saved in another browser")).toBeTruthy();
   });
 
   it("counts an agent's saved messages", () => {
