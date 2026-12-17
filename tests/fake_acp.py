@@ -6,6 +6,8 @@ bbs_send. A prompt containing WAITCANCEL starts a "waiting-cancel" tool call,
 waits for session/cancel instead, and ends the turn as cancelled; one
 containing FAILTURN fails. At startup it starts a long `sleep`, standing in for
 an agent's command, and writes its pid to fake-child.pid in its directory.
+If the test made a FIFO fake-child-alive there, the `sleep` alone holds it
+open for writing, so the test reads end-of-file once it exits.
 """
 
 import json
@@ -64,7 +66,11 @@ def update(session, body):
 
 
 def main():
-    child = subprocess.Popen(["sleep", "300"])
+    if Path("fake-child-alive").exists():
+        with open("fake-child-alive", "w") as alive:
+            child = subprocess.Popen(["sleep", "300"], stdout=alive)
+    else:
+        child = subprocess.Popen(["sleep", "300"])
     with open("fake-child.pid", "w") as f:
         f.write(str(child.pid))
     mcp = None

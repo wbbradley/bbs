@@ -1,6 +1,9 @@
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// Which backend the CLI under test uses.
 #[derive(Clone, Copy, Debug)]
@@ -64,6 +67,7 @@ impl Drop for Server {
 struct Bbs {
     home: PathBuf,
     server: Option<Server>,
+    events: Arc<Events>,
 }
 
 impl Bbs {
@@ -80,7 +84,11 @@ impl Bbs {
             Mode::Local => None,
             Mode::Remote => Some(Server::start(&home)),
         };
-        let bbs = Bbs { home, server };
+        let bbs = Bbs {
+            home,
+            server,
+            events: Arc::default(),
+        };
         bbs.ok(&["init"]);
         bbs
     }
@@ -143,9 +151,25 @@ impl Bbs {
     /// `bbs read` or `bbs view` text without its message ids, which vary
     /// from run to run.
     fn read(&self, args: &[&str]) -> String {
-        static ID: std::sync::LazyLock<regex::Regex> =
-            std::sync::LazyLock::new(|| regex::Regex::new(r" \(id \d+\)").unwrap());
-        ID.replace_all(&self.ok(args), "").into_owned()
+        without_ids(&self.ok(args))
+    }
+
+    /// Take mail with `read --wait` as `who` (`--token` and a token, or
+    /// nothing for will) as it arrives, adding it to `seen` (without message
+    /// ids), until `seen` contains `needle`; then all of `seen`.
+    fn mail_until(&self, who: &[&str], seen: &mut String, needle: &str) -> String {
+        while !seen.contains(needle) {
+            let args = [who, &["read", "--wait"]].concat();
+            let out = exited(self.spawn(&args), Duration::from_secs(20))
+                .unwrap_or_else(|| panic!("no mail with {needle:?}; so far: {seen}"));
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            seen.push_str(&without_ids(&String::from_utf8(out.stdout).unwrap()));
+        }
+        seen.clone()
     }
 
     fn err(&self, args: &[&str]) -> String {
@@ -196,6 +220,194 @@ impl Drop for Bbs {
         self.server = None;
         let _ = std::fs::remove_dir_all(&self.home);
     }
+}
+
+/// What the processes under a test report as it happens: each headless
+/// runner's log records and the lines fakes write to FIFOs. A wait wakes on
+/// each new one instead of polling.
+#[derive(Default)]
+struct Events {
+    seen: Mutex<Seen>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Seen {
+    /// Counts every event, so a wait can tell whether one came.
+    count: u64,
+    /// The runners' log records, as written.
+    records: Vec<serde_json::Value>,
+    /// Lines by source: a FIFO's name, or what a runner traced.
+    lines: HashMap<String, Vec<String>>,
+}
+
+impl Events {
+    fn add(&self, f: impl FnOnce(&mut Seen)) {
+        let mut seen = self.seen.lock().unwrap();
+        f(&mut seen);
+        seen.count += 1;
+        self.changed.notify_all();
+    }
+
+    fn records(&self) -> Vec<serde_json::Value> {
+        self.seen.lock().unwrap().records.clone()
+    }
+
+    fn lines(&self, source: &str) -> Vec<String> {
+        let seen = self.seen.lock().unwrap();
+        seen.lines.get(source).cloned().unwrap_or_default()
+    }
+
+    /// Check `f` now and after each event until it returns `Some`; `None`
+    /// once `within` passes without that.
+    fn within<T>(&self, within: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T> {
+        let deadline = Instant::now() + within;
+        loop {
+            let count = self.seen.lock().unwrap().count;
+            if let Some(v) = f() {
+                return Some(v);
+            }
+            let mut seen = self.seen.lock().unwrap();
+            while seen.count == count {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return None;
+                }
+                seen = self.changed.wait_timeout(seen, left).unwrap().0;
+            }
+        }
+    }
+
+    /// Check `f` now and after each event until it returns `Some`, failing
+    /// after 20 seconds.
+    fn until<T>(&self, what: &str, f: impl FnMut() -> Option<T>) -> T {
+        self.within(Duration::from_secs(20), f).unwrap_or_else(|| {
+            let seen = self.seen.lock().unwrap();
+            panic!(
+                "timed out waiting for {what}; log records {:#?}, lines {:#?}",
+                seen.records, seen.lines
+            )
+        })
+    }
+}
+
+impl Bbs {
+    /// Check `f` now and after each event, until it returns `Some`.
+    fn until<T>(&self, what: &str, f: impl FnMut() -> Option<T>) -> T {
+        self.events.until(what, f)
+    }
+
+    /// Every runner's log records so far.
+    fn records(&self) -> Vec<serde_json::Value> {
+        self.events.records()
+    }
+
+    /// Wait until the runners have logged `event` `count` times in all.
+    fn logged(&self, event: &str, count: usize) {
+        self.until(&format!("{count} {event} records"), || {
+            let n = self
+                .records()
+                .iter()
+                .filter(|r| r["event"] == event)
+                .count();
+            (n >= count).then_some(())
+        });
+    }
+
+    /// Wait until a log record contains `needle`.
+    fn logged_text(&self, what: &str, needle: &str) {
+        self.until(what, || {
+            self.records()
+                .iter()
+                .any(|r| r.to_string().contains(needle))
+                .then_some(())
+        });
+    }
+
+    /// A FIFO named `name` in the home directory whose lines are events,
+    /// read as a fake writes them.
+    fn fifo(&self, name: &str) {
+        let path = self.home.join(name);
+        mkfifo(&path);
+        // Also open for writing, so reading never ends between writers.
+        let fifo = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let (events, name) = (self.events.clone(), name.to_string());
+        std::thread::spawn(move || {
+            for line in BufReader::new(fifo).lines() {
+                let Ok(line) = line else { return };
+                events.add(|seen| seen.lines.entry(name.clone()).or_default().push(line));
+            }
+        });
+    }
+
+    /// The lines written so far to the FIFO `name`.
+    fn fifo_lines(&self, name: &str) -> Vec<String> {
+        self.events.lines(name)
+    }
+
+    /// A FIFO named `name` in the home directory for a process to hold open
+    /// for writing; the receiver hears once every writer has closed it, as
+    /// when the process holding it exits.
+    fn closed_fifo(&self, name: &str) -> std::sync::mpsc::Receiver<()> {
+        let path = self.home.join(name);
+        mkfifo(&path);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // Opening waits for a writer; reading ends when the last closes.
+            let mut fifo = std::fs::File::open(&path).unwrap();
+            let _ = std::io::copy(&mut fifo, &mut std::io::sink());
+            let _ = tx.send(());
+        });
+        rx
+    }
+}
+
+fn mkfifo(path: &std::path::Path) {
+    assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
+}
+
+/// What a process writes to the FIFO at `path`, read until it closes it.
+fn read_fifo(path: &std::path::Path) -> String {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = tx.send(std::fs::read_to_string(path).unwrap());
+    });
+    rx.recv_timeout(Duration::from_secs(20))
+        .expect("the FIFO was written and closed")
+}
+
+/// Release a fake blocked reading the FIFO at `path`. Opening a FIFO to
+/// write blocks until its reader opens it, so this fails the test after
+/// 20 seconds rather than hanging if the fake never gets there.
+fn release_fifo(path: &std::path::Path) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        std::fs::write(path, "go").unwrap();
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(20))
+        .expect("the fake opened the FIFO to wait on it");
+}
+
+/// Wait up to `within` for `child` to exit, and its output; on a timeout it
+/// is killed and the result is `None`.
+fn exited(child: Child, within: Duration) -> Option<Output> {
+    let pid = child.id().to_string();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output().unwrap());
+    });
+    let output = rx.recv_timeout(within).ok();
+    if output.is_none() {
+        let _ = Command::new("kill").args(["-KILL", &pid]).status();
+    }
+    output
 }
 
 #[test]
@@ -622,6 +834,7 @@ fn online_backup_preserves_committed_state_and_restores() {
     let restored = Bbs {
         server: Some(Server::start(&restored_home)),
         home: restored_home,
+        events: Arc::default(),
     };
     let mail = restored.ok(&["--token", &token, "read"]);
     assert!(mail.contains("saved message"));
@@ -679,33 +892,20 @@ fn backup_pins_snapshot_across_copy_steps() {
         )
         .unwrap();
     let destination = bbs.home.join("snapshot.db");
-    let child = bbs.spawn(&[
-        "backup",
-        destination.to_str().unwrap(),
-        "--state-dir",
-        bbs.server.as_ref().unwrap().state.to_str().unwrap(),
-    ]);
-    // A partly written temporary database establishes that copying has begun,
-    // without relying on a sleep to guess when the snapshot was acquired.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        let copying = std::fs::read_dir(&bbs.home).unwrap().any(|entry| {
-            let entry = entry.unwrap();
-            entry.file_name().to_string_lossy().starts_with(".tmp")
-                && !entry.file_name().to_string_lossy().ends_with("-journal")
-                && entry.metadata().unwrap().len() > 1024 * 1024
-        });
-        if copying {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "backup did not begin copying pages"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+    let (child, stderr) = bbs.spawn_traced(
+        &[
+            "backup",
+            destination.to_str().unwrap(),
+            "--state-dir",
+            bbs.server.as_ref().unwrap().state.to_str().unwrap(),
+        ],
+        "bbs_core::db=debug",
+    );
+    // The backup says when copying has begun, so the test need not guess
+    // when the snapshot was acquired.
+    traced(&stderr, "backup copying pages");
     bbs.ok(&["send", "--to", &name, "during copy"]);
-    let out = child.wait_with_output().unwrap();
+    let out = exited(child, Duration::from_secs(60)).expect("the backup finished");
     assert!(
         out.status.success(),
         "{}",
@@ -879,15 +1079,14 @@ fn remote_backend_round_trip() {
     assert!(bbs.read(&["--token", tb, "read"]).contains("from will"));
 
     // `read --wait` blocks on the server until mail arrives.
-    let mut waiter = bbs.spawn(&["--token", &ta, "read", "--wait"]);
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    let (waiter, _) = bbs.waiter(&ta);
     assert!(
         bbs.err(&["--token", &ta, "read", "--wait"])
             .contains("already running")
     );
     bbs.ok(&["send", "--to", &a, "wake up"]);
-    assert!(wait_exit(&mut waiter, 5).unwrap().success());
-    let out = waiter.wait_with_output().unwrap();
+    let out = exited(waiter, Duration::from_secs(5)).expect("the waiter woke");
+    assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("wake up"));
 
     // Everything went to the server, not the database from the local `init`.
@@ -2250,6 +2449,57 @@ impl Bbs {
             .spawn()
             .unwrap()
     }
+
+    /// Spawn with tracing for `filter` on stderr; its stderr lines.
+    fn spawn_traced(
+        &self,
+        args: &[&str],
+        filter: &str,
+    ) -> (Child, std::sync::mpsc::Receiver<String>) {
+        let mut child = self
+            .command(args)
+            .env("BBS_LOG_STDERR", "1")
+            .env("BBS_LOG", filter)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines() {
+                let Ok(line) = line else { return };
+                if tx.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        (child, rx)
+    }
+
+    /// `read --wait` as the agent with `token`, once it waits; the rest of
+    /// its stderr.
+    fn waiter(&self, token: &str) -> (Child, std::sync::mpsc::Receiver<String>) {
+        let (child, stderr) = self.spawn_traced(
+            &["--token", token, "read", "--wait"],
+            "bbs_core::backend=debug",
+        );
+        traced(&stderr, "waiting for mail");
+        (child, stderr)
+    }
+}
+
+/// Read `stderr` up to a line containing `text`.
+fn traced(stderr: &std::sync::mpsc::Receiver<String>, text: &str) {
+    loop {
+        let line = stderr
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap_or_else(|_| panic!("no {text:?} on stderr"));
+        if line.contains(text) {
+            return;
+        }
+    }
 }
 
 /// Wait up to `secs` for the child to exit.
@@ -2390,17 +2640,6 @@ fn json_output_is_one_object_per_line(mode: Mode) {
     );
 }
 
-fn wait_exit(child: &mut std::process::Child, secs: u64) -> Option<std::process::ExitStatus> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
-    while std::time::Instant::now() < deadline {
-        if let Some(status) = child.try_wait().unwrap() {
-            return Some(status);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    None
-}
-
 fn read_wait_blocks_until_mail_arrives(mode: Mode) {
     let bbs = Bbs::with_mode("wait", mode);
     let (a, ta) = bbs.register();
@@ -2417,24 +2656,17 @@ fn read_wait_blocks_until_mail_arrives(mode: Mode) {
             .contains("early")
     );
 
-    let mut child = bbs.spawn(&["--token", &ta, "read", "--wait"]);
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let (mut child, _) = bbs.waiter(&ta);
     assert!(child.try_wait().unwrap().is_none(), "returned without mail");
 
-    // Mail for someone else does not wake it.
+    // Mail for someone else does not wake it: had it, it would have returned
+    // without the mail sent next.
     bbs.ok(&["send", "--to", &b, "not for a"]);
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-    assert!(
-        child.try_wait().unwrap().is_none(),
-        "woke for another inbox"
-    );
-
-    let sent = std::time::Instant::now();
+    let sent = Instant::now();
     bbs.ok(&["send", "--to", &a, "wake up"]);
-    let status = wait_exit(&mut child, 5).expect("read --wait did not wake");
-    assert!(status.success());
-    assert!(sent.elapsed() < std::time::Duration::from_millis(2500));
-    let out = child.wait_with_output().unwrap();
+    let out = exited(child, Duration::from_secs(5)).expect("read --wait did not wake");
+    assert!(out.status.success());
+    assert!(sent.elapsed() < Duration::from_millis(2500));
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
         stdout.contains("wake up") && !stdout.contains("not for a"),
@@ -2447,8 +2679,7 @@ fn only_one_read_wait_per_inbox(mode: Mode) {
     let bbs = Bbs::with_mode("wait-lock", mode);
     let (a, ta) = bbs.register();
     let (b, tb) = bbs.register();
-    let mut first = bbs.spawn(&["--token", &ta, "read", "--wait"]);
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    let (first, _) = bbs.waiter(&ta);
 
     // A second waiter fails fast; other inboxes are unaffected. Try it before
     // sending, since a waiter that gets mail exits and frees the inbox at once.
@@ -2457,9 +2688,9 @@ fn only_one_read_wait_per_inbox(mode: Mode) {
     let mut other = bbs.spawn(&["--token", &tb, "read", "--wait"]);
     bbs.ok(&["send", "--to", &a, "for the first waiter"]);
 
-    let status = wait_exit(&mut first, 5).expect("first waiter did not wake");
-    assert!(status.success());
-    let out = String::from_utf8(first.wait_with_output().unwrap().stdout).unwrap();
+    let first = exited(first, Duration::from_secs(5)).expect("first waiter did not wake");
+    assert!(first.status.success());
+    let out = String::from_utf8(first.stdout).unwrap();
     assert!(out.contains("for the first waiter"), "{out}");
     assert!(
         other.try_wait().unwrap().is_none(),
@@ -2484,12 +2715,11 @@ fn only_one_read_wait_per_inbox(mode: Mode) {
 fn read_wait_fails_if_retired_while_waiting(mode: Mode) {
     let bbs = Bbs::with_mode("wait-retired", mode);
     let (_a, ta) = bbs.register();
-    let mut child = bbs.spawn(&["--token", &ta, "read", "--wait"]);
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    let (child, stderr) = bbs.waiter(&ta);
     bbs.ok(&["--token", &ta, "bye"]);
-    let status = wait_exit(&mut child, 5).expect("waiter did not notice retirement");
-    assert!(!status.success());
-    let err = String::from_utf8(child.wait_with_output().unwrap().stderr).unwrap();
+    let out = exited(child, Duration::from_secs(5)).expect("waiter did not notice retirement");
+    assert!(!out.status.success());
+    let err = stderr.iter().collect::<Vec<_>>().join("\n");
     assert!(err.contains("retired"), "{err}");
 }
 
@@ -3709,14 +3939,10 @@ fn view_since_and_until_bound_history(mode: Mode) {
         &["view", "--json", "--until", "1h"][..],
         &["view", "--until", "2099-01-01T00:00:00Z"],
     ] {
-        let mut child = bbs.spawn(args);
-        let status = wait_exit(&mut child, 10).unwrap_or_else(|| {
-            let _ = child.kill();
-            panic!("{args:?} kept following")
-        });
-        let out = child.wait_with_output().unwrap();
+        let out = exited(bbs.spawn(args), Duration::from_secs(10))
+            .unwrap_or_else(|| panic!("{args:?} kept following"));
         assert!(
-            status.success(),
+            out.status.success(),
             "{args:?}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
@@ -3855,7 +4081,9 @@ fn view_json_follow_emits_each_message_once(mode: Mode) {
     bbs.ok(&["--token", &ta, "send", "--to", "@acme", "x"]);
     bbs.ok(&["send", "--to", &a, "live two"]);
     assert_eq!(next()["body"], "live two");
-    std::thread::sleep(std::time::Duration::from_millis(2500));
+    // Lines come in order: any repeat would come before this one.
+    bbs.ok(&["send", "--to", &a, "live three"]);
+    assert_eq!(next()["body"], "live three");
     let _ = child.kill();
     let _ = child.wait();
     let extra: Vec<String> = rx.try_iter().collect();
@@ -3902,6 +4130,14 @@ fn headless_refuses_the_old_settings_file() {
     assert!(err.contains("under [headless]"), "{err}");
 }
 
+/// `bbs read` or `bbs view` text without its message ids, which vary from
+/// run to run.
+fn without_ids(text: &str) -> String {
+    static ID: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r" \(id \d+\)").unwrap());
+    ID.replace_all(text, "").into_owned()
+}
+
 /// A name no other test agent has: registration requires one.
 fn fresh_name() -> String {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
@@ -3920,8 +4156,13 @@ fn headless_state(bbs: &Bbs, agent: &str) -> serde_json::Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// A `bbs headless run` child, killed if a test fails while it runs.
-struct RunGuard(Option<std::process::Child>);
+/// A `bbs headless run` child, killed if a test fails while it runs. It
+/// traces its log records on stderr, where they become events.
+struct RunGuard {
+    child: Option<Child>,
+    /// The rest of its stderr, once that closes.
+    stderr: std::sync::mpsc::Receiver<Vec<u8>>,
+}
 
 impl RunGuard {
     fn start(bbs: &Bbs, agent: &str) -> RunGuard {
@@ -3937,47 +4178,82 @@ impl RunGuard {
             bbs.home.to_str().unwrap(),
         ];
         args.extend_from_slice(extra);
-        let child = bbs
+        let mut child = bbs
             .command(&args)
+            .env("BBS_LOG_STDERR", "1")
+            .env(
+                "BBS_LOG",
+                "bbs::headless::log=trace,bbs::headless::goal=debug",
+            )
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        RunGuard(Some(child))
+        let stderr = child.stderr.take().unwrap();
+        let events = bbs.events.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut rest = Vec::new();
+            for line in BufReader::new(stderr).lines() {
+                let Ok(line) = line else { break };
+                if let Some((_, record)) = line.split_once(" bbs::headless::log: ") {
+                    let record = serde_json::from_str(record).unwrap();
+                    events.add(|seen| seen.records.push(record));
+                } else if let Some((_, traced)) = line.split_once(" bbs::headless::goal: ") {
+                    let traced = traced.to_string();
+                    events.add(|seen| seen.lines.entry("goal".into()).or_default().push(traced));
+                } else {
+                    rest.extend_from_slice(line.as_bytes());
+                    rest.push(b'\n');
+                }
+            }
+            let _ = tx.send(rest);
+        });
+        RunGuard {
+            child: Some(child),
+            stderr: rx,
+        }
+    }
+
+    fn id(&self) -> u32 {
+        self.child.as_ref().unwrap().id()
+    }
+
+    /// Its output once it exits; it closes stderr as it does.
+    fn output(&mut self, stderr: Vec<u8>) -> Output {
+        Output {
+            status: self.child.take().unwrap().wait().unwrap(),
+            stdout: Vec::new(),
+            stderr,
+        }
     }
 
     /// Wait for the process to exit on its own and return its output.
-    fn wait(mut self) -> std::process::Output {
-        self.0.take().unwrap().wait_with_output().unwrap()
+    fn wait(mut self) -> Output {
+        let stderr = self.stderr.recv().unwrap();
+        self.output(stderr)
     }
 
     /// Wait for the process to exit on its own; one still running after
     /// `within` is killed and fails the test.
-    fn exits(mut self, within: std::time::Duration) -> std::process::Output {
-        let child = self.0.as_mut().unwrap();
-        let deadline = std::time::Instant::now() + within;
-        while child.try_wait().unwrap().is_none() {
-            if std::time::Instant::now() > deadline {
-                let _ = child.kill();
-                panic!("the runner was expected to exit within {within:?}");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+    fn exits(mut self, within: Duration) -> Output {
+        match self.stderr.recv_timeout(within) {
+            Ok(stderr) => self.output(stderr),
+            Err(_) => panic!("the runner was expected to exit within {within:?}"),
         }
-        self.0.take().unwrap().wait_with_output().unwrap()
     }
 
     /// Send `signal` to the process and return its output.
-    fn stop_with(mut self, signal: &str) -> std::process::Output {
-        let child = self.0.take().unwrap();
+    fn stop_with(self, signal: &str) -> Output {
         let killed = Command::new("kill")
-            .args([signal, &child.id().to_string()])
+            .args([signal, &self.id().to_string()])
             .status()
             .unwrap();
         assert!(killed.success());
-        child.wait_with_output().unwrap()
+        self.wait()
     }
 
-    fn stop(self) -> std::process::Output {
+    fn stop(self) -> Output {
         self.stop_with("-TERM")
     }
 }
@@ -3985,7 +4261,7 @@ impl RunGuard {
 impl Drop for RunGuard {
     /// SIGTERM, so `run` also stops the harness's process group.
     fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
+        if let Some(mut child) = self.child.take() {
             let _ = Command::new("kill")
                 .args(["-TERM", &child.id().to_string()])
                 .status();
@@ -4006,21 +4282,6 @@ fn running(pid: &str) -> bool {
         })
 }
 
-/// Poll `f` until it returns `Some`, failing after 20 seconds.
-fn eventually<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    loop {
-        if let Some(v) = f() {
-            return v;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out waiting for {what}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-}
-
 fn headless_replies_through_tools_and_cancels(mode: Mode) {
     let bbs = Bbs::with_mode("headless", mode);
     let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_acp.py");
@@ -4032,13 +4293,10 @@ fn headless_replies_through_tools_and_cancels(mode: Mode) {
     bbs.ok(&["group", "register", "crew"]);
     let (peer, tp) = bbs.register();
     bbs.ok(&["--token", &tp, "group", "join", "crew"]);
+    let child_alive = bbs.closed_fifo("fake-child-alive");
     let run = RunGuard::start(&bbs, "Zed");
     let log = bbs.home.join(".local/state/bbs/headless/zed/log.jsonl");
-    eventually("the session", || {
-        std::fs::read_to_string(&log)
-            .ok()
-            .filter(|l| l.contains("\"event\":\"session\""))
-    });
+    bbs.logged("session", 1);
     let tz = headless_state(&bbs, "Zed")["token"]
         .as_str()
         .unwrap()
@@ -4046,30 +4304,18 @@ fn headless_replies_through_tools_and_cancels(mode: Mode) {
     bbs.ok(&["--token", &tz, "group", "join", "crew"]);
 
     bbs.ok(&["--token", &tp, "send", "--to", "Zed", "hello"]);
-    let mut seen = String::new();
-    let reply = eventually("the reply", || {
-        seen.push_str(&bbs.read(&["--token", &tp, "read"]));
-        seen.contains("echo (").then(|| seen.clone())
-    });
+    let reply = bbs.mail_until(&["--token", &tp], &mut String::new(), "echo (");
     assert!(
         reply.contains(&format!("from Zed to {peer}:\necho (yes)")),
         "{reply}"
     );
     // The MCP reply is visible on the board before the runner necessarily
     // consumes its event queue. Completion is the barrier for inspecting logs.
-    let completed = eventually("the first completed turn", || {
-        std::fs::read_to_string(&log)
-            .ok()
-            .filter(|l| l.contains("\"event\":\"turn_end\""))
-    });
-    let events: Vec<String> = completed
-        .lines()
-        .map(|line| {
-            serde_json::from_str::<serde_json::Value>(line).unwrap()["event"]
-                .as_str()
-                .unwrap()
-                .to_string()
-        })
+    bbs.logged("turn_end", 1);
+    let events: Vec<String> = bbs
+        .records()
+        .iter()
+        .map(|r| r["event"].as_str().unwrap().to_string())
         .collect();
     let permission = events
         .iter()
@@ -4096,17 +4342,9 @@ fn headless_replies_through_tools_and_cancels(mode: Mode) {
     bbs.ok(&["--token", &tp, "send", "--to", "Zed", "WAITCANCEL"]);
     // The prompt is logged before the harness gets it; wait until the harness
     // reports it, or the cancel could reach the harness first.
-    eventually("the second prompt", || {
-        std::fs::read_to_string(&log)
-            .ok()
-            .filter(|l| l.contains("\"title\":\"waiting-cancel\""))
-    });
+    bbs.logged_text("the second prompt", "\"title\":\"waiting-cancel\"");
     bbs.ok(&["headless", "cancel", "Zed"]);
-    eventually("the cancelled turn", || {
-        std::fs::read_to_string(&log)
-            .ok()
-            .filter(|l| l.contains("\"stop_reason\":\"cancelled\""))
-    });
+    bbs.logged_text("the cancelled turn", "\"stop_reason\":\"cancelled\"");
 
     // A second driver for the same agent is refused before it starts a harness.
     assert!(
@@ -4128,9 +4366,10 @@ fn headless_replies_through_tools_and_cancels(mode: Mode) {
             .unwrap()
             .contains("\"event\":\"stop\"")
     );
-    eventually("the harness's child to exit", || {
-        (!running(child.trim())).then_some(())
-    });
+    child_alive
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the harness's child exited");
+    assert!(!running(child.trim()));
 }
 
 fn headless_process_mcp_env_routes_without_serializing_credentials(mode: Mode) {
@@ -4172,7 +4411,7 @@ fn headless_process_mcp_env_routes_without_serializing_credentials(mode: Mode) {
         }
         let extra: &[&str] = if index == 3 { &["--new-session"] } else { &[] };
         let run = RunGuard::start_with(&bbs, "Zed", extra);
-        eventually("session method", || {
+        bbs.until("session method", || {
             let s = std::fs::read_to_string(bbs.home.join("fake-session-methods")).ok()?;
             (s.lines().count() == index + 1 && s.lines().last() == Some(expected)).then_some(())
         });
@@ -4184,24 +4423,13 @@ fn headless_process_mcp_env_routes_without_serializing_credentials(mode: Mode) {
             bbs.ok(&["--token", &token, "group", "join", "crew"]);
         }
         bbs.ok(&["--token", &peer_token, "send", "--to", "Zed", "hello"]);
-        eventually("reply through inherited MCP credentials", || {
-            bbs.read(&["--token", &peer_token, "read"])
-                .contains("echo (yes)")
-                .then_some(())
-        });
+        // Through inherited MCP credentials.
+        bbs.mail_until(&["--token", &peer_token], &mut String::new(), "echo (yes)");
         if index == 3 {
             bbs.ok(&["--token", &peer_token, "send", "--to", "Zed", "WAITCANCEL"]);
-            eventually("running turn", || {
-                std::fs::read_to_string(&log)
-                    .ok()
-                    .filter(|s| s.contains("waiting-cancel"))
-            });
+            bbs.logged_text("running turn", "waiting-cancel");
             bbs.ok(&["headless", "cancel", "Zed"]);
-            eventually("cancelled turn", || {
-                std::fs::read_to_string(&log)
-                    .ok()
-                    .filter(|s| s.contains("\"stop_reason\":\"cancelled\""))
-            });
+            bbs.logged_text("cancelled turn", "\"stop_reason\":\"cancelled\"");
         }
         let output = run.stop();
         assert!(output.status.success());
@@ -4289,32 +4517,23 @@ fn headless_shares_activity_by_default(mode: Mode) {
     bbs.ok(&["--token", &tp, "group", "join", "crew"]);
     let run = RunGuard::start(&bbs, "Zed");
     let log = bbs.home.join(".local/state/bbs/headless/zed/log.jsonl");
-    eventually("the session", || {
-        std::fs::read_to_string(&log)
-            .ok()
-            .filter(|l| l.contains("\"event\":\"session\""))
-    });
+    bbs.logged("session", 1);
     let tz = headless_state(&bbs, "Zed")["token"]
         .as_str()
         .unwrap()
         .to_string();
     bbs.ok(&["--token", &tz, "group", "join", "crew"]);
     bbs.ok(&["--token", &tp, "send", "--to", "Zed", "hello"]);
-    eventually("the shared turn", || {
-        let events = shared_activity(&bbs, "Zed");
-        events.contains(&"turn_end".to_string()).then_some(())
-    });
+    bbs.logged("turn_end", 1);
     let out = run.stop();
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // Stopping waits briefly for the last records, so the stop is shared too.
-    let events = eventually("the shared stop", || {
-        let events = shared_activity(&bbs, "Zed");
-        events.contains(&"stop".to_string()).then_some(events)
-    });
+    // Stopping waits briefly for the last records, so all of them, the stop
+    // too, are shared by the time it exits.
+    let events = shared_activity(&bbs, "Zed");
     for event in [
         "start", "session", "mail", "prompt", "text", "turn_end", "stop",
     ] {
@@ -4362,35 +4581,18 @@ fn headless_codex_replies_steers_and_interrupts(mode: Mode) {
     let (peer, tp) = bbs.register();
     bbs.ok(&["--token", &tp, "group", "join", "crew"]);
     let run = RunGuard::start(&bbs, "Zed");
-    let log = bbs.home.join(".local/state/bbs/headless/zed/log.jsonl");
-    let log_has = |what: &str, needle: &str| {
-        eventually(what, || {
-            std::fs::read_to_string(&log)
-                .ok()
-                .filter(|l| l.contains(needle))
-        })
-    };
+    let log_has = |what: &str, needle: &str| bbs.logged_text(what, needle);
     // A reply is sent before its turn ends. Mail sent before then would be
     // steered into the ending turn, so wait for each turn's end.
-    let turns_ended = |count: usize| {
-        eventually("the turn's end", || {
-            let log = std::fs::read_to_string(&log).ok()?;
-            (log.matches("\"event\":\"turn_end\"").count() >= count).then_some(())
-        })
-    };
-    log_has("the session", "\"event\":\"session\"");
+    let turns_ended = |count: usize| bbs.logged("turn_end", count);
+    bbs.logged("session", 1);
     let tz = headless_state(&bbs, "Zed")["token"]
         .as_str()
         .unwrap()
         .to_string();
     bbs.ok(&["--token", &tz, "group", "join", "crew"]);
     let mut seen = String::new();
-    let mut reply = |needle: &str| {
-        eventually("the reply", || {
-            seen.push_str(&bbs.read(&["--token", &tp, "read"]));
-            seen.contains(needle).then(|| seen.clone())
-        })
-    };
+    let mut reply = |needle: &str| bbs.mail_until(&["--token", &tp], &mut seen, needle);
 
     bbs.ok(&["--token", &tp, "send", "--to", "Zed", "hello"]);
     let got = reply("echo");
@@ -4438,17 +4640,18 @@ fn headless_codex_adopts_an_acp_thread_and_never_starts_one_in_its_place(mode: M
     )
     .unwrap();
     let state_path = bbs.home.join(".local/state/bbs/headless/zed/state.json");
-    let log = bbs.home.join(".local/state/bbs/headless/zed/log.jsonl");
+    let sessions = || {
+        bbs.records()
+            .iter()
+            .filter(|r| r["event"] == "session")
+            .count()
+    };
     // Run until the session opens, then stop; the requests bbs sent.
     let session = |extra: &[&str]| -> Vec<serde_json::Value> {
         let _ = std::fs::remove_file(&wire);
-        let _ = std::fs::remove_file(&log);
+        let opened = sessions();
         let run = RunGuard::start_with(&bbs, "Zed", extra);
-        eventually("the session", || {
-            std::fs::read_to_string(&log)
-                .ok()
-                .filter(|l| l.contains("\"event\":\"session\""))
-        });
+        bbs.logged("session", opened + 1);
         run.stop();
         std::fs::read_to_string(&wire)
             .unwrap()
@@ -4549,19 +4752,18 @@ fn headless_acp_adopts_a_renamed_profiles_session_or_stops(mode: Mode) {
     let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_acp.py");
     headless_config(&bbs, &["python3", fake]);
     let state_path = bbs.home.join(".local/state/bbs/headless/zed/state.json");
-    let log = bbs.home.join(".local/state/bbs/headless/zed/log.jsonl");
+    let sessions = || -> Vec<serde_json::Value> {
+        bbs.records()
+            .into_iter()
+            .filter(|r| r["event"] == "session")
+            .collect()
+    };
     let opened = |extra: &[&str]| {
-        let _ = std::fs::remove_file(&log);
+        let opened = sessions().len();
         let run = RunGuard::start_with(&bbs, "Zed", extra);
-        let line = eventually("the session", || {
-            std::fs::read_to_string(&log)
-                .ok()?
-                .lines()
-                .find(|l| l.contains("\"event\":\"session\""))
-                .map(str::to_string)
-        });
+        bbs.logged("session", opened + 1);
         run.stop();
-        line
+        sessions()[opened].to_string()
     };
     opened(&[]);
     let saved = |session: &str| {
@@ -4609,13 +4811,7 @@ fn headless_stops_after_repeated_turn_errors(mode: Mode) {
     let (_, tp) = bbs.register();
     bbs.ok(&["--token", &tp, "group", "join", "crew"]);
     let log = bbs.home.join(".local/state/bbs/headless/zed/log.jsonl");
-    let logged = |event: &str, count: usize| {
-        eventually(event, || {
-            let log = std::fs::read_to_string(&log).ok()?;
-            let needle = format!("\"event\":\"{event}\"");
-            (log.matches(&needle).count() >= count).then_some(())
-        })
-    };
+    let logged = |event: &str, count: usize| bbs.logged(event, count);
     let mut errors = 0;
     let mut fail_twice = |run: RunGuard| {
         // One at a time, so each is its own turn.
@@ -4674,8 +4870,9 @@ fn goal_runner(test: &str, script: &str, budget: u32) -> (Bbs, RunGuard) {
         ),
     )
     .unwrap();
+    bbs.fifo("fake-goal-prompts.jsonl");
     let run = RunGuard::start(&bbs, "Zed");
-    goal_logged(&bbs, "session", 1);
+    bbs.logged("session", 1);
     (bbs, run)
 }
 
@@ -4700,18 +4897,9 @@ fn owner_control(bbs: &Bbs, agent: &str, body: &str, control: bbs_core::proto::C
     .unwrap();
 }
 
-fn goal_logged(bbs: &Bbs, event: &str, count: usize) {
-    let log = bbs.home.join(".local/state/bbs/headless/zed/log.jsonl");
-    eventually(event, || {
-        let log = std::fs::read_to_string(&log).ok()?;
-        (log.matches(&format!("\"event\":\"{event}\"")).count() >= count).then_some(())
-    });
-}
-
 fn goal_prompts(bbs: &Bbs) -> Vec<String> {
-    std::fs::read_to_string(bbs.home.join("fake-goal-prompts.jsonl"))
-        .unwrap_or_default()
-        .lines()
+    bbs.fifo_lines("fake-goal-prompts.jsonl")
+        .iter()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect()
 }
@@ -4722,29 +4910,31 @@ fn goal_status(bbs: &Bbs) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Wait until the runner logs the goal with `status`. Each change is a log
+/// record, so a status the goal passes through is never missed.
 fn wait_goal_status(bbs: &Bbs, status: &str) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while goal_status(bbs).as_deref() != Some(status) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out waiting for goal status {status}: state {}, prompts {:#?}, log {}",
-            headless_state(bbs, "Zed"),
-            goal_prompts(bbs),
-            std::fs::read_to_string(bbs.home.join(".local/state/bbs/headless/zed/log.jsonl"))
-                .unwrap_or_default()
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    bbs.until(&format!("goal status {status}"), || {
+        bbs.records()
+            .iter()
+            .any(|r| r["event"] == "goal" && r["status"] == status)
+            .then_some(())
+    });
 }
 
 #[test]
 fn headless_goal_continues_waits_across_a_restart_and_completes() {
-    let (bbs, run) = goal_runner("goal-complete", "tool,complete-bare,wait2s,complete", 50);
+    let (bbs, run) = goal_runner("goal-complete", "tool,complete-bare,wait1h,complete", 50);
     bbs.ok(&["headless", "goal", "Zed", "set", "Ship the release"]);
     wait_goal_status(&bbs, "waiting");
-    // Stop while waiting; the wait has passed by the time it starts again.
+    // Stop while waiting, and let the wait pass before it starts again.
     run.stop();
-    std::thread::sleep(std::time::Duration::from_millis(2200));
+    let mut state = headless_state(&bbs, "Zed");
+    state["goal"]["wake_at"] = "2026-01-01T00:00:00Z".into();
+    std::fs::write(
+        bbs.home.join(".local/state/bbs/headless/zed/state.json"),
+        state.to_string(),
+    )
+    .unwrap();
     let run = RunGuard::start(&bbs, "Zed");
     wait_goal_status(&bbs, "complete");
     let prompts = goal_prompts(&bbs);
@@ -4768,7 +4958,7 @@ fn headless_goal_continues_waits_across_a_restart_and_completes() {
     );
     assert!(prompts[0].contains("Ship the release"));
     assert!(
-        prompts[3].contains("for: deploy. That time has come."),
+        prompts[3].contains("for: approval. That time has come."),
         "{}",
         prompts[3]
     );
@@ -4788,7 +4978,7 @@ fn headless_goal_continues_waits_across_a_restart_and_completes() {
     let state = headless_state(&bbs, "Zed");
     assert_eq!(state["goal"]["evidence"], "tests pass");
     // The board gets the report; the runner sends it in the background.
-    eventually("the completed goal on the board", || {
+    bbs.until("the completed goal on the board", || {
         let stored: Option<String> = bbs
             .db()
             .query_row("SELECT goal FROM agents WHERE name = 'Zed'", [], |r| {
@@ -4799,9 +4989,10 @@ fn headless_goal_continues_waits_across_a_restart_and_completes() {
             .filter(|s| s.contains("GOAL_STATUS_COMPLETE"))
             .map(|_| ())
     });
-    // No further prompts once complete.
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    assert_eq!(goal_prompts(&bbs).len(), 4);
+    // No further goal prompts once complete: the next is mail sent now.
+    bbs.ok(&["send", "--to", "Zed", "after"]);
+    bbs.until("the mail prompt", || goal_prompts(&bbs).get(4).map(|_| ()));
+    assert_eq!(goal_prompts(&bbs)[4..], ["after"]);
     drop(run);
 }
 
@@ -4823,17 +5014,17 @@ fn headless_goal_stalls_on_idle_turns_and_is_limited_by_its_budget() {
     assert_eq!(goal_prompts(&bbs).len(), 4);
     // Resuming a limited goal starts a fresh budget.
     bbs.ok(&["headless", "goal", "Zed", "resume"]);
-    eventually("a fresh budget", || {
+    bbs.until("a fresh budget", || {
         goal_prompts(&bbs)
             .get(4)
             .filter(|p| p.contains("turn 1 of 4"))
             .map(|_| ())
     });
     bbs.ok(&["headless", "goal", "Zed", "clear"]);
-    eventually("cleared", || {
+    bbs.until("cleared", || {
         headless_state(&bbs, "Zed")["goal"].is_null().then_some(())
     });
-    eventually("report cleared", || {
+    bbs.until("report cleared", || {
         let stored: Option<String> = bbs
             .db()
             .query_row("SELECT goal FROM agents WHERE name = 'Zed'", [], |r| {
@@ -4884,15 +5075,15 @@ fn headless_goal_blocks_until_its_blocker_is_answered_and_pauses_on_cancel() {
     let id = goal_blocker(&bbs);
     // Other mail is delivered but does not end the block.
     bbs.ok(&["--token", &tp, "send", "--to", "Zed", "unrelated news"]);
-    eventually("the mail prompt", || goal_prompts(&bbs).get(1).map(|_| ()));
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    bbs.logged("turn_end", 2);
     assert_eq!(goal_prompts(&bbs).len(), 2);
     assert!(!goal_prompts(&bbs)[1].contains("[bbs goal"));
     assert_eq!(goal_status(&bbs).as_deref(), Some("blocked"));
     // Answering the blocker does. The owner's answer goes alone, exactly as
-    // sent, and the resumed goal follows in the next turn.
+    // sent, and the resumed goal follows in the next turn. A goal prompt the
+    // mail had wrongly resumed would have come first, as the mail's turn ended.
     bbs.ok(&["blocker", "answer", &id, "use main"]);
-    eventually("the resumed goal", || goal_prompts(&bbs).get(3).map(|_| ()));
+    bbs.until("the resumed goal", || goal_prompts(&bbs).get(3).map(|_| ()));
     let answer = &goal_prompts(&bbs)[2];
     assert!(answer.contains("Answer:\nuse main"), "{answer}");
     assert!(!answer.contains("[bbs goal"), "{answer}");
@@ -4909,17 +5100,20 @@ fn headless_goal_blocks_until_its_blocker_is_answered_and_pauses_on_cancel() {
         "{prompt}"
     );
     // That turn waits for a cancel, which pauses the goal.
-    goal_logged(&bbs, "tool", 3);
+    bbs.logged("tool", 3);
     bbs.ok(&["headless", "cancel", "Zed"]);
     wait_goal_status(&bbs, "paused");
-    // The owner's own message goes alone, and the paused goal adds nothing.
+    // The owner's own message goes alone, and the paused goal adds nothing:
+    // a goal prompt would come as that turn ended, before the next mail's.
     bbs.ok(&["send", "--to", "Zed", "hello"]);
-    eventually("the owner's prompt", || {
+    bbs.until("the owner's prompt", || {
         goal_prompts(&bbs).get(4).map(|_| ())
     });
     assert_eq!(goal_prompts(&bbs)[4], "hello");
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    assert_eq!(goal_prompts(&bbs).len(), 5);
+    bbs.logged("turn_end", 5);
+    bbs.ok(&["send", "--to", "Zed", "again"]);
+    bbs.until("the next prompt", || goal_prompts(&bbs).get(5).map(|_| ()));
+    assert_eq!(goal_prompts(&bbs)[5..], ["again"]);
     assert_eq!(goal_status(&bbs).as_deref(), Some("paused"));
 }
 
@@ -4932,9 +5126,10 @@ fn headless_goal_proposal_is_set_when_the_owner_approves_it() {
         .to_string();
     bbs.ok(&["group", "register", "crew"]);
     bbs.ok(&["--token", &tz, "group", "join", "crew"]);
-    bbs.ok(&["send", "--to", "Zed", "PROPOSE-GOAL"]);
     let proposal = bbs.home.join("fake-proposal.txt");
-    let id = eventually("the proposal", || std::fs::read_to_string(&proposal).ok());
+    mkfifo(&proposal);
+    bbs.ok(&["send", "--to", "Zed", "PROPOSE-GOAL"]);
+    let id = read_fifo(&proposal);
     let shown = bbs.ok(&["blocker", "get", &id]);
     assert!(
         shown.contains("**Proposed goal**, with a time limit of 2h from approval."),
@@ -4962,7 +5157,7 @@ fn headless_goal_resumes_when_someone_else_cancels_its_blocker() {
     // runner learns of the cancel from the notice mail, which the resumed
     // prompt then carries. A cancel that wins the race is seen by that check
     // instead, and the notice follows in a later prompt.
-    goal_logged(&bbs, "turn_end", goal_prompts(&bbs).len());
+    bbs.logged("turn_end", goal_prompts(&bbs).len());
     bbs.ok(&["--token", &tp, "blocker", "cancel", &id]);
     wait_goal_status(&bbs, "complete");
     assert_cancel_resumes(&goal_prompts(&bbs)[1], &id);
@@ -5025,16 +5220,18 @@ fn headless_goal_resumes_when_the_agent_reads_its_blocker_mail_itself() {
     std::fs::write(&config, text).unwrap();
     let run = RunGuard::start(&bbs, "Zed");
     let go = bbs.home.join("fake-go");
-    assert!(Command::new("mkfifo").arg(&go).status().unwrap().success());
+    mkfifo(&go);
+    let read_path = bbs.home.join("fake-read.txt");
+    mkfifo(&read_path);
     bbs.ok(&["--token", &tp, "send", "--to", "Zed", "READ-INBOX"]);
     // The agent's turn is under way: after the block's two tool calls, its
     // read waits for the go signal.
-    goal_logged(&bbs, "tool", 3);
+    bbs.logged("tool", 3);
     // Stop the runner, so its mail wait cannot take the notice; the agent
     // reads it instead, during the turn. Hold the write lock meanwhile, so the
     // runner stops between transactions or waiting to begin one, never inside
     // one holding the lock the cancel below needs.
-    let child = run.0.as_ref().unwrap().id();
+    let child = run.id();
     let pid = child.to_string();
     let db = bbs.db();
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -5060,12 +5257,8 @@ fn headless_goal_resumes_when_the_agent_reads_its_blocker_mail_itself() {
     db.execute_batch("ROLLBACK").unwrap();
     drop(db);
     bbs.ok(&["--token", &tp, "blocker", "cancel", &id]);
-    std::fs::write(&go, "go").unwrap();
-    let read_path = bbs.home.join("fake-read.txt");
-    eventually("the agent's read", || {
-        std::fs::read_to_string(&read_path).ok()
-    });
-    let read = std::fs::read_to_string(&read_path).unwrap();
+    release_fifo(&go);
+    let read = read_fifo(&read_path);
     assert!(read.contains("was cancelled by"), "{read}");
     drop(thaw);
     wait_goal_status(&bbs, "complete");
@@ -5081,7 +5274,7 @@ fn headless_goal_waits_through_mail_until_the_agent_ends_the_wait() {
     wait_goal_status(&bbs, "waiting");
     // Other mail arrives without the goal, with a note, and the wait goes on.
     bbs.ok(&["--token", &tp, "send", "--to", "Zed", "unrelated news"]);
-    eventually("the mail prompt", || goal_prompts(&bbs).get(1).map(|_| ()));
+    bbs.logged("turn_end", 2);
     let mail = &goal_prompts(&bbs)[1];
     assert!(mail.contains("unrelated news"), "{mail}");
     assert!(!mail.contains("[bbs goal"), "{mail}");
@@ -5089,11 +5282,11 @@ fn headless_goal_waits_through_mail_until_the_agent_ends_the_wait() {
         mail.contains("(bbs goal: waiting until ") && mail.contains(" for: approval. If this mail"),
         "{mail}"
     );
-    std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(goal_prompts(&bbs).len(), 2);
     assert_eq!(goal_status(&bbs).as_deref(), Some("waiting"));
     // Mail the agent judges to end the wait: it says so, and the goal goes on
-    // with a short prompt, without restating the objective.
+    // with a short prompt, without restating the objective. A goal prompt the
+    // first mail had wrongly resumed would have come before this mail's.
     bbs.ok(&[
         "--token",
         &tp,
@@ -5171,23 +5364,27 @@ fn headless_goal_expires_at_its_deadline_and_a_later_one_resumes_it() {
 
 #[test]
 fn headless_goal_prompts_hold_for_restart_preparation() {
-    let script = vec!["slow"; 100].join(",");
-    let (bbs, _run) = goal_runner("goal-hold", &script, 200);
+    let (bbs, _run) = goal_runner("goal-hold", "hold", 200);
+    let hold = bbs.home.join("fake-goal-hold");
+    mkfifo(&hold);
     bbs.ok(&["headless", "goal", "Zed", "set", "Keep going"]);
-    eventually("goal prompts", || {
-        (goal_prompts(&bbs).len() >= 2).then_some(())
-    });
-    // The notice every owned agent gets when its human prepares a restart.
+    bbs.until("the goal prompt", || goal_prompts(&bbs).first().map(|_| ()));
+    // The notice every owned agent gets when its human prepares a restart,
+    // queued behind the goal's turn.
     let notice = "BBS restart preparation: delivery of new messages is paused. Finish your active turns and queued work, then become idle. Your headless process may be restarted. Record any long-running background tasks that you will need to restart or check after restart. Delivery resumes only when your human explicitly resumes it.";
     bbs.ok(&["send", "--to", "Zed", notice]);
-    eventually("the notice", || {
-        goal_prompts(&bbs).iter().any(|p| p == notice).then_some(())
-    });
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    let prompts = goal_prompts(&bbs);
+    bbs.logged_text("the queued notice", "\"queued\":true");
+    release_fifo(&hold);
+    bbs.until("the notice", || goal_prompts(&bbs).get(1).map(|_| ()));
+    assert_eq!(goal_prompts(&bbs)[1], notice);
+    // A goal prompt would come as the notice's turn ended, before the next
+    // mail's.
+    bbs.logged("turn_end", 2);
+    bbs.ok(&["send", "--to", "Zed", "after the notice"]);
+    bbs.until("the next prompt", || goal_prompts(&bbs).get(2).map(|_| ()));
     assert_eq!(
-        prompts.last().map(String::as_str),
-        Some(notice),
+        goal_prompts(&bbs)[2..],
+        ["after the notice"],
         "goal prompts continued"
     );
     assert_eq!(goal_status(&bbs).as_deref(), Some("active"));
@@ -5197,13 +5394,11 @@ fn headless_new_session_skips_resume(mode: Mode) {
     let bbs = Bbs::with_mode("new-session", mode);
     let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_acp.py");
     headless_config(&bbs, &["python3", fake]);
-    let log = bbs.home.join(".local/state/bbs/headless/zed/log.jsonl");
     let sessions = |count: usize| {
-        eventually("session", || {
-            let log = std::fs::read_to_string(&log).ok()?;
-            let resumed: Vec<bool> = log
-                .lines()
-                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        bbs.until("session", || {
+            let resumed: Vec<bool> = bbs
+                .records()
+                .into_iter()
                 .filter(|record| record["event"] == "session")
                 .map(|record| record["resumed"].as_bool().unwrap())
                 .collect();
@@ -5232,7 +5427,7 @@ fn headless_acp_takes_the_preamble_as_a_system_prompt(mode: Mode) {
     let prompt_file = bbs.home.join("instructions.txt");
     std::fs::write(&prompt_file, "CUSTOM INSTRUCTIONS").unwrap();
     let opened = |count: usize| {
-        eventually("system prompt", || {
+        bbs.until("system prompt", || {
             let s = std::fs::read_to_string(bbs.home.join("fake-system-prompts.jsonl")).ok()?;
             let opens: Vec<serde_json::Value> = s
                 .lines()
@@ -5250,20 +5445,12 @@ fn headless_acp_takes_the_preamble_as_a_system_prompt(mode: Mode) {
     let run = RunGuard::start_with(&bbs, "Zed", &args);
     opened(1);
     bbs.ok(&["--token", &peer, "send", "--to", "Zed", "FIRST"]);
-    eventually("first turn", || {
-        std::fs::read_to_string(&log)
-            .ok()
-            .filter(|s| s.matches("\"event\":\"turn_end\"").count() >= 1)
-    });
+    bbs.logged("turn_end", 1);
     run.stop();
     let run = RunGuard::start_with(&bbs, "Zed", &args);
     opened(2);
     bbs.ok(&["--token", &peer, "send", "--to", "Zed", "SECOND"]);
-    eventually("second turn", || {
-        std::fs::read_to_string(&log)
-            .ok()
-            .filter(|s| s.matches("\"event\":\"turn_end\"").count() >= 2)
-    });
+    bbs.logged("turn_end", 2);
     run.stop();
     let opens = opened(2);
     let methods: Vec<&str> = opens
@@ -5302,17 +5489,9 @@ fn headless_text_of_turns_others_start_is_not_delivered(mode: Mode) {
     let log = bbs.home.join(".local/state/bbs/headless/zed/log.jsonl");
     let (_, peer) = bbs.register();
     let run = RunGuard::start(&bbs, "Zed");
-    eventually("session", || {
-        std::fs::read_to_string(&log)
-            .ok()
-            .filter(|s| s.contains("\"event\":\"session\""))
-    });
+    bbs.logged("session", 1);
     bbs.ok(&["--token", &peer, "send", "--to", "Zed", "PEER"]);
-    eventually("peer turn", || {
-        std::fs::read_to_string(&log)
-            .ok()
-            .filter(|s| s.contains("\"event\":\"turn_end\""))
-    });
+    bbs.logged("turn_end", 1);
     run.stop();
     let records: Vec<serde_json::Value> = std::fs::read_to_string(&log)
         .unwrap()
@@ -5481,16 +5660,15 @@ fn headless_signals_during_setup_stop_the_harness(mode: Mode) {
         &[
             "sh",
             "-c",
-            "sleep 300 & echo $! > fake-child.pid; exec sleep 300",
+            "sleep 300 > fake-child-alive & echo $! > fake-child.pid; exec sleep 300",
         ],
     );
-    let run = RunGuard::start(&bbs, "Zed");
+    // FIFOs: the harness's child holds one open while it runs.
+    let child_alive = bbs.closed_fifo("fake-child-alive");
     let pid_file = bbs.home.join("fake-child.pid");
-    let child = eventually("the harness's child", || {
-        std::fs::read_to_string(&pid_file)
-            .ok()
-            .filter(|p| !p.trim().is_empty())
-    });
+    mkfifo(&pid_file);
+    let run = RunGuard::start(&bbs, "Zed");
+    let child = read_fifo(&pid_file);
     assert!(running(child.trim()));
     // A closed terminal (SIGHUP) stops run like SIGTERM.
     let out = run.stop_with("-HUP");
@@ -5500,9 +5678,10 @@ fn headless_signals_during_setup_stop_the_harness(mode: Mode) {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    eventually("the harness's child to exit", || {
-        (!running(child.trim())).then_some(())
-    });
+    child_alive
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the harness's child exited");
+    assert!(!running(child.trim()));
     let log =
         std::fs::read_to_string(bbs.home.join(".local/state/bbs/headless/zed/log.jsonl")).unwrap();
     assert!(log.contains("\"event\":\"stop\""), "{log}");
@@ -5706,17 +5885,10 @@ fn owner_delivery(mode: Mode, kind: &str) {
         &["--prompt-file", prompt_file.to_str().unwrap()],
     );
     let log = bbs.home.join(".local/state/bbs/headless/zed/log.jsonl");
-    eventually("owner-delivery session", || {
-        std::fs::read_to_string(&log)
-            .ok()
-            .filter(|s| s.contains("\"event\":\"session\""))
-    });
+    bbs.logged("session", 1);
     bbs.ok(&["send", "--to", "Zed", "FIRST"]);
-    eventually("final owner mail before turn completion", || {
-        std::fs::read_to_string(&log)
-            .ok()
-            .filter(|s| s.contains("\"event\":\"turn_end\""))
-    });
+    // The final owner mail is delivered before the turn completes.
+    bbs.logged("turn_end", 1);
     let conn = rusqlite::Connection::open(match &bbs.server {
         Some(s) => s.state.join("bbs.db"),
         None => bbs.home.join(".local/state/bbs/bbs.db"),
@@ -5760,17 +5932,14 @@ fn owner_delivery(mode: Mode, kind: &str) {
     assert!(logged.contains("\"mail_ids\":["));
     assert!(run.stop().status.success());
     let run = RunGuard::start(&bbs, "Zed");
-    eventually("resumed session", || {
-        std::fs::read_to_string(&log)
-            .ok()
-            .filter(|s| s.contains("\"resumed\":true"))
-    });
+    bbs.logged_text("resumed session", "\"resumed\":true");
     bbs.ok(&["send", "--to", "Zed", "INTERRUPT"]);
-    eventually("partial owner message", || {
+    // Each delivery is logged once the board has it.
+    bbs.until("partial owner message", || {
         bodies().concat().ends_with(" partial\n").then_some(())
     });
     bbs.ok(&["headless", "cancel", "Zed"]);
-    eventually("interrupted tail", || {
+    bbs.until("interrupted tail", || {
         bodies()
             .concat()
             .ends_with(" partial\ntail\n")
@@ -5792,19 +5961,14 @@ fn headless_mailbox_messages_are_turns_answered_in_the_mailbox(mode: Mode) {
     let bbs = Bbs::with_mode("mailbox-turns", mode);
     let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_mailbox.py");
     headless_config(&bbs, &["python3", fake]);
+    bbs.fifo("mailbox-prompts.jsonl");
+    let release = bbs.home.join("release");
+    mkfifo(&release);
     let run = RunGuard::start(&bbs, "Zed");
-    let log = bbs.home.join(".local/state/bbs/headless/zed/log.jsonl");
-    let logged = |needle: &str, count: usize| {
-        eventually(needle, || {
-            let log = std::fs::read_to_string(&log).ok()?;
-            (log.matches(needle).count() >= count).then_some(())
-        })
-    };
-    logged("\"event\":\"session\"", 1);
+    bbs.logged("session", 1);
     let prompts = || -> Vec<String> {
-        std::fs::read_to_string(bbs.home.join("mailbox-prompts.jsonl"))
-            .unwrap_or_default()
-            .lines()
+        bbs.fifo_lines("mailbox-prompts.jsonl")
+            .iter()
             .map(|s| serde_json::from_str(s).unwrap())
             .collect()
     };
@@ -5816,12 +5980,12 @@ fn headless_mailbox_messages_are_turns_answered_in_the_mailbox(mode: Mode) {
         .and_then(|s| s.strip_suffix('.'))
         .unwrap_or_else(|| panic!("{sent}"))
         .to_string();
-    eventually("mailbox prompt", || (prompts().len() == 1).then_some(()));
+    bbs.until("mailbox prompt", || (prompts().len() == 1).then_some(()));
     // Owner mail during the mailbox turn waits for a turn of its own.
     bbs.ok(&["send", "--to", "Zed", "plain during"]);
-    logged("\"queued\":true", 1);
-    std::fs::write(bbs.home.join("release"), "").unwrap();
-    eventually("plain prompt", || (prompts().len() == 2).then_some(()));
+    bbs.logged_text("the queued mail", "\"queued\":true");
+    release_fifo(&release);
+    bbs.until("plain prompt", || (prompts().len() == 2).then_some(()));
     let p = prompts();
     assert!(
         p[0].ends_with(&format!(
@@ -5841,10 +6005,7 @@ fn headless_mailbox_messages_are_turns_answered_in_the_mailbox(mode: Mode) {
     assert_eq!(answer["body"], "answer: HOLD question\n");
     assert_eq!(answer["from"], "Zed");
     assert_eq!(answer["to_mailbox"], mailbox.as_str());
-    let main = eventually("main answer", || {
-        let out = bbs.ok(&["read"]);
-        out.contains("answer: plain during").then_some(out)
-    });
+    let main = bbs.mail_until(&[], &mut String::new(), "answer: plain during");
     assert!(!main.contains("HOLD"), "{main}");
 
     // A second round from the mailbox; its failed turn sends a notice there.
@@ -5869,41 +6030,31 @@ fn headless_owner_outage_survives_restart_without_model_rerun() {
     let mut bbs = Bbs::with_mode("owner-outage", Mode::Remote);
     let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_owner_delivery.py");
     headless_config(&bbs, &["python3", fake, "acp"]);
+    bbs.fifo("owner-prompts.jsonl");
+    let release = bbs.home.join("release-output");
+    mkfifo(&release);
     let run = RunGuard::start_with(&bbs, "Zed", &["--mid-turn", "queue"]);
     let log = bbs.home.join(".local/state/bbs/headless/zed/log.jsonl");
-    eventually("outage session", || {
-        std::fs::read_to_string(&log)
-            .ok()
-            .filter(|s| s.contains("\"event\":\"session\""))
-    });
+    bbs.logged("session", 1);
     bbs.ok(&["send", "--to", "Zed", "OUTAGE"]);
-    eventually("accepted prompt", || {
-        bbs.home.join("owner-prompts.jsonl").exists().then_some(())
+    bbs.until("accepted prompt", || {
+        (!bbs.fifo_lines("owner-prompts.jsonl").is_empty()).then_some(())
     });
     bbs.ok(&["send", "--to", "Zed", "NEVER SUBMITTED"]);
-    eventually("queued ordinary mail", || {
-        std::fs::read_to_string(&log)
-            .ok()
-            .filter(|s| s.contains("\"queued\":true"))
-    });
+    bbs.logged_text("queued ordinary mail", "\"queued\":true");
     let mut server = bbs.server.take().unwrap();
     server.child.kill().unwrap();
     server.child.wait().unwrap();
-    std::fs::write(bbs.home.join("release-output"), "").unwrap();
-    eventually("durable text while offline", || {
-        std::fs::read_to_string(&log)
-            .ok()
-            .filter(|s| s.contains("owner delivery delayed"))
-    });
+    release_fifo(&release);
+    bbs.logged_text("durable text while offline", "owner delivery delayed");
     let stopped = run.stop();
     assert!(
         stopped.status.success(),
         "{}",
         String::from_utf8_lossy(&stopped.stderr)
     );
-    let prompts = std::fs::read_to_string(bbs.home.join("owner-prompts.jsonl")).unwrap();
     assert_eq!(
-        prompts.lines().count(),
+        bbs.fifo_lines("owner-prompts.jsonl").len(),
         1,
         "pending delivery must block another model turn"
     );
@@ -5941,18 +6092,13 @@ fn headless_owner_outage_survives_restart_without_model_rerun() {
     });
     let run = RunGuard::start(&bbs, "Zed");
     let conn = rusqlite::Connection::open(server.state.join("bbs.db")).unwrap();
-    eventually("retained owner reply", || {
+    // Each delivery is logged once the board has it.
+    bbs.until("retained owner reply", || {
         let count: i64 = conn.query_row("SELECT count(*) FROM messages WHERE auto_reply=1 AND body='durable outage reply' || char(10)", [], |r| r.get(0)).unwrap();
         (count == 1).then_some(())
     });
     assert!(run.stop().status.success());
-    assert_eq!(
-        std::fs::read_to_string(bbs.home.join("owner-prompts.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
+    assert_eq!(bbs.fifo_lines("owner-prompts.jsonl").len(), 1);
     assert!(!std::fs::read_dir(&parts).unwrap().any(|p| {
         p.unwrap()
             .file_name()

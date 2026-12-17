@@ -3,8 +3,6 @@ import json
 import os
 import subprocess
 import sys
-import time
-from pathlib import Path
 
 kind = sys.argv[1]
 session = 'parent'
@@ -93,8 +91,9 @@ for line in sys.stdin:
                 note('turn/completed', dict(threadId=session, turn=dict(id=str(turn-1), status='completed')))
         text('FOREIGN', parent='child')
         if 'OUTAGE' in prompt:
-            while not Path('release-output').exists():
-                time.sleep(0.02)
+            # Until the test writes to this FIFO.
+            with open('release-output') as release:
+                release.read()
             text('durable outage reply\n')
             finish(mid)
             continue

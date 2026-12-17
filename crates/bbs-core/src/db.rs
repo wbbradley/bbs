@@ -256,9 +256,13 @@ pub fn backup(source: &Path, destination: &Path) -> Result<()> {
     {
         let backup = rusqlite::backup::Backup::new(&source, &mut target)?;
         let deadline = Instant::now() + Duration::from_secs(60);
+        let mut copying = false;
         loop {
             if matches!(backup.step(256)?, rusqlite::backup::StepResult::Done) {
                 break;
+            }
+            if !std::mem::replace(&mut copying, true) {
+                tracing::debug!("backup copying pages");
             }
             if Instant::now() >= deadline {
                 bail!("backup did not finish within 60 seconds");

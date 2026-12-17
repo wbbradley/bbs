@@ -193,7 +193,10 @@ async fn report_loop<F, Fut>(
     let mut warned = false;
     while let Some(report) = rx.recv().await {
         match send(report).await {
-            Ok(()) => warned = false,
+            Ok(()) => {
+                warned = false;
+                tracing::debug!("reported effort");
+            }
             Err(err) => {
                 let unsupported = err.chain().any(|e| {
                     e.downcast_ref::<tonic::Status>()

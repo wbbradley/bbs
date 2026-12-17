@@ -189,6 +189,40 @@ pub(crate) struct Shared {
     /// never partial, and an empty one always means none. Past 4,096 names,
     /// `over_limit` with none.
     pub enrolled: watch::Sender<Option<pb::EnrolledNamespaces>>,
+    /// The last enrolled list queued for BBS, so a test can wait for it.
+    pub enrolled_sent: watch::Sender<Option<pb::EnrolledNamespaces>>,
+    /// Bumped as each hold of the store ends, just before its lock is
+    /// released, so a test can wait for a change rather than poll.
+    changes: watch::Sender<()>,
+    /// The last ping sent to BBS, and the last pong it answered.
+    pub bbs_ping: std::sync::atomic::AtomicU64,
+    pub bbs_pong: watch::Sender<u64>,
+}
+
+/// The locked store; dropping it tells [`Adapter::store_changes`]'s
+/// watchers, then releases the lock.
+pub(crate) struct StoreGuard<'a> {
+    store: MutexGuard<'a, Store>,
+    changes: &'a watch::Sender<()>,
+}
+
+impl std::ops::Deref for StoreGuard<'_> {
+    type Target = Store;
+    fn deref(&self) -> &Store {
+        &self.store
+    }
+}
+
+impl std::ops::DerefMut for StoreGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Store {
+        &mut self.store
+    }
+}
+
+impl Drop for StoreGuard<'_> {
+    fn drop(&mut self) {
+        self.changes.send_replace(());
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -317,12 +351,15 @@ impl Shared {
         });
     }
 
-    pub fn store(&self) -> MutexGuard<'_, Store> {
+    pub fn store(&self) -> StoreGuard<'_> {
         debug_assert!(
             !link::holding_queue(),
             "lock order: the store is never taken inside a link's queue lock"
         );
-        lock(&self.store)
+        StoreGuard {
+            store: lock(&self.store),
+            changes: &self.changes,
+        }
     }
 
     /// Record what transports took or returned: taken handoffs are sent,
@@ -379,7 +416,11 @@ impl Shared {
     /// Settle work past its deadline, both ways, and report it; then drop
     /// what retention allows.
     pub fn sweep(&self) {
-        let now = now_micros();
+        self.sweep_at(now_micros());
+    }
+
+    /// [`Shared::sweep`] as at `now` (Unix micros).
+    pub(crate) fn sweep_at(&self, now: i64) {
         let (out, inc, lapsed, purged) = {
             let mut store = self.store();
             let out = store.expire(Direction::Outbound, now);
@@ -720,6 +761,10 @@ impl Adapter {
                 finds: Mutex::new(HashMap::new()),
                 remote: Mutex::new(HashMap::new()),
                 enrolled: watch::Sender::new(None),
+                enrolled_sent: watch::Sender::new(None),
+                changes: watch::Sender::new(()),
+                bbs_ping: std::sync::atomic::AtomicU64::new(0),
+                bbs_pong: watch::Sender::new(0),
             }),
         })
     }
@@ -827,6 +872,41 @@ impl Adapter {
         move || {
             let mut ready = ready.clone();
             Box::pin(async move { ready.wait_for(Option::is_some).await.is_ok() })
+        }
+    }
+
+    /// Changes whenever the store may have: for tests, to check a condition
+    /// on the store again.
+    #[doc(hidden)]
+    pub fn store_changes(&self) -> watch::Receiver<()> {
+        self.shared.changes.subscribe()
+    }
+
+    /// The last enrolled list queued for BBS: for tests.
+    #[doc(hidden)]
+    pub fn enrolled_sent(&self) -> watch::Receiver<Option<pb::EnrolledNamespaces>> {
+        self.shared.enrolled_sent.subscribe()
+    }
+
+    /// The enrolled list as it stands, sent or not: for tests.
+    #[doc(hidden)]
+    pub fn enrolled(&self) -> watch::Receiver<Option<pb::EnrolledNamespaces>> {
+        self.shared.enrolled.subscribe()
+    }
+
+    /// Wait until BBS has read every control frame queued for it so far,
+    /// by a ping queued behind them and its pong: for tests. False if there
+    /// is no BBS stream, or the adapter has stopped. A ping lost with a
+    /// dropped stream is never answered, so callers bound the wait.
+    #[doc(hidden)]
+    pub fn bbs_sync(
+        &self,
+    ) -> impl Fn() -> std::pin::Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync + 'static
+    {
+        let shared = self.shared.clone();
+        move || {
+            let shared = shared.clone();
+            Box::pin(async move { crate::bbs::sync(&shared).await })
         }
     }
 

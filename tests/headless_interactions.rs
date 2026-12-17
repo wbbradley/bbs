@@ -1,17 +1,23 @@
 //! Fake provider + local loopback board. No live agents, accounts or prompts.
+mod common;
+
 use bbs_core::proto;
+use common::Feed;
 use proto::bbs_client::BbsClient;
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
 use tonic::{Request, transport::Channel};
 
+/// The fake provider's wire, in the feed.
+const WIRE: &str = "interaction-wire.jsonl";
+
 struct Rig {
-    home: tempfile::TempDir,
+    _home: tempfile::TempDir,
     server: Child,
     runner: Child,
     addr: String,
+    feed: Feed,
 }
 impl Rig {
     async fn new(kind: &str, scenario: &str) -> Self {
@@ -44,19 +50,26 @@ impl Rig {
             }))
             .await
             .unwrap();
-        let runner = Command::new(env!("CARGO_BIN_EXE_bbs"))
+        let feed = Feed::default();
+        feed.fifo(&home.path().join(WIRE));
+        let mut runner = Command::new(env!("CARGO_BIN_EXE_bbs"))
             .args(["headless", "run", "InputTest", "--harness", "fake", "--cwd"])
             .arg(home.path())
             .env("HOME", home.path())
             .env("BBS_SERVER", &addr)
+            .env("BBS_LOG_STDERR", "1")
+            .env("BBS_LOG", common::TRACE)
             .stdout(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        feed.runner(runner.stderr.take().unwrap());
         let rig = Self {
-            home,
+            _home: home,
             server,
             runner,
             addr,
+            feed,
         };
         rig.wait_wire(|w| w.iter().any(|v| v["kind"] == "ready"))
             .await;
@@ -94,37 +107,24 @@ impl Rig {
             .unwrap()
             .into_inner()
     }
+    /// The side report once `p` holds, checked again after each report the
+    /// runner makes.
     async fn wait_report(
         &self,
         p: impl Fn(&proto::SideReportResponse) -> bool,
     ) -> proto::SideReportResponse {
-        tokio::time::timeout(Duration::from_secs(15), async {
-            loop {
+        self.feed
+            .until("the side report", || async {
                 let r = self.report().await;
-                if p(&r) {
-                    return r;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("side report did not arrive")
+                p(&r).then_some(r)
+            })
+            .await
     }
     fn wire(&self) -> Vec<Value> {
-        std::fs::read_to_string(self.home.path().join("interaction-wire.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|s| serde_json::from_str(s).ok())
-            .collect()
+        self.feed.rows(WIRE)
     }
     async fn wait_wire(&self, p: impl Fn(&[Value]) -> bool) {
-        tokio::time::timeout(Duration::from_secs(15), async {
-            while !p(&self.wire()) {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("provider boundary missing");
+        self.feed.wait(WIRE, p).await;
     }
     async fn answer(
         &self,
@@ -327,8 +327,11 @@ async fn text_before_native_question_is_delivered_before_any_human_answer() {
             .await
             .pending_input
             .unwrap();
-        let delivered = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
+        // The text preceding the native question must not wait for the
+        // answer; each delivery is logged once the board has it.
+        let delivered = r
+            .feed
+            .until("the text before the question", || async {
                 let mail = r
                     .client()
                     .await
@@ -337,14 +340,9 @@ async fn text_before_native_question_is_delivered_before_any_human_answer() {
                     .unwrap()
                     .into_inner()
                     .messages;
-                if let Some(m) = mail.into_iter().find(|m| m.body == BEFORE) {
-                    return m;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("text preceding the native question must not wait for the answer");
+                mail.into_iter().find(|m| m.body == BEFORE)
+            })
+            .await;
         assert_eq!(delivered.body, BEFORE);
         assert_eq!(delivered.auto_reply, Some(true));
         assert_eq!(

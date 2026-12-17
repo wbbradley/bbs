@@ -19,8 +19,10 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use bbs_core::{backend, db, proto, service};
+use bbs_hub_adapter::store::Direction;
 use bbs_hub_adapter::store::Store;
 use bbs_hub_adapter::{Adapter, Options, Settings, keys};
+use tokio::sync::watch;
 
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -114,7 +116,7 @@ impl Relay {
 /// it, once it arrives. Reading consumes will's other unread mail.
 async fn hub_message(relay: &Relay, body: &str) -> serde_json::Value {
     let mut found = None;
-    eventually(&format!("Hub delivers {body:?} to will"), || {
+    hub_eventually(&format!("Go Hub to deliver {body:?} to will"), || {
         found = relay
             .hub(&["read", "--json"])
             .lines()
@@ -126,12 +128,29 @@ async fn hub_message(relay: &Relay, body: &str) -> serde_json::Value {
     found.unwrap()
 }
 
-async fn eventually(what: &str, mut ok: impl FnMut() -> bool) {
+/// Poll Go Hub, which tells nothing when its state changes, until `ok`.
+async fn hub_eventually(what: &str, mut ok: impl FnMut() -> bool) {
     let start = tokio::time::Instant::now();
     while !ok() {
         assert!(start.elapsed() < WAIT, "timed out waiting for {what}");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Wait until `ok`, checked again whenever the adapter's store changes.
+async fn until(changes: &mut watch::Receiver<()>, what: &str, mut ok: impl FnMut() -> bool) {
+    let wait = async {
+        loop {
+            changes.borrow_and_update();
+            if ok() {
+                return;
+            }
+            changes.changed().await.expect("the adapter is open");
+        }
+    };
+    tokio::time::timeout(WAIT, wait)
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -222,12 +241,14 @@ async fn messages_and_directory_round_trip_with_go_hub() {
     )
     .unwrap();
     let find = adapter.remote_find_asker();
+    let bbs_sync = adapter.bbs_sync();
+    let mut changes = adapter.store_changes();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let running = tokio::spawn(adapter.run(async {
         let _ = stopped.await;
     }));
-    eventually("the route and BBS's catalog", || {
-        let s = Store::open_read_only(&store).unwrap();
+    let s = Store::open_read_only(&store).unwrap();
+    until(&mut changes, "the route and BBS's catalog", || {
         s.session()
             .unwrap()
             .is_some_and(|(_, _, ready, ended)| ready && !ended)
@@ -252,14 +273,14 @@ async fn messages_and_directory_round_trip_with_go_hub() {
             )
             .unwrap()
     };
-    eventually("BBS imports Go's message", || count("hello from go") == 1).await;
+    // BBS imports a message before the adapter records BBS's result for it,
+    // so each change to the adapter's store is the time to look.
+    let imports = "BBS imports Go Hub's message";
+    until(&mut changes, imports, || count("hello from go") == 1).await;
 
     // BBS's top-level IDs answer as their own aliases, its agents' names do not.
     relay.hub(&["send", "will@bbs", "hello by alias"]);
-    eventually("BBS imports the message sent by alias", || {
-        count("hello by alias") == 1
-    })
-    .await;
+    until(&mut changes, imports, || count("hello by alias") == 1).await;
     let dir = relay.hub(&["dir", "--namespace", "bbs", "--alias", "scout"]);
     assert!(!dir.contains("will/scout"), "{dir}");
 
@@ -296,7 +317,19 @@ async fn messages_and_directory_round_trip_with_go_hub() {
             .unwrap_or_default()
             .0
     };
-    eventually("Hub receives BBS's message", || outbox() == "received").await;
+    // Go Hub's receipt, reported to BBS (the adapter's store says when its
+    // transport took it), then read by BBS.
+    until(&mut changes, "Go Hub's receipt for BBS's message", || {
+        s.counts(Direction::Outbound).unwrap() == vec![("received".to_string(), 1)]
+            && s.owed_reports().unwrap() == 0
+    })
+    .await;
+    let synced = tokio::time::timeout(WAIT, bbs_sync()).await;
+    assert!(
+        synced.expect("BBS answers a ping in time"),
+        "the adapter has a stream to BBS"
+    );
+    assert_eq!(outbox(), "received");
     let read = relay.hub(&["read", "--json"]);
     assert!(read.contains("hello from bbs"), "{read}");
     let origin: String = db::open(&bbs_db)
@@ -308,7 +341,7 @@ async fn messages_and_directory_round_trip_with_go_hub() {
         )
         .unwrap();
     relay.hub(&["reply", &format!("bbs:{origin}"), "a reply from go"]);
-    eventually("BBS imports the reply", || count("a reply from go") == 1).await;
+    until(&mut changes, imports, || count("a reply from go") == 1).await;
     let reply_to: String = db::open(&bbs_db)
         .unwrap()
         .query_row(
@@ -348,7 +381,7 @@ async fn messages_and_directory_round_trip_with_go_hub() {
     relay.hub(&["group", "join", "release"]);
     relay.admin(&["group", "add", "release", "id:will/scout@bbs"]);
     relay.hub(&["send", "release", "release notes"]);
-    eventually("BBS imports the group copy", || count("release notes") == 1).await;
+    until(&mut changes, imports, || count("release notes") == 1).await;
     let mail = remote
         .read(proto::ReadRequest::default())
         .await

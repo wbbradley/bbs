@@ -21,9 +21,11 @@ use std::cell::Cell;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tokio::sync::mpsc;
+// Tokio's, so a test can pause time.
+use tokio::time::Instant;
 use tokio_stream::Stream;
 
 use crate::store::Direction;
@@ -499,32 +501,43 @@ mod tests {
 
     /// Closing the link ends a transport waiting for a frame, even while
     /// senders remain.
-    #[tokio::test]
-    async fn closing_ends_a_waiting_transport() {
+    #[derive(Default)]
+    struct Woken(std::sync::atomic::AtomicBool);
+
+    impl std::task::Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn closing_ends_a_waiting_transport() {
         let record = Arc::new(Record::default());
         let (tx, mut frames) = channel::<u32>(3, record.clone());
-        let waiting = tokio::spawn(async move { frames.next().await });
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        let woken = Arc::new(Woken::default());
+        let waker = Waker::from(woken.clone());
+        let mut cx = Context::from_waker(&waker);
+        // The transport waits for a frame.
+        assert!(Pin::new(&mut frames).poll_next(&mut cx).is_pending());
         tx.close();
-        let ended = tokio::time::timeout(Duration::from_secs(5), waiting)
-            .await
-            .expect("the transport ends");
-        assert_eq!(ended.unwrap(), None);
+        assert!(woken.0.load(std::sync::atomic::Ordering::SeqCst), "woken");
+        assert_eq!(Pin::new(&mut frames).poll_next(&mut cx), Poll::Ready(None));
     }
 
     /// Frames waiting with nothing taken show how long the transport has
     /// been blocked; taking one resets it, and an empty link is not stalled.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_blocked_transport_shows_as_stalled() {
         let record = Arc::new(Record::default());
         let (tx, mut frames) = channel::<u32>(3, record.clone());
         assert_eq!(tx.stalled_for(), Duration::ZERO);
         assert!(tx.try_send_priority(1));
         tx.try_send_control(2).unwrap();
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        assert!(tx.stalled_for() >= Duration::from_millis(50));
+        tokio::time::advance(Duration::from_millis(60)).await;
+        assert_eq!(tx.stalled_for(), Duration::from_millis(60));
         assert_eq!(frames.next().await, Some(1));
-        assert!(tx.stalled_for() < Duration::from_millis(50));
+        tokio::time::advance(Duration::from_millis(10)).await;
+        assert_eq!(tx.stalled_for(), Duration::from_millis(10));
         assert!(!tx.is_idle());
         assert_eq!(frames.next().await, Some(2));
         assert_eq!(tx.stalled_for(), Duration::ZERO);

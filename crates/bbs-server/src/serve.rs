@@ -829,6 +829,7 @@ impl Drop for Slot {
             .unwrap_or_else(PoisonError::into_inner);
         waiters.remove(&self.key);
         self.state.mail.unregister(&self.key);
+        tracing::debug!("released a mail wait");
     }
 }
 
@@ -2884,7 +2885,9 @@ mod tests {
     }
 
     /// Until every task is parked, such as each watcher after its first
-    /// check: with time paused, the clock moves only then.
+    /// check: with time paused, the clock moves only then. No race with real
+    /// time: tokio advances a paused clock only when nothing can run, and
+    /// never while a blocking call (each database call) is under way.
     async fn settle() -> Duration {
         let tick = Duration::from_millis(1);
         tokio::time::sleep(tick).await;

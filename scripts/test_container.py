@@ -11,7 +11,7 @@ import re
 import sqlite3
 import subprocess
 import tempfile
-import time
+import threading
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
@@ -26,6 +26,25 @@ def run(*args, env=None):
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def wait_for_output(container, text, timeout=15):
+    # Follow the container's output until a line contains `text`.
+    follow = subprocess.Popen(
+        ["docker", "logs", "--follow", container],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+    )
+    timer = threading.Timer(timeout, follow.kill)
+    timer.start()
+    try:
+        for line in follow.stdout:
+            if text in line:
+                return
+        raise RuntimeError(f"the container never printed {text!r}")
+    finally:
+        timer.cancel()
+        follow.kill()
+        follow.wait()
 
 
 def check_web(address, token):
@@ -128,15 +147,9 @@ def check(image, bbs):
         ).strip()
         try:
             env["BBS_SERVER"] = run("docker", "port", container, "7777/tcp").strip()
-            deadline = time.monotonic() + 15
-            while True:
-                try:
-                    require(run(bbs, "--as", "tester", "whoami", env=env) == "tester\n", "wrong server identity")
-                    break
-                except RuntimeError:
-                    if time.monotonic() >= deadline:
-                        raise
-                    time.sleep(0.1)
+            # Printed once both listeners accept connections.
+            wait_for_output(container, "bbs serve web UI on")
+            require(run(bbs, "--as", "tester", "whoami", env=env) == "tester\n", "wrong server identity")
             web = run("docker", "port", container, "7778/tcp").strip()
             check_web(web, token)
             # Each response stays below gRPC's message limit while sorting enough

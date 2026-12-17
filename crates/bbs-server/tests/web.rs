@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 /// `bbs`, which administers accounts: built beside `bbs-server` by the
@@ -717,14 +718,20 @@ fn stopping_ends_open_streams_and_exits_promptly() {
     assert!(kill.success());
     // The stream ends rather than hold the server open.
     while sse.next().is_some() {}
-    let status = loop {
-        if let Some(status) = server.child.try_wait().unwrap() {
-            break status;
-        }
-        assert!(started.elapsed() < Duration::from_secs(8), "still running");
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    assert!(status.success(), "{status:?}");
+    // A watchdog kills a server still running after eight seconds.
+    let pid = server.child.id().to_string();
+    let (exited, watchdog) = std::sync::mpsc::channel::<()>();
+    let status = std::thread::scope(|s| {
+        s.spawn(move || {
+            if let Err(RecvTimeoutError::Timeout) = watchdog.recv_timeout(Duration::from_secs(8)) {
+                let _ = Command::new("kill").args(["-KILL", &pid]).status();
+            }
+        });
+        let status = server.child.wait().unwrap();
+        drop(exited);
+        status
+    });
+    assert!(status.success(), "still running, or failed: {status:?}");
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "{:?}",

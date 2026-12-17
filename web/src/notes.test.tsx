@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -38,10 +38,20 @@ beforeEach(() => {
   localStorage.clear();
   go("/agents/Mateo");
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+/**
+ * jsdom moves through history in timer tasks; run them, and whatever they
+ * set going, so Back and Forward have finished.
+ */
+const traverse = () => act(() => vi.runAllTimersAsync());
 
 describe("notes", () => {
   it("stores a changed note before Back and Forward move, keeping the history as it was", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     go("/a");
     go("/b");
     go("/agents/Mateo");
@@ -49,39 +59,48 @@ describe("notes", () => {
     drawer();
     await act(async () => api.take("list_agent_notes").resolve({ notes: [], has_more: false, next_after_revision: 0 }));
     fireEvent.change(area(), { target: { value: "unsaved" } });
-    act(() => history.back());
-    await waitFor(() => expect(api.pending("put_agent_note")).toHaveLength(1));
+    history.back();
+    await traverse();
+    expect(api.pending("put_agent_note")).toHaveLength(1);
     expect(location.pathname).toBe("/agents/Mateo");
     await act(async () => api.take("put_agent_note").resolve({ note: note("unsaved", 1) }));
-    await waitFor(() => expect(location.pathname).toBe("/b"));
-    act(() => history.back());
-    await waitFor(() => expect(location.pathname).toBe("/a"));
-    act(() => history.forward());
-    await waitFor(() => expect(location.pathname).toBe("/b"));
-    act(() => history.forward());
-    await waitFor(() => expect(location.pathname).toBe("/agents/Mateo"));
+    await traverse();
+    expect(location.pathname).toBe("/b");
+    history.back();
+    await traverse();
+    expect(location.pathname).toBe("/a");
+    history.forward();
+    await traverse();
+    expect(location.pathname).toBe("/b");
+    history.forward();
+    await traverse();
+    expect(location.pathname).toBe("/agents/Mateo");
     expect(history.length).toBe(entries);
   });
 
   it("stays on the same entry with its text when the note cannot be stored", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     go("/a");
     go("/agents/Mateo");
     const entries = history.length;
     drawer();
     await act(async () => api.take("list_agent_notes").resolve({ notes: [], has_more: false, next_after_revision: 0 }));
     fireEvent.change(area(), { target: { value: "unsaved" } });
-    act(() => history.back());
-    await waitFor(() => expect(api.pending("put_agent_note")).toHaveLength(1));
+    history.back();
+    await traverse();
+    expect(api.pending("put_agent_note")).toHaveLength(1);
     await act(async () => api.take("put_agent_note").reject(new Error("refused")));
-    await act(async () => new Promise((r) => setTimeout(r, 20)));
+    await traverse();
     expect(location.pathname).toBe("/agents/Mateo");
     expect(area().value).toBe("unsaved");
     expect(history.length).toBe(entries);
     // Back again, now that it can be stored, reaches the entry before.
-    act(() => history.back());
-    await waitFor(() => expect(api.pending("put_agent_note")).toHaveLength(1));
+    history.back();
+    await traverse();
+    expect(api.pending("put_agent_note")).toHaveLength(1);
     await act(async () => api.take("put_agent_note").resolve({ note: note("unsaved", 1) }));
-    await waitFor(() => expect(location.pathname).toBe("/a"));
+    await traverse();
+    expect(location.pathname).toBe("/a");
   });
 
   it("holds the text while it is being stored, so what closes is what was stored", async () => {
@@ -200,7 +219,7 @@ describe("notes", () => {
     fireEvent.keyDown(area(), { key: "s", ctrlKey: true });
     expect(api.pending("put_agent_note")).toHaveLength(1);
     await act(async () => api.take("put_agent_note").resolve({ note: note("one", 4) }));
-    await waitFor(() => expect(screen.getByText(/saved/)).toBeTruthy());
+    expect(screen.getByText(/saved/)).toBeTruthy();
   });
 
   it("keeps the newer revision when a late listing arrives after a save", () => {

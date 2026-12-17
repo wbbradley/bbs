@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
+use tokio::sync::mpsc::UnboundedReceiver;
 
 use tonic::Request;
 use tonic::transport::Channel;
@@ -54,6 +55,22 @@ impl Server {
     }
 
     fn start_options(test: &str, protected: bool, args: &[&str]) -> Server {
+        Self::launch(test, protected, args, None).0
+    }
+
+    /// Start with tracing for `filter` on stderr, whose lines arrive on the
+    /// receiver.
+    fn start_traced(test: &str, filter: &str) -> (Server, UnboundedReceiver<String>) {
+        let (server, lines) = Self::launch(test, false, &[], Some(filter));
+        (server, lines.unwrap())
+    }
+
+    fn launch(
+        test: &str,
+        protected: bool,
+        args: &[&str],
+        filter: Option<&str>,
+    ) -> (Server, Option<UnboundedReceiver<String>>) {
         let home = std::env::temp_dir().join(format!("bbs-serve-{}-{test}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
@@ -64,11 +81,18 @@ impl Server {
         if protected {
             command.arg("--require-human-token");
         }
+        if let Some(filter) = filter {
+            command
+                .env("BBS_LOG_STDERR", "1")
+                .env("BBS_LOG", filter)
+                .stderr(Stdio::piped());
+        }
         let mut child = command
             .env("HOME", &home)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
+        let lines = child.stderr.take().map(stderr_lines);
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap())
             .read_line(&mut line)
@@ -79,7 +103,7 @@ impl Server {
             .next()
             .expect("listening line")
             .to_string();
-        Server { child, home, addr }
+        (Server { child, home, addr }, lines)
     }
 
     async fn raw_client(&self) -> BbsClient<Channel> {
@@ -104,6 +128,38 @@ impl Drop for Server {
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.home);
     }
+}
+
+/// The lines of a child's stderr, read on a thread.
+fn stderr_lines(stderr: std::process::ChildStderr) -> UnboundedReceiver<String> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines() {
+            let Ok(line) = line else { return };
+            if tx.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// Read `lines` into `seen` up to one containing `text`.
+async fn line_with(lines: &mut UnboundedReceiver<String>, seen: &mut Vec<String>, text: &str) {
+    let found = tokio::time::timeout(Duration::from_secs(20), async {
+        while let Some(line) = lines.recv().await {
+            let found = line.contains(text);
+            seen.push(line);
+            if found {
+                return true;
+            }
+        }
+        false
+    });
+    assert!(
+        found.await.unwrap_or(false),
+        "no {text:?} on stderr: {seen:#?}"
+    );
 }
 
 fn as_agent<T>(token: &str, msg: T) -> Request<T> {
@@ -571,7 +627,7 @@ async fn serve_round_trip_and_wait_for_mail() {
 
 #[tokio::test]
 async fn waiter_slot_is_released_on_disconnect_and_retirement_ends_wait() {
-    let server = Server::start("slot");
+    let (server, mut traced) = Server::start_traced("slot", "bbs_server::serve=debug");
     let mut client = server.client().await;
     let a = register(&mut client).await;
 
@@ -588,26 +644,18 @@ async fn waiter_slot_is_released_on_disconnect_and_retirement_ends_wait() {
         .into_inner();
     drop(waiter);
     // The server notices the dropped stream and frees the slot.
-    let mut waiter = None;
-    for _ in 0..50 {
-        match client
-            .wait_for_mail(as_agent(
-                &a.token,
-                proto::WaitRequest {
-                    limit: None,
-                    mailbox: None,
-                },
-            ))
-            .await
-        {
-            Ok(w) => {
-                waiter = Some(w.into_inner());
-                break;
-            }
-            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
-        }
-    }
-    let mut waiter = waiter.expect("slot released after disconnect");
+    line_with(&mut traced, &mut Vec::new(), "released a mail wait").await;
+    let mut waiter = client
+        .wait_for_mail(as_agent(
+            &a.token,
+            proto::WaitRequest {
+                limit: None,
+                mailbox: None,
+            },
+        ))
+        .await
+        .expect("slot released after disconnect")
+        .into_inner();
 
     client
         .bye(as_agent(&a.token, proto::Empty {}))
@@ -1495,17 +1543,20 @@ fn signal(server: &Server, name: &str) {
 
 #[cfg(unix)]
 async fn expect_clean_exit(server: &mut Server, timeout: Duration) {
-    tokio::time::timeout(timeout, async {
-        loop {
-            if let Some(status) = server.child.try_wait().unwrap() {
-                assert!(status.success(), "server exited with {status}");
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("server finished shutdown within its grace period");
+    let pid = server.child.id();
+    // Block until it exits, leaving it for try_wait to reap.
+    let exited = tokio::task::spawn_blocking(move || {
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let flags = libc::WEXITED | libc::WNOWAIT;
+        unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) }
+    });
+    let waited = tokio::time::timeout(timeout, exited)
+        .await
+        .expect("server finished shutdown within its grace period")
+        .unwrap();
+    assert_eq!(waited, 0, "{}", std::io::Error::last_os_error());
+    let status = server.child.try_wait().unwrap().unwrap();
+    assert!(status.success(), "server exited with {status}");
 }
 
 #[cfg(unix)]
@@ -2461,23 +2512,28 @@ async fn read_wait_reconnects_after_the_server_goes_away() {
     let agent = register(&mut client).await;
     drop(client);
 
-    let reader = Command::new(env!("CARGO_BIN_EXE_bbs"))
+    let mut reader = Command::new(env!("CARGO_BIN_EXE_bbs"))
         .args(["--token", &agent.token, "read", "--wait"])
         .env("HOME", home.join("client"))
         .env("BBS_SERVER", &addr)
+        .env("BBS_LOG_STDERR", "1")
+        .env("BBS_LOG", "bbs_core::backend=debug")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut lines = stderr_lines(reader.stderr.take().unwrap());
+    let mut stderr = Vec::new();
+    line_with(&mut lines, &mut stderr, "waiting for mail").await;
 
-    // The server goes away under the open wait, and stays away a while.
+    // The server goes away under the open wait, and stays away until the
+    // reader has noticed.
     Command::new("kill")
         .args(["-TERM", &server.id().to_string()])
         .status()
         .unwrap();
     server.wait().unwrap();
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    line_with(&mut lines, &mut stderr, "lost the connection").await;
     let mut server = serve_at(&home, port);
 
     let mut client: Client = connect().await;
@@ -2506,7 +2562,10 @@ async fn read_wait_reconnects_after_the_server_goes_away() {
     .expect("the wait came back with the mail")
     .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    while let Some(line) = lines.recv().await {
+        stderr.push(line);
+    }
+    let stderr = stderr.join("\n");
     assert!(output.status.success(), "{stderr}");
     assert!(stdout.contains("still there?"), "{stdout}");
     assert!(stderr.contains("lost the connection"), "{stderr}");
