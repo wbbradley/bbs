@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.52.0 - 2026-12-17
+
 ### Added
 
 - Blockers page: a Sort toolbar lists open blockers oldest first (the queue
