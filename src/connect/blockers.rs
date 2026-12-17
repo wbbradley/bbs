@@ -2159,6 +2159,7 @@ mod tests {
                     has_more: true,
                     next_after_root_id: Some(50),
                     next_before_closed_id: None,
+                    next_before_id: None,
                 })),
             },
             now,

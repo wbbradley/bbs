@@ -35,6 +35,7 @@ pub const CAPABILITIES: &[&str] = &[
     "blockers.v1",
     "blockers-mine.v1",
     "blockers-closed-order.v1",
+    "blockers-order.v1",
     "agent-notes.v1",
     "feed-sync.v1",
     "agent-drain.v1",
