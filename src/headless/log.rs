@@ -129,6 +129,8 @@ impl Log {
         if let Err(err) = self.file.write_all(line.as_bytes()) {
             tracing::warn!("headless log write failed: {err}");
         }
+        // Tests follow the log through this as it is written.
+        tracing::trace!("{record}");
     }
 }
 

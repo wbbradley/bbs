@@ -26,6 +26,9 @@ pub struct Session {
         tokio::sync::oneshot::Sender<()>,
         tokio::sync::oneshot::Receiver<bool>,
     )>,
+    /// Told when the server first acknowledges closing a form.
+    #[cfg(test)]
+    closed: Option<tokio::sync::oneshot::Sender<()>>,
 }
 impl Session {
     pub async fn begin(config: &Config, dir: &Path, token: &str) -> Result<Option<Self>> {
@@ -54,6 +57,8 @@ impl Session {
                 generation,
                 #[cfg(test)]
                 publish_ack: None,
+                #[cfg(test)]
+                closed: None,
             }))
         })
         .await?
@@ -227,6 +232,7 @@ async fn run(
                 }
             } else {
                 warned = false;
+                tracing::debug!("reported context usage");
             }
         }
         if !ending && Instant::now() < next_input_at {
@@ -328,8 +334,13 @@ async fn run(
         match result {
             Ok(()) => {
                 warned = false;
+                tracing::debug!(closing, "reported owner input");
                 if closing {
                     queue.pop_front();
+                    #[cfg(test)]
+                    if let Some(closed) = session.closed.take() {
+                        let _ = closed.send(());
+                    }
                     if !ending && queue.is_empty() {
                         harness.enable_input(true);
                     }
@@ -558,6 +569,8 @@ mod tests {
         let (reached, ack) = tokio::sync::oneshot::channel();
         let (release, wait) = tokio::sync::oneshot::channel();
         session.publish_ack = Some((reached, wait));
+        let (closed, close_ack) = tokio::sync::oneshot::channel();
+        session.closed = Some(closed);
         let (harness, mut process, mut events) =
             provider(dir.path(), HarnessType::CodexAppServer, true).await;
         let (warnings, mut warning_rx) = mpsc::unbounded_channel();
@@ -576,25 +589,18 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        timeout(Duration::from_secs(5), async {
-            loop {
-                let r = human
-                    .side_report(proto::SideReportRequest {
-                        agent: "NativeTest".into(),
-                        generation: None,
-                    })
-                    .await
-                    .unwrap();
-                if r.pending_input
-                    .is_some_and(|i| i.status() == InputStatus::Cancelled)
-                {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
+        timeout(Duration::from_secs(5), close_ack)
+            .await
+            .unwrap()
+            .unwrap();
+        let r = human
+            .side_report(proto::SideReportRequest {
+                agent: "NativeTest".into(),
+                generation: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r.pending_input.unwrap().status(), InputStatus::Cancelled);
         let h = harness.clone();
         let prompt = tokio::spawn(async move { h.prompt("LATER", None).await });
         let e = form(&mut events).await;

@@ -242,16 +242,42 @@ async fn enrolled(shared: &Arc<Shared>, tx: &link::Sender<pb::AdapterFrame>) -> 
                 return Ok(());
             };
             let item = Item {
-                frame: frame(Out::Enrolled(list)),
+                frame: frame(Out::Enrolled(list.clone())),
                 claim: None,
             };
             if permit.send(item).is_err() {
                 return Ok(());
             }
+            shared.enrolled_sent.send_replace(Some(list));
         }
         if changes.changed().await.is_err() {
             return std::future::pending().await;
         }
+    }
+}
+
+/// Ping BBS behind the control frames queued for it, and wait for its pong:
+/// BBS answers frames in order, so it has read them all. False if there is
+/// no stream, or the adapter has stopped.
+pub(crate) async fn sync(shared: &Shared) -> bool {
+    let Some(tx) = shared.bbs_link() else {
+        return false;
+    };
+    let mut pongs = shared.bbs_pong.subscribe();
+    let nonce = shared
+        .bbs_ping
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        + 1;
+    if tx
+        .try_send_control(frame(Out::Ping(pb::Ping { nonce })))
+        .is_err()
+    {
+        return false;
+    }
+    let mut stopping = shared.stopping.clone();
+    tokio::select! {
+        r = pongs.wait_for(|n| *n >= nonce) => r.is_ok(),
+        _ = stopping.wait_for(|s| *s) => false,
     }
 }
 
@@ -398,7 +424,16 @@ async fn read(
                 None
             }
             Some(In::Ping(p)) => Some(Out::Pong(pb::Pong { nonce: p.nonce })),
-            Some(In::Pong(_)) => None,
+            Some(In::Pong(p)) => {
+                shared.bbs_pong.send_if_modified(|last| {
+                    let newer = p.nonce > *last;
+                    if newer {
+                        *last = p.nonce;
+                    }
+                    newer
+                });
+                None
+            }
             None => {
                 tracing::debug!("ignoring a frame from BBS with no payload this adapter knows");
                 None
@@ -999,11 +1034,32 @@ mod tests {
         tx: link::Sender<pb::AdapterFrame>,
         frames: link::Frames<pb::AdapterFrame>,
         reporter: tokio::task::JoinHandle<Result<()>>,
+        queued: Arc<Queued>,
+    }
+
+    /// Woken when a frame is queued on a link polled while empty.
+    struct Queued(tokio::sync::Notify);
+
+    impl std::task::Wake for Queued {
+        fn wake(self: Arc<Self>) {
+            self.0.notify_one();
+        }
     }
 
     impl Stream {
         fn open(s: &Arc<Shared>) -> Stream {
-            let (tx, frames) = link::channel::<pb::AdapterFrame>(QUEUE, s.settle());
+            use tokio_stream::Stream as _;
+            let (tx, mut frames) = link::channel::<pb::AdapterFrame>(QUEUE, s.settle());
+            // Polled empty before the reporter starts, the link wakes
+            // `queued` when it queues a frame, which stays queued.
+            let queued = Arc::new(Queued(tokio::sync::Notify::new()));
+            let waker = std::task::Waker::from(queued.clone());
+            let mut cx = std::task::Context::from_waker(&waker);
+            assert!(
+                std::pin::Pin::new(&mut frames)
+                    .poll_next(&mut cx)
+                    .is_pending()
+            );
             let reporter = tokio::spawn({
                 let (s, tx) = (s.clone(), tx.clone());
                 async move { report(&s, &tx).await }
@@ -1012,7 +1068,15 @@ mod tests {
                 tx,
                 frames,
                 reporter,
+                queued,
             }
+        }
+
+        /// Wait until the reporter queues a frame, without taking it.
+        async fn queued(&self) {
+            tokio::time::timeout(Duration::from_secs(5), self.queued.0.notified())
+                .await
+                .expect("a result queued in time");
         }
 
         async fn take(&mut self, s: &Shared) -> pb::HandoffResult {
@@ -1055,7 +1119,7 @@ mod tests {
 
         // The first stream queues it, then drops before the transport takes it.
         let first = Stream::open(s);
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        first.queued().await;
         assert!(!first.tx.is_idle(), "queued");
         first.drop_stream(s);
         assert_eq!(owed(), 1, "still owed");
@@ -1125,11 +1189,10 @@ mod tests {
         let (tx, mut frames) = link::channel::<Vec<u8>>(64, s.settle());
         let run = async {
             let transport = tokio::spawn(async move {
-                let mut n = 0;
-                while frames.next().await.is_some() {
-                    n += 1;
+                for _ in 0..N {
+                    frames.next().await.expect("a frame for every result");
                 }
-                n
+                frames
             });
             let applier = tokio::spawn({
                 let s = s.clone();
@@ -1170,18 +1233,16 @@ mod tests {
             });
             queuing.await.unwrap();
             answering.await.unwrap();
-            while !tx.is_idle() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            tx.close();
-            let taken = transport.await.unwrap();
+            let frames = transport.await.unwrap();
             applier.abort();
-            taken
+            frames
         };
-        let taken = tokio::time::timeout(Duration::from_secs(60), run)
+        let frames = tokio::time::timeout(Duration::from_secs(60), run)
             .await
             .expect("no deadlock");
-        assert_eq!(taken, N);
+        assert!(tx.is_idle(), "every result taken, and nothing more");
+        tx.close();
+        drop(frames);
         s.apply_boundary();
         let store = s.store();
         assert_eq!(
@@ -1261,9 +1322,10 @@ mod tests {
         let mut late = message("m1");
         late.expires_at_unix_micros = Some(now_micros() + 100_000);
         assert!(on_outgoing(s, &offer("h1", late.encode_to_vec())).is_none());
-        std::thread::sleep(Duration::from_millis(150));
-        s.sweep();
-        s.sweep();
+        // Swept as after it expired.
+        let later = now_micros() + 200_000;
+        s.sweep_at(later);
+        s.sweep_at(later);
         assert_eq!(
             s.store().counts(Direction::Outbound).unwrap(),
             vec![("rejected".to_string(), 1)]

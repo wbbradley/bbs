@@ -15,7 +15,7 @@ use bbs_hub_adapter::{Adapter, Options, Settings, now_micros, sign, verify};
 use ed25519_dalek::SigningKey;
 use mp::federation_frame::Payload as F;
 use prost::Message as _;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
@@ -57,14 +57,6 @@ fn free_addr() -> SocketAddr {
         .unwrap()
         .local_addr()
         .unwrap()
-}
-
-async fn eventually(what: &str, mut ok: impl FnMut() -> bool) {
-    let start = tokio::time::Instant::now();
-    while !ok() {
-        assert!(start.elapsed() < WAIT, "timed out waiting for {what}");
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
 }
 
 // ---- BBS --------------------------------------------------------------------
@@ -399,6 +391,22 @@ impl Peer {
         timeout(QUIET, self.next()).await.ok()
     }
 
+    /// Wait until the adapter has read every frame sent before this: it
+    /// refuses a transfer with an invalid handoff ID as it reads it. No other
+    /// frame may come first.
+    async fn barrier(&mut self) {
+        self.send(F::Transfer(mp::Transfer {
+            handoff_id: "barrier!".into(),
+            envelope: None,
+        }))
+        .await;
+        let r = self.result().await;
+        assert_eq!(
+            (r.handoff_id.as_str(), r.error_code.as_str()),
+            ("barrier!", "invalid_message")
+        );
+    }
+
     async fn send(&self, p: F) {
         self.tx.send(Ok(frame(p))).await.unwrap();
     }
@@ -548,6 +556,13 @@ struct Running {
     waiting: std::sync::Arc<dyn Fn() -> usize + Send + Sync>,
     ready: Ready,
     bbs_ready: BbsReady,
+    /// Ping BBS behind what is queued for it, and wait for the pong.
+    bbs_sync: BbsReady,
+    /// Changes whenever the adapter's store may have.
+    changes: watch::Receiver<()>,
+    /// The enrolled list, and the last one queued for BBS.
+    enrolled: watch::Receiver<Option<pb::EnrolledNamespaces>>,
+    enrolled_sent: watch::Receiver<Option<pb::EnrolledNamespaces>>,
 }
 
 impl Running {
@@ -564,6 +579,10 @@ impl Running {
         let waiting = std::sync::Arc::new(adapter.remote_waiting());
         let ready: Ready = std::sync::Arc::new(adapter.relay_ready());
         let bbs_ready: BbsReady = std::sync::Arc::new(adapter.bbs_ready());
+        let bbs_sync: BbsReady = std::sync::Arc::new(adapter.bbs_sync());
+        let changes = adapter.store_changes();
+        let enrolled = adapter.enrolled();
+        let enrolled_sent = adapter.enrolled_sent();
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(adapter.run(async {
             let _ = stopped.await;
@@ -578,6 +597,10 @@ impl Running {
             waiting,
             ready,
             bbs_ready,
+            bbs_sync,
+            changes,
+            enrolled,
+            enrolled_sent,
         }
     }
 
@@ -590,6 +613,44 @@ impl Running {
                 .expect("the relay stream becomes ready in time"),
             "the adapter stopped before the relay stream was ready"
         );
+    }
+
+    /// Wait until `ok`, checked again whenever the adapter's store changes.
+    async fn until(&self, what: &str, mut ok: impl FnMut() -> bool) {
+        let mut changes = self.changes.clone();
+        let wait = async {
+            loop {
+                changes.borrow_and_update();
+                if ok() {
+                    return;
+                }
+                changes.changed().await.expect("the adapter is open");
+            }
+        };
+        timeout(WAIT, wait)
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+    }
+
+    /// Wait until BBS has read every control frame queued for it so far.
+    async fn bbs_sync(&self) {
+        assert!(
+            timeout(WAIT, (self.bbs_sync)())
+                .await
+                .expect("BBS answers a ping in time"),
+            "the adapter has a stream to BBS"
+        );
+    }
+
+    /// Wait until the adapter has queued BBS an enrolled list `ok` accepts,
+    /// then until BBS has read it.
+    async fn bbs_heard(&self, mut ok: impl FnMut(&pb::EnrolledNamespaces) -> bool) {
+        let mut sent = self.enrolled_sent.clone();
+        timeout(WAIT, sent.wait_for(|l| l.as_ref().is_some_and(&mut ok)))
+            .await
+            .expect("the enrolled list is queued for BBS in time")
+            .expect("the adapter is open");
+        self.bbs_sync().await;
     }
 
     async fn stop(mut self) -> anyhow::Result<()> {
@@ -724,17 +785,21 @@ async fn outbound_sends_are_signed_and_their_results_reach_bbs() {
         "x",
     ))
     .await;
+    let store = w.store();
+    let settled = || {
+        store.counts(Direction::Outbound).unwrap()
+            == vec![("received".to_string(), 2), ("rejected".to_string(), 1)]
+            && store.owed_reports().unwrap() == 0
+    };
+    adapter.until("the results reported to BBS", settled).await;
+    adapter.bbs_sync().await;
     let bbs = &w.bbs;
-    eventually("BBS records the results", || {
-        bbs.outbox(handoffs[0].0).0 == "received"
-            && bbs.outbox(handoffs[1].0).0 == "received"
-            && bbs.outbox(handoffs[2].0).0 == "rejected"
-    })
-    .await;
+    assert_eq!(bbs.outbox(handoffs[0].0).0, "received");
     assert_eq!(
-        bbs.outbox(handoffs[1].0).1.as_deref(),
-        Some("already_known")
+        bbs.outbox(handoffs[1].0),
+        ("received".to_string(), Some("already_known".to_string()))
     );
+    assert_eq!(bbs.outbox(handoffs[2].0).0, "rejected");
     let rejected = bbs.outbox(handoffs[2].0).1.unwrap();
     assert!(rejected.starts_with("recipient_unknown"), "{rejected}");
     // A late, contradicting result changes nothing.
@@ -744,7 +809,8 @@ async fn outbound_sends_are_signed_and_their_results_reach_bbs() {
         "expired",
     ))
     .await;
-    tokio::time::sleep(QUIET).await;
+    peer.barrier().await;
+    assert!(settled(), "nothing more is owed to BBS");
     assert_eq!(bbs.outbox(handoffs[0].0).0, "received");
     adapter.stop().await.unwrap();
     let counts = w.store().counts(Direction::Outbound).unwrap();
@@ -866,15 +932,12 @@ async fn work_waits_for_the_side_that_is_down() {
     let peer_conn = timeout(WAIT, w.relay.conns.recv()).await.unwrap().unwrap();
     drop(peer_conn); // refuse the first stream
     let message = w.bbs.send("id:ann@hub", "while the relay is away").await;
-    let store_path = w.store.clone();
-    eventually("the adapter takes the send", || {
-        Store::open_read_only(&store_path)
-            .unwrap()
-            .counts(Direction::Outbound)
-            .unwrap()
-            == vec![("pending".to_string(), 1)]
-    })
-    .await;
+    let store = w.store();
+    adapter
+        .until("the adapter takes the send", || {
+            store.counts(Direction::Outbound).unwrap() == vec![("pending".to_string(), 1)]
+        })
+        .await;
     assert_eq!(w.bbs.outbox(message).0, "sent");
     let mut peer = w.relay.accept(&adapter).await;
     let F::Transfer(t) = peer.next().await else {
@@ -886,11 +949,14 @@ async fn work_waits_for_the_side_that_is_down() {
         ..Default::default()
     }))
     .await;
-    let bbs = &w.bbs;
-    eventually("BBS records the receipt", || {
-        bbs.outbox(message).0 == "received"
-    })
-    .await;
+    adapter
+        .until("the receipt reported to BBS", || {
+            store.counts(Direction::Outbound).unwrap() == vec![("received".to_string(), 1)]
+                && store.owed_reports().unwrap() == 0
+        })
+        .await;
+    adapter.bbs_sync().await;
+    assert_eq!(w.bbs.outbox(message).0, "received");
     adapter.stop().await.unwrap();
 }
 
@@ -947,10 +1013,11 @@ async fn an_attempted_send_is_not_replayed_after_a_restart() {
         store.state(Direction::Outbound, 1).unwrap().unwrap(),
         ("unknown".to_string(), "restart_after_attempt".to_string())
     );
-    eventually("the transfer is recorded sent", || {
-        w.store().state(Direction::Outbound, 2).unwrap().unwrap().0 == "sent"
-    })
-    .await;
+    adapter
+        .until("the transfer is recorded sent", || {
+            store.state(Direction::Outbound, 2).unwrap().unwrap().0 == "sent"
+        })
+        .await;
     adapter.stop().await.unwrap();
 
     // Restart again: nothing is offered, neither the sent nor the unknown.
@@ -964,7 +1031,7 @@ async fn an_attempted_send_is_not_replayed_after_a_restart() {
         ..Default::default()
     }))
     .await;
-    tokio::time::sleep(QUIET).await;
+    peer.barrier().await;
     assert_eq!(
         w.store().state(Direction::Outbound, 1).unwrap().unwrap().0,
         "unknown"
@@ -1014,12 +1081,12 @@ async fn imports_lost_with_a_stream_are_offered_again() {
     }
     let adapter = w.adapter();
     let _peer = w.relay.accept(&adapter).await;
-    let store_path = w.store.clone();
-    eventually("BBS answers all three", || {
-        let s = Store::open_read_only(&store_path).unwrap();
-        s.counts(Direction::Inbound).unwrap() == vec![("received".to_string(), 3)]
-    })
-    .await;
+    let store = w.store();
+    adapter
+        .until("BBS answers all three", || {
+            store.counts(Direction::Inbound).unwrap() == vec![("received".to_string(), 3)]
+        })
+        .await;
     let copies = |n: u32| -> i64 {
         w.bbs
             .db()
@@ -1037,9 +1104,17 @@ async fn imports_lost_with_a_stream_are_offered_again() {
     adapter.stop().await.unwrap();
 
     // A new run and BBS stream: everything is settled, nothing is offered.
+    // BBS is offered the oldest pending import first, so once a new one is
+    // answered, none of the three was offered.
     let adapter = w.adapter();
-    let _peer = w.relay.accept(&adapter).await;
-    tokio::time::sleep(QUIET).await;
+    let mut peer = w.relay.accept(&adapter).await;
+    let bytes = hub_message("msg-4", "will/scout", "hi").encode_to_vec();
+    peer.transfer("t4", hub_envelope(&bytes)).await;
+    let r = peer.result().await;
+    assert_eq!(
+        (r.handoff_id.as_str(), r.disposition),
+        ("t4", mp::TransferDisposition::Received as i32)
+    );
     for n in 1..=3 {
         assert_eq!(copies(n), 1, "msg-{n} still once");
     }
@@ -1102,15 +1177,12 @@ async fn directory_queries_are_answered_and_signed() {
     };
 
     // The adapter must know BBS is connected: wait for its catalog.
-    let store_path = w.store.clone();
-    eventually("BBS's catalog", || {
-        Store::open_read_only(&store_path)
-            .unwrap()
-            .catalog_revision()
-            .unwrap()
-            .is_some()
-    })
-    .await;
+    let store = w.store();
+    adapter
+        .until("BBS's catalog", || {
+            store.catalog_revision().unwrap().is_some()
+        })
+        .await;
     let rec = query("q1", "will/scout");
     peer.send(ask(&rec)).await;
     let result = answer(peer.next().await, &rec);
@@ -2310,15 +2382,12 @@ async fn trust_changes_are_retried_until_applied() {
         ..Default::default()
     }))
     .await;
-    let path = w.store.clone();
-    eventually("the lab binding", || {
-        Store::open_read_only(&path)
-            .unwrap()
-            .binding("lab")
-            .unwrap()
-            .is_some()
-    })
-    .await;
+    let store = w.store();
+    adapter
+        .until("the lab binding", || {
+            store.binding("lab").unwrap().is_some()
+        })
+        .await;
     assert!(peer.quiet().await.is_none(), "no more queries once applied");
     adapter.stop().await.unwrap();
 }
@@ -2417,15 +2486,15 @@ async fn stopping_ends_the_relay_session() {
         &w.store,
     );
     let mut peer = w.relay.accept(&adapter).await;
-    let path = w.store.clone();
-    eventually("the route is registered", || {
-        Store::open_read_only(&path)
-            .unwrap()
-            .session()
-            .unwrap()
-            .is_some_and(|(_, _, ready, ended)| ready && !ended)
-    })
-    .await;
+    let store = w.store();
+    adapter
+        .until("the route is registered", || {
+            store
+                .session()
+                .unwrap()
+                .is_some_and(|(_, _, ready, ended)| ready && !ended)
+        })
+        .await;
     adapter.stop().await.unwrap();
     let (_, _, _, ended) = w.store().session().unwrap().unwrap();
     assert!(ended, "the session is recorded as ended");
@@ -3152,17 +3221,13 @@ impl Bbs {
             .unwrap()
     }
 
-    /// Wait until the default find asks `want`.
-    async fn finds_in(&self, want: &[&str]) {
-        let start = tokio::time::Instant::now();
-        loop {
-            let names = self.find_names().await;
-            if names == want {
-                return;
-            }
-            assert!(start.elapsed() < WAIT, "find asks {names:?}, not {want:?}");
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
+    /// Wait until BBS has heard the enrolled list that makes its default
+    /// find ask `want` (its own namespace first), then check that it does.
+    async fn finds_in(&self, adapter: &Running, want: &[&str]) {
+        adapter
+            .bbs_heard(|e| !e.over_limit && e.namespaces == want[1..])
+            .await;
+        assert_eq!(self.find_names().await, want);
     }
 }
 
@@ -3175,7 +3240,7 @@ async fn bbs_hears_the_enrolled_namespaces_and_their_changes() {
     let adapter = w.adapter();
     let mut peer = w.relay.accept(&adapter).await;
     // The relay's first trust page: hub and BBS's own bbs.
-    w.bbs.finds_in(&["bbs", "hub"]).await;
+    w.bbs.finds_in(&adapter, &["bbs", "hub"]).await;
     // A new namespace is enrolled.
     peer.send(F::TrustChanged(mp::TrustChanged {
         namespace: "lab".into(),
@@ -3190,7 +3255,7 @@ async fn bbs_hears_the_enrolled_namespaces_and_their_changes() {
         ..Default::default()
     }))
     .await;
-    w.bbs.finds_in(&["bbs", "hub", "lab"]).await;
+    w.bbs.finds_in(&adapter, &["bbs", "hub", "lab"]).await;
     // A disabled binding is not enrolled.
     peer.send(F::TrustChanged(mp::TrustChanged {
         namespace: "lab".into(),
@@ -3209,17 +3274,20 @@ async fn bbs_hears_the_enrolled_namespaces_and_their_changes() {
         ..Default::default()
     }))
     .await;
-    w.bbs.finds_in(&["bbs", "hub"]).await;
+    w.bbs.finds_in(&adapter, &["bbs", "hub"]).await;
     // A restarted adapter sends nothing from its store: only after this
     // run's first complete trust read.
     adapter.stop().await.unwrap();
     drop(peer);
     let adapter = w.adapter();
     assert!(timeout(WAIT, (adapter.bbs_ready)()).await.unwrap());
-    tokio::time::sleep(QUIET).await;
+    // The relay is not answered yet, so trust has not been read.
+    adapter.bbs_sync().await;
+    assert_eq!(*adapter.enrolled.borrow(), None, "no list yet");
+    assert_eq!(*adapter.enrolled_sent.borrow(), None, "none sent");
     assert_eq!(w.bbs.find_default().await.enrolled_unknown, ["hub"]);
     let peer = w.relay.accept(&adapter).await;
-    w.bbs.finds_in(&["bbs", "hub"]).await;
+    w.bbs.finds_in(&adapter, &["bbs", "hub"]).await;
     drop(peer);
     adapter.stop().await.unwrap();
 }
@@ -3386,13 +3454,10 @@ async fn a_bbs_without_namespaces_v1_hears_no_enrolled_list() {
         ..Default::default()
     }))
     .await;
-    eventually("lab is trusted", || {
-        Store::open_read_only(&store)
-            .unwrap()
-            .enrolled("lab")
-            .unwrap()
-    })
-    .await;
+    let read = Store::open_read_only(&store).unwrap();
+    adapter
+        .until("lab is trusted", || read.enrolled("lab").unwrap())
+        .await;
     until_pong(3).await;
     drop(peer);
     adapter.stop().await.unwrap();
@@ -3429,24 +3494,34 @@ async fn only_a_complete_trust_read_sends_the_enrolled_list() {
             ..Default::default()
         }))
         .await;
+        // The failed read ends the stream: the adapter has decided.
+        while peer.next_any().await.is_some() {}
+    };
+    let enrolled = |want: Option<&[&str]>| {
+        let list = adapter.enrolled.borrow().clone();
+        let want = want.map(|w| w.iter().map(|n| n.to_string()).collect());
+        assert_eq!(list.map(|e| e.namespaces), want);
     };
     let mut peer = w.relay.open().await;
     half(&mut peer, "lab").await;
-    eventually("lab is trusted", || w.store().enrolled("lab").unwrap()).await;
-    tokio::time::sleep(QUIET).await;
+    // Page 1 applied before page 2 was asked.
+    assert!(w.store().enrolled("lab").unwrap());
+    enrolled(None);
+    adapter.bbs_sync().await;
     let r = w.bbs.find_default().await;
     assert_eq!(r.enrolled_unknown, ["hub"], "{r:?}");
     assert_eq!(r.namespaces.len(), 1, "{r:?}");
     drop(peer);
     // The next stream reads trust in full: the list comes.
     let peer = w.relay.accept(&adapter).await;
-    w.bbs.finds_in(&["bbs", "hub", "lab"]).await;
+    w.bbs.finds_in(&adapter, &["bbs", "hub", "lab"]).await;
     drop(peer);
     // A later read that fails part way keeps the last complete list.
     let mut peer = w.relay.open().await;
     half(&mut peer, "zed").await;
-    eventually("zed is trusted", || w.store().enrolled("zed").unwrap()).await;
-    tokio::time::sleep(QUIET).await;
+    assert!(w.store().enrolled("zed").unwrap());
+    enrolled(Some(&["hub", "lab"]));
+    adapter.bbs_sync().await;
     assert_eq!(w.bbs.find_names().await, ["bbs", "hub", "lab"]);
     drop(peer);
     adapter.stop().await.unwrap();
@@ -3506,16 +3581,12 @@ async fn growing_past_4096_and_back_sends_over_limit_then_a_list() {
     store_with(&w.store, 4094);
     let adapter = w.adapter();
     let mut peer = w.relay.accept(&adapter).await;
+    // Wait until BBS has heard a list (`want`) or over_limit.
     let known = async |bbs: &Bbs, want: bool| {
-        let start = tokio::time::Instant::now();
-        loop {
-            let r = bbs.find_default().await;
-            if r.enrolled_unknown.is_empty() == want {
-                return r;
-            }
-            assert!(start.elapsed() < WAIT, "known should be {want}: {r:?}");
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
+        adapter.bbs_heard(|e| e.over_limit != want).await;
+        let r = bbs.find_default().await;
+        assert_eq!(r.enrolled_unknown.is_empty(), want, "{r:?}");
+        r
     };
     let r = known(&w.bbs, true).await;
     assert_eq!(r.namespaces[1].namespace, "hub", "{r:?}");

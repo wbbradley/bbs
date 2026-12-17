@@ -1,5 +1,8 @@
 //! Loopback board + fake providers; no external accounts or model calls.
+mod common;
+
 use bbs_core::proto;
+use common::Feed;
 use proto::{EffortReport, bbs_client::BbsClient};
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
@@ -8,11 +11,15 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use tonic::{Request, transport::Channel};
 
+/// The fake provider's wire, in the feed.
+const WIRE: &str = "effort-wire.jsonl";
+
 struct Rig {
     home: PathBuf,
     server: Child,
     runner: Option<Child>,
     addr: String,
+    feed: Feed,
 }
 impl Rig {
     async fn new(kind: &str, test: &str) -> Self {
@@ -47,11 +54,24 @@ impl Rig {
         std::fs::write(home.join(".config/bbs/config.toml"), format!(
             "human = \"tester\"\n[headless]\nmin_turn_interval = \"0s\"\n{drain_settings}[headless.harness.fake]\ntype = {harness_type:?}\nshare_activity = false\ncommand = [\"python3\", {fake:?}, {kind:?}, {test:?}]\n"
         )).unwrap();
+        let feed = Feed::default();
+        feed.fifo(&home.join(WIRE));
+        // The fake waits on these until the test writes to them.
+        for release in ["release-drain-turn", "release-low"] {
+            assert!(
+                Command::new("mkfifo")
+                    .arg(home.join(release))
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
         let mut rig = Self {
             home,
             server,
             runner: None,
             addr,
+            feed,
         };
         rig.client()
             .await
@@ -83,11 +103,15 @@ impl Rig {
                 .arg(&self.home)
                 .env("HOME", &self.home)
                 .env("BBS_SERVER", &self.addr)
+                .env("BBS_LOG_STDERR", "1")
+                .env("BBS_LOG", common::TRACE)
                 .stdout(Stdio::null())
-                .stderr(Stdio::inherit())
+                .stderr(Stdio::piped())
                 .spawn()
                 .unwrap(),
         );
+        let runner = self.runner.as_mut().unwrap();
+        self.feed.runner(runner.stderr.take().unwrap());
     }
     fn stop(&mut self) {
         if let Some(mut child) = self.runner.take() {
@@ -135,45 +159,62 @@ impl Rig {
             .id
             .unwrap()
     }
+    /// The agent's effort report once `predicate` holds, checked again
+    /// after each report the runner makes.
     async fn report(&self, predicate: impl Fn(&EffortReport) -> bool) -> EffortReport {
-        let mut client = self.client().await;
-        tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                let agents = client
-                    .list_agents(Self::request(proto::ListAgentsRequest { all: true }))
-                    .await
-                    .unwrap()
-                    .into_inner()
-                    .agents;
-                if let Some(report) = agents
-                    .into_iter()
-                    .find(|a| a.name == "EffortTest")
-                    .and_then(|a| a.effort)
-                    && predicate(&report)
-                {
-                    return report;
+        let client = self.client().await;
+        self.feed
+            .until("the effort report", || {
+                let mut client = client.clone();
+                let predicate = &predicate;
+                async move {
+                    client
+                        .list_agents(Self::request(proto::ListAgentsRequest { all: true }))
+                        .await
+                        .unwrap()
+                        .into_inner()
+                        .agents
+                        .into_iter()
+                        .find(|a| a.name == "EffortTest")
+                        .and_then(|a| a.effort)
+                        .filter(predicate)
                 }
-                tokio::time::sleep(Duration::from_millis(30)).await;
-            }
-        })
-        .await
-        .expect("effort report did not arrive")
+            })
+            .await
     }
     fn wire(&self) -> Vec<Value> {
-        std::fs::read_to_string(self.home.join("effort-wire.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|s| serde_json::from_str(s).ok())
-            .collect()
+        self.feed.rows(WIRE)
     }
     async fn wait_wire(&self, predicate: impl Fn(&[Value]) -> bool) {
-        tokio::time::timeout(Duration::from_secs(20), async {
-            while !predicate(&self.wire()) {
-                tokio::time::sleep(Duration::from_millis(30)).await;
+        self.feed.wait(WIRE, predicate).await;
+    }
+    /// The drain the human with `client` watches, once `done` holds; `each`
+    /// checks every state before then.
+    async fn drain(
+        client: &mut BbsClient<Channel>,
+        mut each: impl FnMut(&proto::AgentDrainResponse),
+        done: impl Fn(&proto::AgentDrainResponse) -> bool,
+    ) -> proto::AgentDrainResponse {
+        let mut states = client
+            .watch_agent_drain(Self::request(proto::AgentDrainWatchRequest {}))
+            .await
+            .unwrap()
+            .into_inner();
+        tokio::time::timeout(common::WAIT, async {
+            loop {
+                let state = states
+                    .message()
+                    .await
+                    .unwrap()
+                    .expect("the drain watch ended");
+                if done(&state) {
+                    return state;
+                }
+                each(&state);
             }
         })
         .await
-        .expect("fake provider did not receive expected input");
+        .expect("the drain did not reach the expected state")
     }
 }
 impl Drop for Rig {
@@ -526,6 +567,8 @@ async fn delayed_acp_ack_does_not_clear_new_pending() {
     let second = r.send("high", Some(proto::Control::SetEffort)).await;
     r.report(|s| s.pending.as_ref().is_some_and(|p| p.request_id == second))
         .await;
+    // Only now does the first setting's acknowledgment arrive.
+    std::fs::write(r.home.join("release-low"), "go").unwrap();
     r.wait_wire(|v| v.iter().any(|v| v["kind"] == "delivered"))
         .await;
     let still_pending = r
@@ -591,13 +634,18 @@ async fn timeout_boundary(kind: &str) {
         proto::effort_outcome::Result::Unknown as i32
     );
     assert!(report.state.unwrap().current.is_none());
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while r.runner.as_mut().unwrap().try_wait().unwrap().is_none() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
+    // The runner stops by itself.
+    let mut runner = r.runner.take().unwrap();
+    let pid = runner.id().to_string();
+    let exited = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::task::spawn_blocking(move || runner.wait()),
+    )
+    .await;
+    if exited.is_err() {
+        let _ = Command::new("kill").args(["-TERM", &pid]).status();
+        panic!("the runner did not stop");
+    }
     let attempts = r.wire().iter().filter(|v| v["kind"] == "attempt").count();
     assert_eq!(attempts, if kind == "acp" { 0 } else { 1 });
     assert!(!r.wire().iter().any(|v| v["kind"] == "delivered"));
@@ -650,39 +698,15 @@ async fn restart_drain(kind: &str) {
     assert!(started.frozen);
     let held_id = rig.send("AFTER_RESTART", None).await;
     // Wait until the notice has been fetched while the provider turn is held.
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let status = client
-                .agent_drain(Rig::request(proto::AgentDrainRequest::default()))
-                .await
-                .unwrap()
-                .into_inner();
-            assert_eq!(status.status, "draining");
-            assert!(!status.agents[0].completed);
-            if status.agents[0].unread == 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(30)).await;
-        }
-    })
-    .await
-    .expect("restart notice was not fetched");
+    let draining = |status: &proto::AgentDrainResponse| {
+        assert_eq!(status.status, "draining");
+        assert!(!status.agents[0].completed);
+    };
+    let fetched = Rig::drain(&mut client, draining, |s| s.agents[0].unread == 0).await;
+    draining(&fetched);
     std::fs::write(rig.home.join("release-drain-turn"), "go").unwrap();
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let status = client
-                .agent_drain(Rig::request(proto::AgentDrainRequest::default()))
-                .await
-                .unwrap()
-                .into_inner();
-            if status.status == "ready" {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(30)).await;
-        }
-    })
-    .await
-    .expect("runner did not acknowledge completed turns");
+    // The runner acknowledges the completed turns.
+    Rig::drain(&mut client, |_| {}, |s| s.status == "ready").await;
     assert!(rig.wire().iter().any(|v| {
         v["kind"] == "delivered"
             && v["text"]
@@ -732,25 +756,19 @@ async fn restart_drain_does_not_acknowledge_a_failed_turn() {
         .unwrap();
     rig.wait_wire(|v| v.iter().any(|e| e["kind"] == "drain_error"))
         .await;
-    // Cover the retry reporting interval as well as the immediate idle report.
-    let until = tokio::time::Instant::now() + Duration::from_secs(6);
-    while tokio::time::Instant::now() < until {
-        let status = client
-            .agent_drain(Rig::request(proto::AgentDrainRequest::default()))
-            .await
-            .unwrap()
-            .into_inner();
+    // Every state, up to the report of the failure, is unconfirmed. The
+    // runner reports again only when what it would report changes.
+    let unconfirmed = |status: &proto::AgentDrainResponse| {
         assert_eq!(status.status, "draining");
         assert_eq!(status.agents[0].unread, 0);
         assert!(!status.agents[0].completed);
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    };
+    let status = Rig::drain(&mut client, unconfirmed, |s| {
+        s.agents[0].unconfirmed.is_some()
+    })
+    .await;
+    unconfirmed(&status);
     // The barrier says why the agent cannot confirm.
-    let status = client
-        .agent_drain(Rig::request(proto::AgentDrainRequest::default()))
-        .await
-        .unwrap()
-        .into_inner();
     let why = status.agents[0].unconfirmed.clone().unwrap_or_default();
     assert!(why.starts_with("a turn failed at "), "{why:?}");
 }
@@ -770,20 +788,6 @@ async fn restart_drain_confirms_after_a_turn_fails_before_the_notice() {
         .unwrap();
     // The notice's own turn succeeds, so the earlier failure no longer stops
     // the runner from confirming.
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let status = client
-                .agent_drain(Rig::request(proto::AgentDrainRequest::default()))
-                .await
-                .unwrap()
-                .into_inner();
-            if status.status == "ready" {
-                assert_eq!(status.agents[0].unconfirmed, None);
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(30)).await;
-        }
-    })
-    .await
-    .expect("runner did not confirm after the notice turn succeeded");
+    let ready = Rig::drain(&mut client, |_| {}, |s| s.status == "ready").await;
+    assert_eq!(ready.agents[0].unconfirmed, None);
 }

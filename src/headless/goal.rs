@@ -827,7 +827,10 @@ pub fn reporter(
                 .map_err(|_| anyhow::anyhow!("goal report timed out"))
                 .and_then(|r| r);
             match result {
-                Ok(()) => warned = false,
+                Ok(()) => {
+                    warned = false;
+                    tracing::debug!("goal reported");
+                }
                 Err(err) => {
                     let unsupported = format!("{err:#}")
                         .contains("required capability agent-goal.v1 is unavailable");

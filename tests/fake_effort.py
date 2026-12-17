@@ -1,8 +1,7 @@
 """No accounts, tools or model calls: effort protocol fixture for local tests."""
 import json
-from pathlib import Path
 import sys
-import time
+import threading
 
 kind = sys.argv[1]
 scenario = sys.argv[2] if len(sys.argv) > 2 else ''
@@ -14,6 +13,15 @@ steer_rejected = False
 def record(kind, **fields):
     with open('effort-wire.jsonl', 'a') as f:
         f.write(json.dumps(dict(kind=kind, **fields)) + '\n')
+
+def hang():
+    # Never answer: the runner's own timeout is under test.
+    threading.Event().wait()
+
+def released(name):
+    # Block until the test writes to the FIFO `name`.
+    with open(name) as fifo:
+        fifo.read()
 
 def out(value):
     print(json.dumps(value), flush=True)
@@ -68,12 +76,12 @@ for line in sys.stdin:
     elif method == 'session/set_config_option':
         record('setting', value=p['value'])
         if scenario == 'timeout':
-            time.sleep(30)
+            hang()
         if p['value'] == 'max':
             error(mid)
         else:
-            if p['value'] == 'low':
-                time.sleep(0.4)
+            if p['value'] == 'low' and scenario == 'supersede':
+                released('release-low')
             current = 'high' if p['value'] == 'xhigh' else p['value']
             reply(mid, dict(configOptions=options()))
     elif method in ['session/prompt', 'turn/start']:
@@ -91,7 +99,7 @@ for line in sys.stdin:
             continue
         if kind == 'codex':
             if scenario == 'timeout' and 'effort' in p:
-                time.sleep(30)
+                hang()
             if p.get('effort') == 'xhigh':
                 sys.exit(0)  # Ambiguous acceptance: no ACK, never retry automatically.
             if p.get('effort') == 'max':
@@ -109,8 +117,7 @@ for line in sys.stdin:
                 note('thread/settings/updated', dict(threadId='child', threadSettings=dict(model='other', effort='max')))
         if scenario == 'drain' and 'DRAIN_ACTIVE' in text:
             record('drain_held')
-            while not Path('release-drain-turn').exists():
-                time.sleep(0.03)
+            released('release-drain-turn')
             finish(mid, text, tid)
         elif 'HOLD' in text:
             held = (mid, text, tid)

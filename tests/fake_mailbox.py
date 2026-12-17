@@ -1,14 +1,12 @@
 """A fake ACP agent for reply mailbox tests; no accounts or model calls.
 
 It records each prompt in mailbox-prompts.jsonl and answers with
-`answer: LAST LINE`. A prompt containing HOLD waits for a file named
-`release` first; one containing FAILTURN fails.
+`answer: LAST LINE`. A prompt containing HOLD waits until the test writes to
+the FIFO `release` first; one containing FAILTURN fails.
 """
 
 import json
 import sys
-import time
-from pathlib import Path
 
 
 def out(msg):
@@ -34,8 +32,8 @@ for line in sys.stdin:
             out({"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": "model gone"}})
             continue
         if "HOLD" in text:
-            while not Path("release").exists():
-                time.sleep(0.02)
+            with open("release") as release:
+                release.read()
         last = text.rstrip().splitlines()[-1]
         out({"jsonrpc": "2.0", "method": "session/update", "params": {
             "sessionId": session, "update": {

@@ -1570,7 +1570,9 @@ mod tests {
         assert_eq!(err.to_string(), "the turn failed: quota");
     }
 
-    #[tokio::test]
+    // Paused time: each spawned task's sleep ends only once the test is
+    // parked in `running_id`, so the change always arrives while it waits.
+    #[tokio::test(start_paused = true)]
     async fn waits_for_a_starting_turns_id() {
         let turn = Arc::new(TurnState::default());
         let wait = Duration::from_secs(5);

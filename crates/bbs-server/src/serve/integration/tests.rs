@@ -31,6 +31,8 @@ struct Rig {
     token: String,
     /// Agent `scout`, owned by human `will`: entity `will/scout`.
     agent: String,
+    /// Bumped by every commit on the server's connection.
+    commits: watch::Sender<u64>,
 }
 
 fn human() -> Caller {
@@ -65,6 +67,15 @@ impl Rig {
         .unwrap()
         .token;
         let token = integration::admin_add(&mut conn, "hub").unwrap();
+        // The stream records its handoffs in the background: a commit is
+        // when a wait on the board re-checks.
+        let commits = watch::Sender::new(0);
+        let bump = commits.clone();
+        conn.commit_hook(Some(move || {
+            bump.send_modify(|n| *n += 1);
+            false
+        }))
+        .unwrap();
         let state = Arc::new(State {
             conn: std::sync::Mutex::new(conn),
             reader: std::sync::Mutex::new(None),
@@ -100,6 +111,7 @@ impl Rig {
             addr,
             token,
             agent,
+            commits,
         }
     }
 
@@ -143,15 +155,27 @@ impl Rig {
             .unwrap()
     }
 
+    /// Wait up to `within` for `done` to hold, checking it now and after
+    /// each commit; whether it did.
+    async fn until(&self, within: Duration, mut done: impl FnMut() -> bool) -> bool {
+        let mut commits = self.commits.subscribe();
+        timeout(within, async {
+            loop {
+                commits.borrow_and_update();
+                if done() {
+                    return;
+                }
+                commits.changed().await.unwrap();
+            }
+        })
+        .await
+        .is_ok()
+    }
+
     /// Wait for message `message`'s handoff to reach `state`: the stream
     /// records a send once the transport takes the frame.
     async fn settle(&self, message: i64, state: &str) {
-        for _ in 0..100 {
-            if self.outbox(message).0 == state {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        self.until(WAIT, || self.outbox(message).0 == state).await;
         assert_eq!(self.outbox(message).0, state);
     }
 
@@ -174,14 +198,25 @@ impl Rig {
     /// Wait until no handoff is left attempted (the stream records its
     /// claims in the background), then count them by state.
     async fn settled(&self) -> HashMap<String, i64> {
-        for _ in 0..100 {
-            let states = self.states();
-            if !states.contains_key("attempted") {
-                return states;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        let settled = self
+            .until(WAIT, || !self.states().contains_key("attempted"))
+            .await;
+        assert!(settled, "handoffs left attempted: {:?}", self.states());
+        self.states()
+    }
+
+    /// Resolves once `hub`'s open stream has ended and let go of its link.
+    fn link_gone(&self) -> impl Future<Output = ()> + use<> {
+        let mut link = self.state.integrations.lock().unwrap()["hub"]
+            .superseded
+            .subscribe();
+        async move {
+            let gone = timeout(WAIT * 3, link.changed()).await;
+            assert!(
+                matches!(gone, Ok(Err(_))),
+                "the stream still holds its link"
+            );
         }
-        panic!("handoffs left attempted: {:?}", self.states());
     }
 
     /// Queue `n` remote sends of `size`-byte bodies to `id:ada@hub`.
@@ -1277,12 +1312,11 @@ fn entity_ids_of(result: &mp::DirectoryResult) -> Vec<String> {
         .collect()
 }
 
-/// Read the adapter's side of the stream until it ends, a frame every
-/// `pause`; returns the outgoing offers' bodies and the ending status.
-async fn drain(adapter: &mut Adapter, pause: Duration) -> (Vec<Vec<u8>>, Status) {
+/// Read the adapter's side of the stream until it ends; returns the
+/// outgoing offers' bodies and the ending status.
+async fn drain(adapter: &mut Adapter) -> (Vec<Vec<u8>>, Status) {
     let mut bodies = Vec::new();
     loop {
-        tokio::time::sleep(pause).await;
         match timeout(Duration::from_secs(10), adapter.rx.message())
             .await
             .expect("a frame within ten seconds")
@@ -1340,10 +1374,12 @@ async fn a_revoke_mid_backlog_counts_as_sent_only_what_reached_the_adapter() {
     for _ in 0..50 {
         got.push(body_of(&adapter.outgoing().await.0));
     }
+    let gone = rig.link_gone();
     assert!(integration::admin_revoke(&mut rig.conn(), "hub").unwrap());
-    // A slow reader: the stream ends at the recheck, well before the backlog
-    // is through.
-    let (rest, status) = drain(&mut adapter, Duration::from_millis(20)).await;
+    // The adapter reads nothing more until the stream ends at the recheck,
+    // well before the backlog is through.
+    gone.await;
+    let (rest, status) = drain(&mut adapter).await;
     assert_eq!(status.code(), tonic::Code::Unauthenticated, "{status:?}");
     got.extend(rest);
     assert!(got.len() < 400, "{}", got.len());
@@ -1367,22 +1403,24 @@ async fn a_revoke_ends_a_stream_whose_adapter_stopped_reading() {
     // The adapter reads nothing more: the transport's windows and the
     // stream's queue fill, and the session waits for room with claims
     // queued.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(rig.states().get("attempted").copied().unwrap_or(0) > 0);
+    let room = || {
+        let sessions = rig.state.integrations.lock().unwrap();
+        sessions["hub"].tx.upgrade().map(|tx| tx.capacity())
+    };
+    let full = rig
+        .until(WAIT, || {
+            room() == Some(0) && rig.states().get("attempted").copied().unwrap_or(0) > 0
+        })
+        .await;
+    assert!(full, "room {:?}, {:?}", room(), rig.states());
+    let gone = rig.link_gone();
     assert!(integration::admin_revoke(&mut rig.conn(), "hub").unwrap());
     // The session ends anyway: what it had queued goes back to pending.
-    let mut states = rig.states();
-    for _ in 0..500 {
-        if !states.contains_key("attempted") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        states = rig.states();
-    }
-    assert!(!states.contains_key("attempted"), "{states:?}");
+    gone.await;
+    rig.settled().await;
     // Once the adapter reads again, it gets exactly what was counted sent,
     // then the status.
-    let (got, status) = drain(&mut adapter, Duration::ZERO).await;
+    let (got, status) = drain(&mut adapter).await;
     assert_eq!(status.code(), tonic::Code::Unauthenticated, "{status:?}");
     assert!(got.len() < 100);
     finish_backlog(&mut rig, 100, got).await;
@@ -3509,9 +3547,13 @@ async fn an_answered_blocker_is_found_at_its_answer() {
     .blocker
     .unwrap()
     .id;
-    std::thread::sleep(Duration::from_millis(5));
-    rig.send_at(&conchita, "will", "keys yet?", None);
-    std::thread::sleep(Duration::from_millis(5));
+    // Put, then the message, then the answer, a second apart, recently.
+    let ago = |s| {
+        (Utc::now() - chrono::Duration::seconds(s))
+            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+    };
+    let (put, sent, answered) = (ago(3), ago(2), ago(1));
+    rig.send_at(&conchita, "will", "keys yet?", Some(&sent));
     service::answer_blocker(
         &mut rig.conn(),
         &human(),
@@ -3523,6 +3565,15 @@ async fn an_answered_blocker_is_found_at_its_answer() {
         },
     )
     .unwrap();
+    // Blocker history is immutable: its times are set with the guard lifted.
+    rig.conn()
+        .execute_batch(&format!(
+            "DROP TRIGGER blocker_events_no_update;
+             UPDATE blocker_events
+               SET created_at = CASE kind WHEN 'created' THEN '{put}' ELSE '{answered}' END
+             WHERE blocker_id = {blocker};"
+        ))
+        .unwrap();
     let (mut adapter, _) = rig.connect().await;
     let r = find(&mut adapter, find_query(&["keys"])).await;
     let records: Vec<_> = r.hits.iter().map(|h| h.record.clone().unwrap()).collect();
@@ -4347,15 +4398,21 @@ async fn a_dropped_bbs_find_gives_up_its_waiting_queries() {
     let asked = ask_find(client(&rig, agent(&rig)).await, terms(&["x"]));
     remote_find_query(&mut adapter).await;
     assert_eq!(waiting(&rig), 1);
-    asked.abort();
-    let gone = async {
-        while waiting(&rig) > 0 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+    // Stand in for the query's result channel, keeping the asker's: ours
+    // closes as the asker's place is given up.
+    let (stand_in, mut given_up) = oneshot::channel();
+    let _asker = {
+        let sessions = rig.state.integrations.lock().unwrap();
+        let mut queries = sessions["hub"].queries();
+        let query = queries.as_mut().unwrap().values_mut().next().unwrap();
+        std::mem::replace(&mut query.done, stand_in)
     };
-    timeout(Duration::from_secs(3), gone)
+    asked.abort();
+    let left = timeout(Duration::from_secs(3), &mut given_up)
         .await
         .expect("the waiter left well before the deadline");
+    assert!(left.is_err(), "the stand-in was answered");
+    assert_eq!(waiting(&rig), 0);
 }
 
 /// The adapter's enrolled list (namespaces.v1) is bbs_find's default, after
@@ -4473,13 +4530,10 @@ async fn the_enrolled_list_is_the_default_and_routes_through_its_lister() {
         .await;
     assert_eq!(asked.await.unwrap().unwrap().outcome(), O::Complete);
     // The list goes with the stream.
+    let gone = rig.link_gone();
     drop(adapter);
-    let gone = async {
-        while rig.state.integrations.lock().unwrap().contains_key("hub") {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    };
-    timeout(Duration::from_secs(3), gone).await.unwrap();
+    gone.await;
+    assert!(!rig.state.integrations.lock().unwrap().contains_key("hub"));
     let r = b.find(terms(&["x"])).await.unwrap();
     assert_eq!(outcomes(&r), ["bbs=Complete"]);
     assert!(r.enrolled_unknown.is_empty(), "nothing is connected");

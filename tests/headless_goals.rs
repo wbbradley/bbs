@@ -1,17 +1,23 @@
 //! Fake Codex process + isolated loopback board; no accounts or model calls.
+mod common;
+
 use bbs_core::proto;
+use common::Feed;
 use proto::bbs_client::BbsClient;
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
 use tonic::Request;
+
+/// The runner's log records, in the feed.
+const LOG: &str = "log";
 
 struct Rig {
     home: tempfile::TempDir,
     server: Child,
     runner: Child,
     addr: String,
+    feed: Feed,
 }
 
 fn req<T>(message: T) -> Request<T> {
@@ -69,19 +75,26 @@ impl Rig {
             std::fs::create_dir_all(&saved).unwrap();
             std::fs::write(saved.join("state.json"), serde_json::to_vec(&serde_json::json!({"server":addr,"token":agent.token,"harness":"fake","session_id":"goal-parent","dynamic_tools":true})).unwrap()).unwrap();
         }
-        let runner = Command::new(env!("CARGO_BIN_EXE_bbs"))
+        let feed = Feed::default();
+        feed.fifo(&home.path().join("goal-wire.jsonl"));
+        let mut runner = Command::new(env!("CARGO_BIN_EXE_bbs"))
             .args(["headless", "run", "GoalTest", "--harness", "fake", "--cwd"])
             .arg(home.path())
             .env("HOME", home.path())
             .env("BBS_SERVER", &addr)
+            .env("BBS_LOG_STDERR", "1")
+            .env("BBS_LOG", common::TRACE)
             .stdout(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        feed.runner(runner.stderr.take().unwrap());
         let rig = Self {
             home,
             server,
             runner,
             addr,
+            feed,
         };
         rig.wait("goal-wire.jsonl", |rows| {
             rows.iter().any(|r| r["kind"] == "ready")
@@ -90,25 +103,16 @@ impl Rig {
         rig
     }
 
-    fn rows(&self, path: &str) -> Vec<Value> {
-        std::fs::read_to_string(self.home.path().join(path))
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|s| serde_json::from_str(s).ok())
-            .collect()
+    /// The rows so far from `source`: the fake's wire, or `LOG`.
+    fn rows(&self, source: &str) -> Vec<Value> {
+        self.feed.rows(source)
     }
 
-    async fn wait(&self, path: &str, predicate: impl Fn(&[Value]) -> bool) {
-        tokio::time::timeout(Duration::from_secs(15), async {
-            while !predicate(&self.rows(path)) {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap_or_else(|_| {
+    async fn wait(&self, source: &str, predicate: impl Fn(&[Value]) -> bool) {
+        if !self.feed.reached(source, predicate).await {
             panic!(
-                "missing boundary in {path}: {:?}; fixture stderr: {}",
-                self.rows(path),
+                "missing boundary in {source}: {:?}; fixture stderr: {}",
+                self.rows(source),
                 std::fs::read_to_string(
                     self.home
                         .path()
@@ -116,7 +120,7 @@ impl Rig {
                 )
                 .unwrap_or_default()
             )
-        });
+        }
     }
 
     async fn send(&self, body: &str, control: Option<proto::Control>) {
@@ -138,7 +142,15 @@ impl Rig {
     }
 
     fn log(&self) -> Vec<Value> {
-        self.rows(".local/state/bbs/headless/goaltest/log.jsonl")
+        std::fs::read_to_string(
+            self.home
+                .path()
+                .join(".local/state/bbs/headless/goaltest/log.jsonl"),
+        )
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|s| serde_json::from_str(s).ok())
+        .collect()
     }
 }
 
@@ -162,8 +174,7 @@ async fn chain(scenario: &str, cancel: bool) {
         r.iter().any(|r| r["kind"] == "waiting")
     })
     .await;
-    let log = ".local/state/bbs/headless/goaltest/log.jsonl";
-    rig.wait(log, |r| r.iter().any(|r| r["event"] == "owner_delivery"))
+    rig.wait(LOG, |r| r.iter().any(|r| r["event"] == "owner_delivery"))
         .await;
     assert!(
         !rig.log().iter().any(|r| r["event"] == "turn_end"),
@@ -182,11 +193,12 @@ async fn chain(scenario: &str, cancel: bool) {
         })
         .await;
     }
-    rig.wait(log, |r| r.iter().any(|r| r["event"] == "turn_end"))
+    rig.wait(LOG, |r| r.iter().any(|r| r["event"] == "turn_end"))
         .await;
     if !cancel {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
+        // Checked again after each report the runner makes.
+        rig.feed
+            .until("final continuation usage", || async {
                 let report = BbsClient::connect(format!("http://{}", rig.addr))
                     .await
                     .unwrap()
@@ -197,14 +209,12 @@ async fn chain(scenario: &str, cancel: bool) {
                     .await
                     .unwrap()
                     .into_inner();
-                if report.usage.is_some_and(|u| u.used_tokens == Some(88)) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("final continuation usage was not reported");
+                report
+                    .usage
+                    .is_some_and(|u| u.used_tokens == Some(88))
+                    .then_some(())
+            })
+            .await;
     }
     assert_eq!(
         rig.rows("goal-wire.jsonl")
@@ -218,7 +228,7 @@ async fn chain(scenario: &str, cancel: bool) {
         r.iter().any(|r| r["kind"] == "fresh-finished")
     })
     .await;
-    rig.wait(log, |r| {
+    rig.wait(LOG, |r| {
         r.iter().filter(|r| r["event"] == "owner_delivery").count() == 2
     })
     .await;
@@ -290,7 +300,7 @@ async fn cancelling_between_turns_pauses_the_goal_and_releases_the_prompt() {
     })
     .await;
     rig.send("Cancel", Some(proto::Control::Cancel)).await;
-    rig.wait(".local/state/bbs/headless/goaltest/log.jsonl", |r| {
+    rig.wait(LOG, |r| {
         r.iter()
             .any(|r| r["event"] == "turn_end" && r["stop_reason"] == "interrupted")
     })
@@ -309,10 +319,8 @@ async fn cancelling_between_turns_pauses_the_goal_and_releases_the_prompt() {
 async fn process_exit_between_goal_turns_does_not_leave_the_prompt_held() {
     let rig = Rig::new("gap-exit").await;
     rig.send("START", None).await;
-    rig.wait(".local/state/bbs/headless/goaltest/log.jsonl", |r| {
-        r.iter().any(|r| r["event"] == "stop")
-    })
-    .await;
+    rig.wait(LOG, |r| r.iter().any(|r| r["event"] == "stop"))
+        .await;
     assert!(
         rig.log()
             .iter()
@@ -326,10 +334,8 @@ async fn resume_does_not_use_a_foreign_goal_or_overwrite_a_newer_notification() 
     for scenario in ["resume-foreign", "resume-race"] {
         let rig = Rig::new(scenario).await;
         rig.send("START", None).await;
-        rig.wait(".local/state/bbs/headless/goaltest/log.jsonl", |r| {
-            r.iter().any(|r| r["event"] == "turn_end")
-        })
-        .await;
+        rig.wait(LOG, |r| r.iter().any(|r| r["event"] == "turn_end"))
+            .await;
         assert!(
             rig.rows("goal-wire.jsonl")
                 .iter()
@@ -362,7 +368,7 @@ async fn failed_goal_pause_still_interrupts_and_reports_the_pause_failure() {
             .position(|r| r["kind"] == "interrupted")
             .unwrap();
         assert!(paused < interrupted);
-        rig.wait(".local/state/bbs/headless/goaltest/log.jsonl", |r| {
+        rig.wait(LOG, |r| {
             r.iter().any(|r| {
                 r["event"] == "error"
                     && r["message"]
@@ -382,10 +388,8 @@ async fn goal_completion_before_start_ack_preserves_continuation_output() {
         r.iter().any(|r| r["kind"] == "early-finished")
     })
     .await;
-    rig.wait(".local/state/bbs/headless/goaltest/log.jsonl", |r| {
-        r.iter().any(|r| r["event"] == "owner_delivery")
-    })
-    .await;
+    rig.wait(LOG, |r| r.iter().any(|r| r["event"] == "owner_delivery"))
+        .await;
     let received = BbsClient::connect(format!("http://{}", rig.addr))
         .await
         .unwrap()
@@ -415,8 +419,7 @@ async fn a_runner_goal_is_refused_while_a_native_goal_runs() {
     })
     .await;
     rig.send("Ship it", Some(proto::Control::GoalSet)).await;
-    let log = ".local/state/bbs/headless/goaltest/log.jsonl";
-    rig.wait(log, |r| {
+    rig.wait(LOG, |r| {
         r.iter().any(|r| {
             r["event"] == "warning"
                 && r["message"]

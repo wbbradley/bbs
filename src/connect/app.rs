@@ -12175,17 +12175,13 @@ mod tests {
 
     /// Deliver the stored history workers' next answer to the app.
     fn pump(app: &mut App, workers: &mut UnboundedReceiver<Event>) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let event = loop {
-            if let Ok(event) = workers.try_recv() {
-                break event;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "no answer from the workers"
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        };
+        let event = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async { tokio::time::timeout(Duration::from_secs(5), workers.recv()).await })
+            .expect("no answer from the workers")
+            .expect("the workers stopped");
         app.on_event(event);
     }
 

@@ -6,12 +6,12 @@ comma-separated list; the position is kept in fake-goal-step so it survives a
 restart. Once the script runs out, it makes no tool calls. Actions:
 
   tool           make one tool call that is not a goal update
-  slow           take a fifth of a second, then make one tool call
+  hold           wait until the test writes to the fake-goal-hold FIFO, then
+                 make one tool call
   idle           make no tool call
   complete-bare  mark the goal complete without evidence (refused)
   complete       mark the goal complete with evidence
   wait1s         wait for one second
-  wait2s         wait for two seconds
   wait1h         wait for an hour
   block          put a blocker in @crew and block the goal on it
   waitcancel     wait for session/cancel, then end the turn cancelled
@@ -31,7 +31,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 
@@ -125,8 +124,9 @@ def main():
 
             if action == "tool":
                 tool("ls", {})
-            elif action == "slow":
-                time.sleep(0.2)
+            elif action == "hold":
+                with open("fake-goal-hold") as hold:
+                    hold.read()
                 tool("ls", {})
             elif action == "complete-bare":
                 tool("bbs_goal_update", {"status": "complete"})
@@ -134,8 +134,6 @@ def main():
                 tool("bbs_goal_update", {"status": "complete", "evidence": "tests pass"})
             elif action == "wait1s":
                 tool("bbs_goal_update", {"status": "waiting", "for": "1s", "reason": "deploy"})
-            elif action == "wait2s":
-                tool("bbs_goal_update", {"status": "waiting", "for": "2s", "reason": "deploy"})
             elif action == "wait1h":
                 tool("bbs_goal_update", {"status": "waiting", "for": "1h", "reason": "approval"})
             elif action == "activate":
