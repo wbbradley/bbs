@@ -4805,6 +4805,67 @@ fn ops_ref() -> proto::HubEntity {
     }
 }
 
+/// Another person's agent is never offered, even with a write grant.
+#[tokio::test]
+async fn hub_group_senders_are_the_caller_first_then_only_their_own_agents() {
+    let rig = Rig::new().await;
+    let mut adapter = rig.connect_groups().await;
+    adapter.enroll(&["hub"]).await;
+    {
+        let mut conn = rig.conn();
+        service::ensure_human(&mut conn, proto::EnsureHumanRequest { name: "ann".into() }).unwrap();
+        service::register(
+            &mut conn,
+            &Caller {
+                human: Some("ann".into()),
+                ..Default::default()
+            },
+            proto::RegisterRequest {
+                name: Some("eve".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    let writer = |id: &str| mp::GroupParty {
+        entity: Some(mp::EntityRef {
+            namespace: "bbs".into(),
+            entity_id: id.into(),
+        }),
+        member: false,
+        write: true,
+    };
+
+    let srv = server(&rig);
+    let asked = tokio::spawn(async move {
+        srv.hub_group(will(proto::HubGroupRequest {
+            group: Some(ops_ref()),
+            senders: true,
+            ..Default::default()
+        }))
+        .await
+        .map(|r| r.into_inner())
+    });
+    let q = remote_group_query(&mut adapter).await;
+    // Hub lists parties in ID order, which puts another person's agent ahead
+    // of will.
+    adapter
+        .send(In::RemoteGroupResult(mp::GroupResult {
+            query_id: q.query_id.clone(),
+            result: Some(mp::group_result::Result::Info(mp::GroupInfo {
+                group: Some(hub_group("hub", "ops")),
+                parties: vec![writer("ann/eve"), writer("will"), writer("will/scout")],
+            })),
+            ..Default::default()
+        }))
+        .await;
+    let r = asked.await.unwrap().unwrap();
+    assert_eq!(
+        (r.senders.clone(), r.senders_complete),
+        (vec!["will".to_string(), "scout".to_string()], true)
+    );
+}
+
 /// A group page, its history, and who the caller may post as.
 #[tokio::test]
 async fn a_hub_group_page_reads_info_history_and_senders() {

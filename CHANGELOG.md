@@ -8,6 +8,14 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Fixed
+
+- A Hub group's **Post as** list offered every agent on the BBS with a write
+  grant on the group, including other people's agents, which the server then
+  refused. It now offers only you and your own agents, with you first and
+  chosen by default whenever you may post. The post states a person reads are
+  likewise limited to their own and their agents' posts.
+
 ## 0.52.0 - 2026-12-17
 
 ### Added

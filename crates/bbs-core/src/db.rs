@@ -608,6 +608,20 @@ pub fn agent_by_token(conn: &Connection, token: &str) -> Result<Option<Principal
         .optional()?)
 }
 
+/// `human`'s own live agents, by name.
+pub fn owned_live_agents(conn: &Connection, human: i64) -> Result<Vec<Principal>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT a.id, a.name FROM agents a
+         JOIN agent_owners o ON o.agent_id = a.id
+         WHERE o.human_id = ?1 AND a.retired_at IS NULL
+         ORDER BY lower(a.name)",
+    )?;
+    let rows = stmt
+        .query_map([human], agent_principal)?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+
 pub fn live_agent_by_name(conn: &Connection, name: &str) -> Result<Option<Principal>> {
     let (name, owner) = agent_address(name);
     Ok(conn
