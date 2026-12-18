@@ -535,6 +535,15 @@ pub fn history_plan(
     })
 }
 
+/// Everything the caller may post as: the caller, then their own agents by
+/// name.
+fn everyone(mine: &Mine, me: &str) -> Vec<String> {
+    let mut all: Vec<String> = mine.values().filter(|n| *n != me).cloned().collect();
+    all.sort_by_key(|n| n.to_lowercase());
+    all.insert(0, me.to_string());
+    all
+}
+
 /// A group page for the web UI from its home's answer to `q`.
 pub fn info_response(
     q: &mp::GroupQuery,
@@ -553,6 +562,7 @@ pub fn info_response(
         return out;
     }
     if let Some(R::Info(info)) = r.result {
+        out.open_thread_replies = info.open_thread_replies;
         out.group = info
             .group
             .as_ref()
@@ -651,6 +661,8 @@ pub struct Senders {
     granted: Vec<String>,
     done: bool,
     failed: Option<String>,
+    /// The first page said anyone may reply in the group's threads (D137).
+    open_thread_replies: bool,
 }
 
 impl Senders {
@@ -675,6 +687,8 @@ impl Senders {
             self.failed = Some(format!("invalid_message: {e}"));
             return None;
         }
+        // checked() refuses the flag on any page but the first.
+        self.open_thread_replies |= info.open_thread_replies;
         for p in &info.parties {
             let p = party(p, local, mine);
             if p.write && !p.sender.is_empty() {
@@ -690,21 +704,26 @@ impl Senders {
     }
 
     /// The senders to offer, the caller first, so the web UI's default is the
-    /// caller whenever it may post: those holding a grant when every page was
-    /// read; otherwise everything the caller may post as, marked incomplete,
-    /// so the group's home decides.
-    pub fn response(self, mine: &Mine, me: &str) -> proto::HubGroupResponse {
-        let mut out = proto::HubGroupResponse::default();
-        if self.done {
+    /// caller whenever it may post. For a thread reply in a group with open
+    /// thread replies (D137), everything the caller may post as, since no
+    /// grant is needed. Otherwise those holding a grant when every page was
+    /// read; failing that, everything the caller may post as, marked
+    /// incomplete, so the group's home decides.
+    pub fn response(self, mine: &Mine, me: &str, thread_reply: bool) -> proto::HubGroupResponse {
+        let mut out = proto::HubGroupResponse {
+            open_thread_replies: self.open_thread_replies,
+            ..Default::default()
+        };
+        if thread_reply && self.open_thread_replies {
+            out.senders = everyone(mine, me);
+            out.senders_complete = true;
+        } else if self.done {
             let mut senders = self.granted;
             senders.sort_by_key(|s| (s != me, s.to_lowercase()));
             out.senders = senders;
             out.senders_complete = true;
         } else {
-            let mut all: Vec<String> = mine.values().filter(|n| *n != me).cloned().collect();
-            all.sort();
-            all.insert(0, me.to_string());
-            out.senders = all;
+            out.senders = everyone(mine, me);
             out.detail = self
                 .failed
                 .unwrap_or_else(|| format!("more than {SENDER_PAGES} pages of members"));

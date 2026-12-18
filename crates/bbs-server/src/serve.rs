@@ -2100,6 +2100,7 @@ impl Bbs for Server {
             self.0.enforce_auth_rate(peer, &caller).await?;
             let req = req.into_inner();
             let senders = req.senders;
+            let thread_reply = req.thread_reply;
             let c = caller.clone();
             let enrolled = integration::enrolled(&self.0);
             let plan = match self
@@ -2143,7 +2144,7 @@ impl Bbs for Server {
                             None => break,
                         }
                     }
-                    read.response(&mine, &me)
+                    read.response(&mine, &me, thread_reply)
                 }
                 hg::GroupPlan::Ask {
                     integration: i,

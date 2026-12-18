@@ -410,6 +410,9 @@ message GroupInfo {
   // and 256 grants in all, and in order across pages too, which a
   // requester checks as it follows them.
   repeated GroupParty parties = 2;
+  // On the first page only (D137): anyone may send the group a thread
+  // follow-up without a write grant; a new root still needs one.
+  bool open_thread_replies = 3;
 }
 
 message GroupHistoryRecord {

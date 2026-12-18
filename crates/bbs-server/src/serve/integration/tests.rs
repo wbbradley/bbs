@@ -4909,6 +4909,7 @@ async fn hub_group_senders_are_the_caller_first_then_only_their_own_agents() {
             result: Some(mp::group_result::Result::Info(mp::GroupInfo {
                 group: Some(hub_group("hub", "ops")),
                 parties: vec![writer("ann/eve"), writer("will"), writer("will/scout")],
+                ..Default::default()
             })),
             ..Default::default()
         }))
@@ -4918,6 +4919,51 @@ async fn hub_group_senders_are_the_caller_first_then_only_their_own_agents() {
         (r.senders.clone(), r.senders_complete),
         (vec!["will".to_string(), "scout".to_string()], true)
     );
+}
+
+/// In a group with open thread replies (D137), a thread reply may come from
+/// the caller or any of their agents without a grant; a new root, or a reply
+/// in a group without the setting, still offers only grant holders.
+#[tokio::test]
+async fn open_thread_replies_offer_every_sender_for_a_thread_reply_only() {
+    let rig = Rig::new().await;
+    rig.agent_named("sherlock");
+    let mut adapter = rig.connect_groups().await;
+    adapter.enroll(&["hub"]).await;
+    for (open, thread_reply, want) in [
+        (true, true, vec!["will", "scout", "sherlock"]),
+        (true, false, vec!["scout"]),
+        (false, true, vec!["scout"]),
+    ] {
+        let srv = server(&rig);
+        let asked = tokio::spawn(async move {
+            srv.hub_group(will(proto::HubGroupRequest {
+                group: Some(ops_ref()),
+                senders: true,
+                thread_reply,
+                ..Default::default()
+            }))
+            .await
+            .map(|r| r.into_inner())
+        });
+        let q = remote_group_query(&mut adapter).await;
+        adapter
+            .send(In::RemoteGroupResult(mp::GroupResult {
+                query_id: q.query_id.clone(),
+                result: Some(mp::group_result::Result::Info(mp::GroupInfo {
+                    group: Some(hub_group("hub", "ops")),
+                    parties: vec![scout_party(true)],
+                    open_thread_replies: open,
+                })),
+                ..Default::default()
+            }))
+            .await;
+        let r = asked.await.unwrap().unwrap();
+        let case = format!("open {open}, thread reply {thread_reply}");
+        assert_eq!(r.senders, want, "{case}");
+        assert!(r.senders_complete, "{case}");
+        assert_eq!(r.open_thread_replies, open, "{case}");
+    }
 }
 
 /// A group page, its history, and who the caller may post as.
@@ -4943,6 +4989,7 @@ async fn a_hub_group_page_reads_info_history_and_senders() {
             result: Some(mp::group_result::Result::Info(mp::GroupInfo {
                 group: first.then(|| hub_group("hub", "ops")),
                 parties,
+                ..Default::default()
             })),
             next_page_token: token.to_vec(),
             ..Default::default()
