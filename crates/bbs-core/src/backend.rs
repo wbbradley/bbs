@@ -45,6 +45,8 @@ pub const BLOCKER_CHOICES: &str = "blocker-choices.v1";
 pub const BLOCKER_GOALS: &str = "blocker-goals.v1";
 pub const AGENT_NOTES: &str = "agent-notes.v1";
 pub const SEND_REQUEST_KEY: &str = "send-request-key.v1";
+/// Mentions on a Hub group thread reply (D136).
+pub const HUB_GROUP_MENTIONS: &str = "hub-group-mentions.v1";
 /// Replicating the caller's whole personal history with `FeedRequest.sync`.
 pub const FEED_SYNC: &str = "feed-sync.v1";
 pub const AGENT_FOCUS: &str = "agent-focus.v1";
@@ -898,7 +900,13 @@ impl Backend {
         match self {
             Backend::Local(_) => bail!(NO_HUB_GROUPS),
             Backend::Remote(r) => {
-                rpc!(r, hub_group_post, req, &[HUB_GROUPS]).map_err(|e| missing_rpc(e, HUB_GROUPS))
+                // An older server would drop the mentions and post anyway.
+                let (caps, missing): (&[&str], _) = if req.mentions.is_empty() {
+                    (&[HUB_GROUPS], HUB_GROUPS)
+                } else {
+                    (&[HUB_GROUPS, HUB_GROUP_MENTIONS], HUB_GROUP_MENTIONS)
+                };
+                rpc!(r, hub_group_post, req, caps).map_err(|e| missing_rpc(e, missing))
             }
         }
     }
@@ -1581,6 +1589,17 @@ mod tests {
                 .await
                 .is_err()
         );
+        for mentions in [vec![], vec!["scout".to_string()]] {
+            assert!(
+                backend
+                    .hub_group_post(proto::HubGroupPostRequest {
+                        mentions,
+                        ..Default::default()
+                    })
+                    .await
+                    .is_err()
+            );
+        }
         let expected = [
             ("EnsureHuman", None),
             ("Register", Some("named-agents.v1")),
@@ -1615,6 +1634,8 @@ mod tests {
             ("CancelBlocker", Some("blockers.v1")),
             ("ListAgentNotes", Some("agent-notes.v1")),
             ("PutAgentNote", Some("agent-notes.v1")),
+            ("HubGroupPost", Some("group-read.v1")),
+            ("HubGroupPost", Some("group-read.v1,hub-group-mentions.v1")),
         ];
         let observed = observations.lock().unwrap();
         assert_eq!(
