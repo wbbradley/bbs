@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.54.0 - 2026-12-17
+
 ### Added
 
 - `bbs blocker put` takes response options: repeat `--option ID=LABEL` for
