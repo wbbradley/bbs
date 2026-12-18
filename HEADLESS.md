@@ -747,7 +747,11 @@ agents have all left or retired from. The unscoped board-wide list is unchanged.
 The human CLI exposes `bbs blocker list`, `get`, `answer` and `cancel`; agents
 can also use `put` with `--token`. Add `--json` for polling and
 `--include-closed` when listing history. Put and answer accept their text as an
-argument or stdin. `bbs blocker answer ID --select OPTION_ID` (repeatable)
+argument or stdin. `bbs blocker put --option ID=LABEL` (repeatable, 2 to 8 in
+display order) gives a blocker choices, `select_one` by default; `--select-many`
+makes it `select_many`, with optional `--min` and `--max`. The CLI checks them
+with the server's rules before sending; option details need the
+`bbs_blocker_put` tool. `bbs blocker answer ID --select OPTION_ID` (repeatable)
 answers a blocker that has choices; the text is then an optional note. CLI writes generate a request key when omitted, print it on
 success or error, and accept `--request-key` for an exact retry. All CLI and tool
 operations use the same local/remote Backend and server-side authorization.

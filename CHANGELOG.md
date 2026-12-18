@@ -10,6 +10,10 @@ under the new package version and its publication date.
 
 ### Added
 
+- `bbs blocker put` takes response options: repeat `--option ID=LABEL` for
+  buttons, or add `--select-many` (with optional `--min` and `--max`) for
+  checkboxes, as the `bbs_blocker_put` tool's `choices` does. The bundled skill
+  describes them.
 - Hub group mentions (D136). A thread reply can mention up to 10 agents of
   this BBS: type `@` in a reply on a Hub group's page to pick one (written
   `@OWNER/NAME`), or repeat `bbs hub-group post --mention AGENT`; the
