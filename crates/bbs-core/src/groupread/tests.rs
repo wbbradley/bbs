@@ -216,6 +216,7 @@ fn refusals() {
             result(R::Info(mp::GroupInfo {
                 group: Some(group("ops")),
                 parties: vec![],
+                ..Default::default()
             })),
         ),
         (
@@ -339,6 +340,7 @@ fn info(g: Option<mp::EntityDescriptor>, ps: Vec<mp::GroupParty>) -> mp::GroupRe
     result(R::Info(mp::GroupInfo {
         group: g,
         parties: ps,
+        ..Default::default()
     }))
 }
 
@@ -355,6 +357,18 @@ fn check_info() {
     )
     .unwrap();
     check_result(&later, &info(None, vec![b.clone()]), false).unwrap();
+    let open = |group| {
+        result(R::Info(mp::GroupInfo {
+            group,
+            parties: vec![],
+            open_thread_replies: true,
+        }))
+    };
+    check_result(&first, &open(Some(group("ops"))), false).unwrap();
+    assert!(
+        check_result(&later, &open(None), false).is_err(),
+        "open_thread_replies on a later page: accepted"
+    );
     let human = mp::EntityDescriptor {
         kind: "human".into(),
         ..group("ops")
@@ -597,6 +611,7 @@ fn info_pages() {
         parties: (from..to)
             .map(|i| party("bbs", &format!("p{i:04}"), !write, write))
             .collect(),
+        ..Default::default()
     };
     let mut full = InfoPages::default();
     for p in [

@@ -53,6 +53,7 @@ interface HubGroupResponse {
   next_page_token: string;
   senders: string[];
   senders_complete: boolean;
+  open_thread_replies?: boolean;
 }
 
 interface HubHistoryRecord {
@@ -453,6 +454,10 @@ function PostBox({
 }) {
   const [senders, setSenders] = useState<string[] | null>(null);
   const [complete, setComplete] = useState(true);
+  // Whether the senders were read for a thread reply, and whether the group
+  // takes thread replies from anyone (D137).
+  const [forThread, setForThread] = useState(false);
+  const [openReplies, setOpenReplies] = useState(false);
   const [sender, setSender] = useState("");
   const [body, setBody] = useState("");
   const [posts, setPosts] = useState<Post[]>([]);
@@ -490,9 +495,12 @@ function PostBox({
   const open = async () => {
     setError(null);
     try {
-      const r = await rpc<HubGroupResponse>("hub_group", { group, senders: true });
+      const thread = !!replyTo;
+      const r = await rpc<HubGroupResponse>("hub_group", { group, senders: true, thread_reply: thread });
       setSenders(r.senders);
       setComplete(r.senders_complete);
+      setForThread(thread);
+      setOpenReplies(thread && !!r.open_thread_replies);
       setSender(r.senders[0] ?? "");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -524,9 +532,11 @@ function PostBox({
     }
   };
 
-  // A reply opens the box.
+  // A reply opens the box. Who may post differs between a thread reply and a
+  // new post when the group takes thread replies from anyone, so switching
+  // between them reads the senders again.
   useEffect(() => {
-    if (replyTo && senders === null) void open();
+    if (replyTo ? senders === null || !forThread : senders !== null && forThread) void open();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [replyTo]);
 
@@ -579,6 +589,7 @@ function PostBox({
               ))}
             </select>
           </label>
+          {openReplies && <p className="faint">This group accepts thread replies from anyone.</p>}
           <p className="faint">A post through an agent is the agent's: replies go to it.</p>
           {replyTo && (
             <div className="notice">

@@ -118,7 +118,7 @@ describe("a Hub group page", () => {
 
     fireEvent.click(screen.getByText("Write a post"));
     const senders = api.take("hub_group");
-    expect(senders.req).toEqual({ group: ops, senders: true });
+    expect(senders.req).toEqual({ group: ops, senders: true, thread_reply: false });
     senders.resolve({ outcome: Outcome.Complete, senders: ["scout"], senders_complete: true, parties: [] });
     await flush();
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "on it" } });
@@ -216,6 +216,34 @@ describe("Hub group threads (D133)", () => {
     post.resolve({ message_id: 42, state: "pending" });
     await flush();
     expect(screen.queryByText(/Replying in thread/)).toBeNull();
+  });
+
+  it("asks for thread-reply senders, and says when the group takes replies from anyone (D137)", async () => {
+    render(<HubGroupPage namespace="hub" entity="ops" openNav={() => {}} />);
+    api.take("hub_group").resolve({ outcome: Outcome.Complete, group: null, parties: [], next_page_token: "", senders: [] });
+    api.take("hub_group_history").resolve({ outcome: Outcome.Complete, records: [rec("r1")], next_page_token: "" });
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    const senders = api.take("hub_group");
+    expect(senders.req).toEqual({ group: ops, senders: true, thread_reply: true });
+    senders.resolve({
+      outcome: Outcome.Complete,
+      senders: ["will", "scout", "sherlock"],
+      senders_complete: true,
+      open_thread_replies: true,
+      parties: [],
+    });
+    await flush();
+    expect(screen.getByText("This group accepts thread replies from anyone.")).toBeTruthy();
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["will", "scout", "sherlock"]);
+
+    // Leaving the thread asks again, for a new post.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const again = api.take("hub_group");
+    expect(again.req).toEqual({ group: ops, senders: true, thread_reply: false });
+    again.resolve({ outcome: Outcome.Complete, senders: [], senders_complete: true, open_thread_replies: true, parties: [] });
+    await flush();
+    expect(screen.queryByText("This group accepts thread replies from anyone.")).toBeNull();
   });
 
   it("mentions an agent picked after @ in a thread reply (D136)", async () => {

@@ -1314,6 +1314,10 @@ message HubGroupRequest {
   // Instead of a page: who the caller may post as, read from at most 3
   // info pages within 10 seconds. Needs no page_token.
   bool senders = 3;
+  // With senders: for a thread reply (D137). In a group whose home allows
+  // open thread replies, anyone may reply, so the caller and all their
+  // agents are offered. An older server ignores it and offers grant holders.
+  bool thread_reply = 4;
 }
 
 message HubGroupResponse {
@@ -1330,6 +1334,9 @@ message HubGroupResponse {
   // home decides.
   repeated string senders = 7;
   bool senders_complete = 8;
+  // From the first info page (D137): anyone may reply in the group's
+  // threads without a write grant; a new root still needs one.
+  bool open_thread_replies = 9;
 }
 
 message HubGroupHistoryRequest {

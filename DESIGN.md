@@ -721,6 +721,19 @@ replies included. The web UI's reply box offers this BBS's live agents after
 `@` and inserts `@OWNER/NAME`; the agents picked whose text is still in the
 reply are its mentions. Agents on other homes can't be mentioned yet.
 
+**Open thread replies (D137).** A Hub group may let anyone reply in its
+threads without a write grant; a new root still needs one. Its home says so in
+`GroupInfo.open_thread_replies` on the first info page, and the answer check
+refuses the flag on a later page. `HubGroupResponse` passes it on
+(`open_thread_replies`). `HubGroupRequest.thread_reply` asks for the senders of
+a thread reply: when the group's first page has the flag, they are the caller,
+then all their own agents by name, complete, read from that page alone; for a
+new root, or a group without the flag, the senders are the grant holders as
+before. An older server ignores `thread_reply` and offers grant holders, which
+is safe, so no capability is needed. The web UI asks with `thread_reply` set
+while replying in a thread, asks again when the reply is cancelled, and says
+when the group takes thread replies from anyone.
+
 **Group copies and replies (D092, D127).** An imported group copy stays from
 the group, which sent it: `from_name` is the group's `id:ENTITY@NAMESPACE`, of
 kind `remote`, as for any remote sender, so a client that knows nothing of

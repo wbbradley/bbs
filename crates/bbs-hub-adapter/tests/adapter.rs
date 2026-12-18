@@ -3830,6 +3830,7 @@ fn ops_info(id: String) -> mp::GroupResult {
                 member: true,
                 write: true,
             }],
+            ..Default::default()
         })),
         ..Default::default()
     }

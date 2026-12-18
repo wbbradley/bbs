@@ -350,6 +350,9 @@ fn check_info(q: &mp::GroupInfoQuery, info: &mp::GroupInfo, more: bool) -> Resul
     if first != info.group.is_some() {
         return Err("the descriptor comes on the first page only".into());
     }
+    if !first && info.open_thread_replies {
+        return Err("open_thread_replies comes on the first page only".into());
+    }
     if first {
         let ns = q.group.as_ref().map(|g| g.namespace.as_str()).unwrap_or("");
         check_descriptor(info.group.as_ref(), ns)?;
