@@ -157,6 +157,8 @@ async fn serve(
         clock: Arc::new(Utc::now),
         integrations: Default::default(),
     });
+    // A new recommendation, as from a deploy, may leave humans behind.
+    state.notify_behind_clients(&mut state.lock_conn());
     tokio::spawn(run_timers(state.clone()));
     tokio::spawn(watch_other_writers(state.clone()));
     tokio::spawn(integration::sweep(state.clone()));
@@ -632,8 +634,11 @@ impl State {
             }
             let out = f(&mut conn, &mut record).map_err(status_of);
             // An agent calling with a new client changes what agent
-            // listings show.
+            // listings show, and may leave its human behind. The flag is set
+            // even when `f` then rolled back; the check reads committed state,
+            // so it then finds nothing new.
             if db::take_client_changed() {
+                state.notify_behind_clients(&mut conn);
                 state.changed();
             }
             out
@@ -711,6 +716,18 @@ impl State {
 
     fn changed(&self) {
         self.notify.send_modify(|v| *v += 1);
+    }
+
+    /// Message humans whose agents run clients older than the recommended
+    /// one, as [`service::notify_behind_clients`] does. It follows a call
+    /// that has already committed, so a failure is only logged.
+    fn notify_behind_clients(&self, conn: &mut Connection) {
+        let Some(recommended) = self.protocol.recommended() else {
+            return;
+        };
+        if let Err(err) = service::notify_behind_clients(conn, recommended, (self.clock)()) {
+            tracing::warn!("sending client notices: {err:#}");
+        }
     }
 
     /// The server's connection, for one call. Releasing it wakes the mail
@@ -1223,6 +1240,28 @@ impl Bbs for Server {
         // A write: it can make a waiting drain ready.
         self.unary("set_send_only", req, Effect::Write, service::set_send_only)
             .await
+    }
+
+    async fn client_notices(
+        &self,
+        req: Request<proto::ClientNoticesRequest>,
+    ) -> Result<Response<proto::ClientNoticesResponse>, Status> {
+        // Turning notices on sends any now due.
+        let state = self.0.clone();
+        self.unary(
+            "client_notices",
+            req,
+            Effect::Write,
+            move |conn, caller, req| {
+                let enabling = req.enabled == Some(true);
+                let out = service::client_notices(conn, caller, req)?;
+                if enabling {
+                    state.notify_behind_clients(conn);
+                }
+                Ok(out)
+            },
+        )
+        .await
     }
 
     async fn rotate_agent_token(
@@ -2828,6 +2867,40 @@ mod tests {
             integrations: Default::default(),
         });
         (state, [will, ana, bo])
+    }
+
+    /// An agent first calling with an older client than the recommended one
+    /// gets its human a notice at once; a second agent then sends no other.
+    #[tokio::test]
+    async fn an_agent_on_an_older_client_gets_its_human_one_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, [will, ana, bo]) = credential_board(dir.path());
+        Arc::get_mut(&mut state).unwrap().protocol =
+            Policy::new(None, Some(semver::Version::new(0, 55, 0))).unwrap();
+        let old = |agent: Caller| Caller {
+            client_kind: Some(crate::protocol::HEADLESS.into()),
+            client_version: Some("0.48.0".into()),
+            ..agent
+        };
+        for agent in [old(ana), old(bo)] {
+            state
+                .call(move |c| service::whoami(c, &agent))
+                .await
+                .unwrap();
+        }
+        let mail = state
+            .call(move |c| service::read(c, &will, proto::ReadRequest::default()))
+            .await
+            .unwrap()
+            .messages;
+        assert_eq!(mail.len(), 1, "{mail:?}");
+        assert!(
+            mail[0].body.starts_with(
+                "[bbs server] bbs 0.55.0 is recommended. Your agents last seen on older clients: unknown host (1 agent, 0.48.0). "
+            ),
+            "{}",
+            mail[0].body
+        );
     }
 
     /// A search scans on the reader, so while it waits for or holds the

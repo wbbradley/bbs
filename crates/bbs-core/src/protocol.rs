@@ -57,6 +57,7 @@ pub const CAPABILITIES: &[&str] = &[
     "send-request-key.v1",
     "group-read.v1",
     "hub-group-mentions.v1",
+    "client-notices.v1",
 ];
 /// The most bytes of capability names a ServerInfo may list, together.
 const MAX_CAPABILITY_BYTES: usize = 8192;
@@ -105,6 +106,11 @@ impl Policy {
         self
     }
 
+    /// The client release this server recommends, if any.
+    pub fn recommended(&self) -> Option<&Version> {
+        self.recommended.as_ref()
+    }
+
     fn offers(&self, capability: &str) -> bool {
         if self.withheld.contains(&capability) {
             return false;
@@ -139,10 +145,16 @@ impl Policy {
                 version.to_string().parse().expect("SemVer is ASCII"),
             );
         }
+        // Clients print an update notice when they are older than this, so
+        // advertise the recommendation's MAJOR.MINOR.0: a client on the same
+        // minor line is never told to take a patch release.
         if let Some(version) = &self.recommended {
             metadata.insert(
                 "bbs-recommended-client-version",
-                version.to_string().parse().expect("SemVer is ASCII"),
+                minor_line(version)
+                    .to_string()
+                    .parse()
+                    .expect("SemVer is ASCII"),
             );
         }
     }
@@ -325,6 +337,16 @@ pub fn client_metadata(metadata: &mut MetadataMap, capabilities: &[&str]) {
     }
 }
 
+/// The first release of `version`'s MAJOR.MINOR line. A pre-release is
+/// kept as it is, since that line has no release yet.
+fn minor_line(version: &Version) -> Version {
+    if version.pre.is_empty() {
+        Version::new(version.major, version.minor, 0)
+    } else {
+        version.clone()
+    }
+}
+
 /// Whether `err` says this client and the server cannot work together: a
 /// different epoch, a missing capability, a client below the server's
 /// minimum, or such a ServerInfo. Retrying cannot help; only an upgrade can.
@@ -372,6 +394,21 @@ pub fn validate_info(info: &proto::ServerInfoResponse) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hints_advertise_the_recommended_minor_line() {
+        let policy = Policy::new(None, Some(Version::parse("0.54.3").unwrap())).unwrap();
+        let mut metadata = MetadataMap::new();
+        policy.hints(&mut metadata);
+        assert_eq!(
+            metadata.get("bbs-recommended-client-version").unwrap(),
+            "0.54.0"
+        );
+        assert_eq!(
+            policy.info(false).recommended_client_version.as_deref(),
+            Some("0.54.3")
+        );
+    }
 
     #[test]
     fn update_notice_only_for_older_builds() {
