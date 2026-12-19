@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.54.1 - 2026-12-19
+
 ### Added
 
 - Client notices. When the server recommends a client version, each human
