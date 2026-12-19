@@ -15,7 +15,7 @@ under the new package version and its publication date.
   through Hub with Find (D130), half a second after typing stops, and lists
   their matches last under "other namespaces", with a line for each
   namespace that was offline, doesn't share search, didn't answer in time or
-  may have more. Choosing a message to a Hub group this board can read opens
+  may have more, or one saying the search failed. Choosing a message to a Hub group this board can read opens
   the group's page; anything else opens in place with the records around
   it. The web API offers `find` (enrolled namespaces only, decoded for the
   page) and `find_context`. `FindRequest.others` leaves this installation's

@@ -248,6 +248,8 @@ export function Launcher({ onClose }: { onClose: () => void }) {
   const findable = board.has("find.v1");
   const [remote, setRemote] = useState<{ q: string; answer: FindAnswer } | null>(null);
   const [finding, setFinding] = useState(false);
+  // Why the newest Find failed outright, when it did.
+  const [findFailed, setFindFailed] = useState<string | null>(null);
   const findLatest = useRef(0);
   const findBusy = useRef(false);
   const findWaiting = useRef<(() => void) | null>(null);
@@ -255,6 +257,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
     const q = query.trim();
     const current = ++findLatest.current;
     findWaiting.current = null;
+    setFindFailed(null);
     if (q.length < 3 || mine || !findable) {
       setRemote(null);
       setFinding(false);
@@ -265,7 +268,11 @@ export function Launcher({ onClose }: { onClose: () => void }) {
       findBusy.current = true;
       rpc<FindAnswer>("find", { terms: terms(q).slice(0, FIND_TERMS) })
         .then((answer) => current === findLatest.current && setRemote({ q, answer }))
-        .catch(() => current === findLatest.current && setRemote(null))
+        .catch((e) => {
+          if (current !== findLatest.current) return;
+          setRemote(null);
+          setFindFailed(e instanceof Error ? e.message : String(e));
+        })
         .finally(() => {
           findBusy.current = false;
           if (current === findLatest.current) setFinding(false);
@@ -602,6 +609,7 @@ export function Launcher({ onClose }: { onClose: () => void }) {
                 )
               );
             })}
+          {!finding && findFailed && <div className="launcher-section">other namespaces: search failed ({findFailed})</div>}
           {!finding && remote?.q === query.trim() && remote.answer.enrolled_unknown.length > 0 && (
             <div className="launcher-section">
               namespaces enrolled through {remote.answer.enrolled_unknown.join(", ")} are unknown; some may be missing

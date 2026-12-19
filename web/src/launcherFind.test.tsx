@@ -155,6 +155,21 @@ describe("the launcher's search of other namespaces", () => {
     expect(location.pathname).toBe("/agents");
   });
 
+  it("says when the search of other namespaces fails outright", async () => {
+    render(
+      <Board info={FIND}>
+        <Launcher onClose={() => {}} />
+      </Board>,
+    );
+    await act(async () => {});
+    await typeAndFind("benign-recurring");
+    await act(async () => api.take("find").reject(new Error("too many queries waiting")));
+    expect(screen.getByText("other namespaces: search failed (too many queries waiting)")).toBeTruthy();
+    // A new query clears it.
+    fireEvent.change(input(), { target: { value: "benign-recurring latch" } });
+    expect(screen.queryByText(/search failed/)).toBeNull();
+  });
+
   it("asks nothing of other namespaces with My agents on, for short queries, or without find.v1", async () => {
     const { unmount } = render(
       <Board info={FIND}>

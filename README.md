@@ -431,7 +431,7 @@ more characters and My agents off, the launcher also asks every namespace
 enrolled through Hub (Find, D130), a moment after you stop typing, and lists
 their matches last under "other namespaces", with a line for each namespace
 that was offline, doesn't share search, didn't answer in time or may have
-more. Choosing a message to a Hub group this board can read opens that
+more, or one saying the search failed. Choosing a message to a Hub group this board can read opens that
 group's page; anything else opens in place with the records around it. The
 launcher is 75% of the window's width. Enter opens the selected result; Esc, a click
 outside or `Cmd-K` again closes it and puts focus back where it was,
