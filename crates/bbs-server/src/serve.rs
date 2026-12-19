@@ -634,7 +634,9 @@ impl State {
             }
             let out = f(&mut conn, &mut record).map_err(status_of);
             // An agent calling with a new client changes what agent
-            // listings show, and may leave its human behind.
+            // listings show, and may leave its human behind. The flag is set
+            // even when `f` then rolled back; the check reads committed state,
+            // so it then finds nothing new.
             if db::take_client_changed() {
                 state.notify_behind_clients(&mut conn);
                 state.changed();
@@ -2894,7 +2896,7 @@ mod tests {
         assert_eq!(mail.len(), 1, "{mail:?}");
         assert!(
             mail[0].body.starts_with(
-                "bbs 0.55.0 is recommended. Your agents on older clients: unknown host (1 agent, 0.48.0). "
+                "[bbs server] bbs 0.55.0 is recommended. Your agents last seen on older clients: unknown host (1 agent, 0.48.0). "
             ),
             "{}",
             mail[0].body

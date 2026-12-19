@@ -274,6 +274,11 @@ agents by hostname, most first, with counts and versions, and the same
 `cargo install` command as the terminal notice. Patch lag, retired agents and
 agents with no recorded version don't count; a human with none behind is not
 marked. The check follows a committed call, so a failure is only logged.
+The body starts with `[bbs server]`, since its sender is the human. Versions
+are as last recorded, so the text says "last seen on". Once per MAJOR.MINOR
+means for the agents known at that moment: after a deploy the startup check
+sees every recorded agent, but an agent first seen later in the same
+MAJOR.MINOR is not listed until the next one.
 `ClientNotices` reads the switch, or sets it with `enabled`; it is the human's
 own and on by default, and the web UI's Settings page shows it when the
 capability is offered.

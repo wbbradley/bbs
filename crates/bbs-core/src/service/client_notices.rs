@@ -145,7 +145,7 @@ fn notice(recommended: &Version, hosts: BTreeMap<String, (usize, BTreeSet<Versio
         })
         .collect();
     format!(
-        "bbs {recommended} is recommended. Your agents on older clients: {}. On each machine: cargo install --locked bbs-cli --version '~{recommended}' && bbs setup, then restart headless runners. Turn these notices off in Settings.",
+        "[bbs server] bbs {recommended} is recommended. Your agents last seen on older clients: {}. On each machine: cargo install --locked bbs-cli --version '~{recommended}' && bbs setup, then restart headless runners. Turn these notices off in Settings.",
         hosts.join(", ")
     )
 }
@@ -243,7 +243,7 @@ mod tests {
         assert_eq!(
             b.mail("chad"),
             [
-                "bbs 0.55.0 is recommended. Your agents on older clients: WORKHORSE1 (3 agents, 0.48.0), mini.local (2 agents, 0.47.2, 0.48.0), agents-01 (1 agent, 0.48.0). On each machine: cargo install --locked bbs-cli --version '~0.55.0' && bbs setup, then restart headless runners. Turn these notices off in Settings."
+                "[bbs server] bbs 0.55.0 is recommended. Your agents last seen on older clients: WORKHORSE1 (3 agents, 0.48.0), mini.local (2 agents, 0.47.2, 0.48.0), agents-01 (1 agent, 0.48.0). On each machine: cargo install --locked bbs-cli --version '~0.55.0' && bbs setup, then restart headless runners. Turn these notices off in Settings."
             ]
         );
         // (e) A human with no agents behind gets nothing.
