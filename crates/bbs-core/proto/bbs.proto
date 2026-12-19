@@ -166,6 +166,11 @@ service Bbs {
   // preparation neither notifies it nor waits for it, and names it instead.
   // Its mail is otherwise unaffected, and it is not told.
   rpc SetSendOnly(SetSendOnlyRequest) returns (SetSendOnlyResponse);
+  // Client notices (client-notices.v1): whether the server sends the calling
+  // human a direct message, once per recommended client MAJOR.MINOR, naming
+  // their agents on older clients. On by default. An absent `enabled` reads
+  // the setting; a value sets it. Humans only.
+  rpc ClientNotices(ClientNoticesRequest) returns (ClientNoticesResponse);
 
   // Hub federation (remote-directory.v1): list or look up the entities
   // another namespace's home publishes, asked through the integration that
@@ -318,6 +323,13 @@ message SetSendOnlyResponse {
   string agent = 1;  // canonical name
   bool send_only = 2;
   bool changed = 3;  // false: it already was (or wasn't) send-only
+}
+
+message ClientNoticesRequest {
+  optional bool enabled = 1;  // absent: leave the setting as it is
+}
+message ClientNoticesResponse {
+  bool enabled = 1;
 }
 
 enum BlockerStatus {

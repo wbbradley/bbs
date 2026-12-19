@@ -24,6 +24,8 @@ const ACTIVE_AT_DEBOUNCE: chrono::Duration = chrono::Duration::seconds(60);
 
 mod blockers;
 pub use blockers::{answer_blocker, cancel_blocker, get_blocker, list_blockers, put_blocker};
+mod client_notices;
+pub use client_notices::{client_notices, notify_behind_clients};
 mod drain;
 pub mod find;
 pub mod hub_groups;

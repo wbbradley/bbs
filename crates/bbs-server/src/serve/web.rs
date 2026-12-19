@@ -669,6 +669,7 @@ async fn rpc(
     let result = dispatch! {
         "whoami" => whoami,
         "agent_drain" => agent_drain,
+        "client_notices" => client_notices,
         "list_agents" => list_agents,
         "retire" => retire,
         "set_focus" => set_focus,

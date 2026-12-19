@@ -57,6 +57,7 @@ pub const CAPABILITIES: &[&str] = &[
     "send-request-key.v1",
     "group-read.v1",
     "hub-group-mentions.v1",
+    "client-notices.v1",
 ];
 /// The most bytes of capability names a ServerInfo may list, together.
 const MAX_CAPABILITY_BYTES: usize = 8192;
@@ -103,6 +104,11 @@ impl Policy {
     pub fn without(mut self, capability: &'static str) -> Self {
         self.withheld.push(capability);
         self
+    }
+
+    /// The client release this server recommends, if any.
+    pub fn recommended(&self) -> Option<&Version> {
+        self.recommended.as_ref()
     }
 
     fn offers(&self, capability: &str) -> bool {

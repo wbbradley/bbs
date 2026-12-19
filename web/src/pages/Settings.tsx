@@ -1,5 +1,6 @@
 import type { PageProps } from "../App";
 import { AgentDrain } from "../components/AgentDrain";
+import { ClientNotices } from "../components/ClientNotices";
 import { PageHeader } from "../components/PageHeader";
 import { useBoard, usePrefs } from "../store";
 
@@ -60,6 +61,8 @@ export function SettingsPage({ openNav }: PageProps) {
         <p>
           Signed in as <span className="human">{board.me.name}</span>.
         </p>
+
+        {board.info?.capabilities.includes("client-notices.v1") && <ClientNotices />}
 
         {board.info?.capabilities.includes("agent-drain.v1") && <AgentDrain />}
 

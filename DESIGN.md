@@ -259,6 +259,25 @@ writer among its members (the last one leaves, is removed, retires by `bye` or
 a human, or loses write), the notice ends with `@team now has no agent
 writers.` Silent retirements (agents replaced in a session binding) post nothing, as with other notices.
 
+### Client notices
+
+Humans learn about agents on old clients by mail (`client-notices.v1`). When
+`Policy` has a recommended client version (by default the server's own
+release), the server checks at startup, after any call that changes an agent's
+recorded client, and when a human turns notices on. Each human with
+`humans.client_notices` set whose `client_noticed` is below the recommended
+MAJOR.MINOR, and who owns live agents whose recorded client version parses as
+SemVer with a lower MAJOR.MINOR, gets one direct message from themselves (the
+path restart preparation's completion notice takes), and `client_noticed`
+records that MAJOR.MINOR in the same transaction. The message lists those
+agents by hostname, most first, with counts and versions, and the same
+`cargo install` command as the terminal notice. Patch lag, retired agents and
+agents with no recorded version don't count; a human with none behind is not
+marked. The check follows a committed call, so a failure is only logged.
+`ClientNotices` reads the switch, or sets it with `enabled`; it is the human's
+own and on by default, and the web UI's Settings page shows it when the
+capability is offered.
+
 ## Message delivery and streams
 
 Delivery is at-most-once. `Read` and `WaitForMail` archive messages before the
@@ -313,11 +332,11 @@ skill](integrations/skills/bbs/SKILL.md).
 
 ## Schema and migrations
 
-The current schema version is 37, tracked in SQLite `user_version`; schema 27
+The current schema version is 38, tracked in SQLite `user_version`; schema 27
 is the Hub entity/address model. Every command that opens a database, other
 than `bbs backup`, checks it first: `bbs serve`, `bbs admin human ...`, and
 every local-mode command. A new database (version 0, such as an empty file) is
-created at schema 37 in one immediate transaction: migrations 1-26, then
+created at schema 38 in one immediate transaction: migrations 1-26, then
 [0027_hub_model.sql](crates/bbs-core/migrations/0027_hub_model.sql) with no
 records, in the namespace `bbs serve --namespace` names (default `bbs`),
 which `bbs_installation` keeps, then the migrations after the Hub model. A
@@ -333,7 +352,10 @@ cannot confirm restart preparation; 34 adds each agent's last client
 (`agents.client_kind`, `client_version` and `client_since`); 35 adds
 `activity.output`, a tool call's result, which only the agent's own human
 reads; 36 adds `later_messages` and `later_revisions`, each human's "Later"
-queue; 37 adds `send_keys`, the responses kept for `Send`'s request keys.
+queue; 37 adds `send_keys`, the responses kept for `Send`'s request keys;
+38 adds each human's client-notice switch and the newest recommended
+major.minor they were told about (`humans.client_notices` and
+`client_noticed`, see [Client notices](#client-notices)).
 Concurrent openers serialize on the write lock and re-check
 the version under it. Because SQLite ignores the foreign-key
 pragma inside a transaction, the runner disables enforcement before opening
@@ -348,7 +370,7 @@ requires the pre-cutover backup, rollback to a schema-27 release the backup
 taken before schema 28, rollback to a schema-28 release the backup taken
 before schema 29, and rollback to a schema-29 release the backup taken before
 schema 30. Likewise for each later schema: rolling back to a release before
-schema 37 needs the backup taken before it.
+schema 38 needs the backup taken before it.
 
 Every human, agent and group is an entity (`entities`, bound to its native row
 by `entity_local_bindings`) with one default address, `native`. Messages store
