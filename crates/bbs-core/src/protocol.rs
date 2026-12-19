@@ -337,9 +337,14 @@ pub fn client_metadata(metadata: &mut MetadataMap, capabilities: &[&str]) {
     }
 }
 
-/// The first release of `version`'s MAJOR.MINOR line.
+/// The first release of `version`'s MAJOR.MINOR line. A pre-release is
+/// kept as it is, since that line has no release yet.
 fn minor_line(version: &Version) -> Version {
-    Version::new(version.major, version.minor, 0)
+    if version.pre.is_empty() {
+        Version::new(version.major, version.minor, 0)
+    } else {
+        version.clone()
+    }
 }
 
 /// Whether `err` says this client and the server cannot work together: a
