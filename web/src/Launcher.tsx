@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { rpc } from "./api";
 import { BlockerStatus, Kind, type Blocker, type Message, type SearchHit } from "./types";
 import { statusName } from "./components/BlockerBody";
@@ -9,17 +9,102 @@ import { seedFound } from "./useMessages";
 import { findTerm, highlights, matchesText, scoreName, terms } from "./search";
 import { ago, isRemoteName, same, senderName } from "./util";
 import { MicButton } from "./components/Dictation";
+import { Outcome } from "./pages/HubGroups";
 
 interface Result {
   key: string;
   kind: string;
   label: ReactNode;
   detail?: ReactNode;
+  /** Shown under the item, such as a found record's context. */
+  extra?: ReactNode;
+  /** A heading shown before the first item of its section. */
+  section?: string;
   go: () => void;
 }
 
 /** The most message hits the server sends for one query, newest first. */
 const MESSAGE_LIMIT = 30;
+
+/** A record another namespace found (D130), as the server decodes it. */
+interface FindParty {
+  namespace: string;
+  entity_id: string;
+  label: string;
+}
+interface FindRecord {
+  type: string;
+  recorded_at_unix_micros: number;
+  author: FindParty | null;
+  recipient: FindParty | null;
+  via: FindParty | null;
+  native_id: string;
+  message_namespace: string;
+  message_id: string;
+  note: string;
+  text: string;
+  offset_bytes: number;
+  original_bytes: number;
+  cursor: string;
+}
+interface FindNamespace {
+  namespace: string;
+  outcome: number;
+  error_code: string;
+  detail: string;
+  hits: FindRecord[];
+  more: boolean;
+}
+interface FindAnswer {
+  namespaces: FindNamespace[];
+  enrolled_unknown: string[];
+}
+interface ContextAnswer {
+  outcome: number;
+  error_code: string;
+  detail: string;
+  records: FindRecord[];
+}
+
+/** Find's limit on terms. */
+const FIND_TERMS = 16;
+/** Past Find's limit of 8 namespaces: not asked. */
+const SKIPPED = 8;
+
+/** Why a namespace's answer isn't simply all its matches, or null. */
+function findNote(n: { outcome: number; error_code: string; detail: string }): string | null {
+  switch (n.outcome) {
+    case Outcome.Complete:
+      return null;
+    case Outcome.More:
+      return "more may match; add terms to narrow";
+    case Outcome.Offline:
+      return "offline";
+    case Outcome.Unsupported:
+      return "doesn't support search";
+    case Outcome.NotExposed:
+      return "doesn't share search";
+    case Outcome.TimedOut:
+      return "didn't answer in time";
+    case SKIPPED:
+      return "not asked: past the limit of 8 namespaces";
+    default:
+      return `error: ${n.error_code}${n.detail ? ` (${n.detail})` : ""}`;
+  }
+}
+
+const who = (p: FindParty | null) => (p ? (p.entity_id ? `${p.entity_id}@${p.namespace}` : p.label) : "");
+const isoOf = (micros: number) => new Date(micros / 1000).toISOString();
+const utf8 = new TextEncoder();
+/** A record's text, marked where Find cut it. */
+function excerpt(r: FindRecord): string {
+  const cut = r.offset_bytes + utf8.encode(r.text).length < r.original_bytes;
+  return `${r.offset_bytes > 0 ? "…" : ""}${r.text}${cut ? "…" : ""}`;
+}
+const sameRecord = (a: FindRecord, b: FindRecord) =>
+  (!!a.message_id && a.message_id === b.message_id && a.message_namespace === b.message_namespace) ||
+  (!!a.native_id && a.native_id === b.native_id && a.type === b.type) ||
+  (!!a.cursor && a.cursor === b.cursor);
 
 const PAGES = [
   { name: "Agents", path: paths.agents },
@@ -65,7 +150,8 @@ function messagePath(m: Message): string {
 
 /**
  * Jump anywhere: pages, agents (by name or status), groups and your notes match as
- * you type; messages come from the server's search of the whole board.
+ * you type; messages come from the server's search of the whole board, and
+ * other namespaces' records from Find (D130).
  */
 export function Launcher({ onClose }: { onClose: () => void }) {
   const board = useBoard();
@@ -155,6 +241,59 @@ export function Launcher({ onClose }: { onClose: () => void }) {
       waiting.current = null;
     };
   }, [query, searchable, blockerSearch, mine]);
+
+  // Other namespaces, through Find: a little after typing stops, one search
+  // at a time, as for this board's. Not with "My agents", which is this
+  // board's scope.
+  const findable = board.has("find.v1");
+  const [remote, setRemote] = useState<{ q: string; answer: FindAnswer } | null>(null);
+  const [finding, setFinding] = useState(false);
+  // Why the newest Find failed outright, when it did.
+  const [findFailed, setFindFailed] = useState<string | null>(null);
+  const findLatest = useRef(0);
+  const findBusy = useRef(false);
+  const findWaiting = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const q = query.trim();
+    const current = ++findLatest.current;
+    findWaiting.current = null;
+    setFindFailed(null);
+    if (q.length < 3 || mine || !findable) {
+      setRemote(null);
+      setFinding(false);
+      return;
+    }
+    setFinding(true);
+    const run = () => {
+      findBusy.current = true;
+      rpc<FindAnswer>("find", { terms: terms(q).slice(0, FIND_TERMS) })
+        .then((answer) => current === findLatest.current && setRemote({ q, answer }))
+        .catch((e) => {
+          if (current !== findLatest.current) return;
+          setRemote(null);
+          setFindFailed(e instanceof Error ? e.message : String(e));
+        })
+        .finally(() => {
+          findBusy.current = false;
+          if (current === findLatest.current) setFinding(false);
+          const next = findWaiting.current;
+          findWaiting.current = null;
+          next?.();
+        });
+    };
+    const t = window.setTimeout(() => {
+      if (findBusy.current) findWaiting.current = run;
+      else run();
+    }, 500);
+    return () => {
+      window.clearTimeout(t);
+      findWaiting.current = null;
+    };
+  }, [query, mine, findable]);
+
+  // The found record opened in place, with the records around it.
+  const [open, setOpen] = useState<{ key: string; records: FindRecord[] | null; note: string | null } | null>(null);
+  useEffect(() => setOpen(null), [query, mine]);
 
   const results = useMemo<Result[]>(() => {
     const q = query.trim();
@@ -294,8 +433,83 @@ export function Launcher({ onClose }: { onClose: () => void }) {
         },
       });
     }
+    // Until the newest Find answers, an older one's hits show only where
+    // they still match every term.
+    const currentFind = remote?.q === q;
+    for (const n of remote?.answer.namespaces ?? []) {
+      n.hits.forEach((h, i) => {
+        if (!currentFind && !matchesText(h.text, ts)) return;
+        const key = `f:${n.namespace}:${h.cursor || h.message_id || i}`;
+        const line = h.text.split("\n").find((l) => ts.some((t) => findTerm(l, t) >= 0)) ?? h.text;
+        const shown = open?.key === key ? open : null;
+        // Around this record, or just itself when it has no context.
+        const toggle = () => {
+          if (open?.key === key) return setOpen(null);
+          if (!h.cursor) return setOpen({ key, records: [h], note: null });
+          setOpen({ key, records: null, note: null });
+          rpc<ContextAnswer>("find_context", { namespace: n.namespace, cursor: h.cursor, page_size: 5 })
+            .then((a) =>
+              setOpen((o) =>
+                o?.key === key ? { key, records: a.records.length ? a.records : [h], note: findNote(a) } : o,
+              ),
+            )
+            .catch((e) =>
+              setOpen((o) => (o?.key === key ? { key, records: [h], note: e instanceof Error ? e.message : String(e) } : o)),
+            );
+        };
+        // A message to a Hub group opens the group's page; anything else,
+        // or a group this board can't read, opens in place.
+        const choose = () => {
+          const g = h.recipient;
+          if (!h.type.endsWith(".message") || !g?.entity_id || open?.key === key) return toggle();
+          rpc<{ outcome: number; group: unknown }>("hub_group", { group: { namespace: g.namespace, entity_id: g.entity_id } })
+            .then((r) =>
+              r.group && (r.outcome === Outcome.Complete || r.outcome === Outcome.More)
+                ? go(paths.hubGroup(g.namespace, g.entity_id))()
+                : toggle(),
+            )
+            .catch(toggle);
+        };
+        found.push({
+          key,
+          kind: ago(isoOf(h.recorded_at_unix_micros)).replace(" ago", ""),
+          section: "other namespaces",
+          label: (
+            <span>
+              <span className="remote">{who(h.author)}</span>
+              {h.recipient && (
+                <>
+                  <span className="faint"> → </span>
+                  <span className="remote">{who(h.recipient)}</span>
+                </>
+              )}
+              {h.note && <span className="faint"> {h.note}</span>}
+            </span>
+          ),
+          detail: <Hit text={line.trim().slice(0, 200)} terms={ts} />,
+          extra: shown && (
+            <div className="launcher-context">
+              {shown.records === null && <div className="faint">Reading around it…</div>}
+              {shown.note && <div className="faint">{shown.note}</div>}
+              {shown.records?.map((r, j) => (
+                <div key={j} className={sameRecord(r, h) ? "record hit" : "record"}>
+                  <div className="faint">
+                    {who(r.author)}
+                    {r.recipient && ` → ${who(r.recipient)}`} · {ago(isoOf(r.recorded_at_unix_micros))}
+                  </div>
+                  <div className="body">
+                    <Hit text={excerpt(r)} terms={ts} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ),
+          go: choose,
+        });
+      });
+    }
     return found;
-  }, [query, board, hits, blockerHits, hitsFor, onClose, before, mine]);
+  }, [query, board, hits, blockerHits, hitsFor, onClose, before, mine, remote, open]);
 
   useEffect(() => setSel(0), [query, mine]);
   useEffect(() => {
@@ -356,25 +570,49 @@ export function Launcher({ onClose }: { onClose: () => void }) {
         <div className="launcher-results" ref={list}>
           {results.length === 0 && (
             <div className="empty" style={{ padding: 20 }}>
-              {searching ? "Searching…" : "No matches."}
+              {searching || finding ? "Searching…" : "No matches."}
             </div>
           )}
           {results.map((r, i) => (
-            <div
-              key={r.key}
-              className={`launcher-item${i === sel ? " sel" : ""}`}
-              onMouseEnter={() => setSel(i)}
-              onClick={r.go}
-            >
-              <span className="kind">{r.kind}</span>
-              {r.label}
-              {r.detail && <span className="text">{r.detail}</span>}
-            </div>
+            <Fragment key={r.key}>
+              {r.section && r.section !== results[i - 1]?.section && (
+                <div className="launcher-section">{r.section}</div>
+              )}
+              <div
+                className={`launcher-item${i === sel ? " sel" : ""}`}
+                onMouseEnter={() => setSel(i)}
+                onClick={r.go}
+              >
+                <span className="kind">{r.kind}</span>
+                {r.label}
+                {r.detail && <span className="text">{r.detail}</span>}
+              </div>
+              {r.extra}
+            </Fragment>
           ))}
           {searching && results.length > 0 && <div className="launcher-section">searching messages…</div>}
           {!searching && more && hitsFor === `${mine}|${query.trim()}` && (
             <div className="launcher-section">
               the {MESSAGE_LIMIT} newest matching messages; add terms to narrow
+            </div>
+          )}
+          {finding && results.length > 0 && <div className="launcher-section">searching other namespaces…</div>}
+          {!finding &&
+            remote?.q === query.trim() &&
+            remote.answer.namespaces.map((n) => {
+              const note = findNote(n);
+              return (
+                note && (
+                  <div key={n.namespace} className="launcher-section">
+                    {n.namespace}: {note}
+                  </div>
+                )
+              );
+            })}
+          {!finding && findFailed && <div className="launcher-section">other namespaces: search failed ({findFailed})</div>}
+          {!finding && remote?.q === query.trim() && remote.answer.enrolled_unknown.length > 0 && (
+            <div className="launcher-section">
+              namespaces enrolled through {remote.answer.enrolled_unknown.join(", ")} are unknown; some may be missing
             </div>
           )}
         </div>

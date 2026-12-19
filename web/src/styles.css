@@ -1137,6 +1137,22 @@ table.list .status {
   padding: 8px 10px 2px;
   text-transform: uppercase;
 }
+.launcher-context {
+  margin: 0 10px 6px calc(4.5em + 20px);
+  font-size: 12px;
+}
+.launcher-context .record {
+  padding: 4px 8px;
+  border-left: 2px solid var(--border);
+}
+.launcher-context .record.hit {
+  border-left-color: var(--orange);
+}
+.launcher-context .body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
 mark {
   background: none;
   color: var(--orange);

@@ -8,6 +8,19 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- The web launcher (`Cmd-K`) searches other namespaces too. With a query of
+  3 or more characters and My agents off, it asks every namespace enrolled
+  through Hub with Find (D130), half a second after typing stops, and lists
+  their matches last under "other namespaces", with a line for each
+  namespace that was offline, doesn't share search, didn't answer in time or
+  may have more, or one saying the search failed. Choosing a message to a Hub group this board can read opens
+  the group's page; anything else opens in place with the records around
+  it. The web API offers `find` (enrolled namespaces only, decoded for the
+  page) and `find_context`. `FindRequest.others` leaves this installation's
+  namespace out of a default find.
+
 ## 0.54.1 - 2026-12-19
 
 ### Added

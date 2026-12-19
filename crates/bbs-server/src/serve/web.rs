@@ -38,6 +38,8 @@ use crate::proto::bbs_server::Bbs;
 use crate::proto::{self, Kind};
 use crate::{protocol, release};
 
+mod find;
+
 mod assets {
     include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
 }
@@ -662,6 +664,9 @@ async fn rpc(
         ($($name:literal => $method:ident),* $(,)?) => {
             match method.as_str() {
                 $($name => call(b, s, peer, |r| server.$method(r)).await,)*
+                // Find's answers are encoded msgproto: decoded for the page.
+                "find" => find_others(b, s, peer, server).await,
+                "find_context" => find_context(b, s, peer, server).await,
                 _ => Err(ApiError::new(StatusCode::NOT_FOUND, format!("unknown rpc {method:?}"))),
             }
         };
@@ -706,6 +711,39 @@ async fn rpc(
         "hub_post_states" => hub_post_states,
     };
     Ok(finish(&app, &id, result))
+}
+
+/// The launcher's search of other namespaces (D130): this board's own
+/// search covers it, so only the enrolled namespaces are asked, unless the
+/// page names some. Their answers, decoded for the page.
+async fn find_others(
+    body: &[u8],
+    session: &Session,
+    peer: SocketAddr,
+    server: &Server,
+) -> Result<Response, ApiError> {
+    let mut req = parse::<proto::FindRequest>(body)?;
+    req.others = true;
+    let resp = server
+        .find(request(req, Some(session), peer)?)
+        .await?
+        .into_inner();
+    Ok(Json(find::answer(&resp)).into_response())
+}
+
+/// The records around one of those hits.
+async fn find_context(
+    body: &[u8],
+    session: &Session,
+    peer: SocketAddr,
+    server: &Server,
+) -> Result<Response, ApiError> {
+    let req = find::context_request(parse::<find::ContextRequest>(body)?)?;
+    let resp = server
+        .find_context(request(req, Some(session), peer)?)
+        .await?
+        .into_inner();
+    Ok(Json(find::context_answer(&resp)).into_response())
 }
 
 /// One watch's snapshots, as JSON, ending after its first failure.
