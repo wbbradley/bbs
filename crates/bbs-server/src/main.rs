@@ -92,7 +92,8 @@ struct Serve {
     /// Reject application calls from older clients (SemVer; protocol checks always apply).
     #[arg(long)]
     minimum_client_version: Option<semver::Version>,
-    /// Advertise an available client release without requiring it (SemVer).
+    /// Advertise an available client release without requiring it (SemVer;
+    /// default: this server's own release, unless the minimum is above it).
     #[arg(long)]
     recommended_client_version: Option<semver::Version>,
     /// The most timers one agent may have.
@@ -147,13 +148,34 @@ async fn run(args: Serve) -> Result<()> {
         &dir,
         args.namespace.as_deref(),
         args.require_human_token,
-        protocol::Policy::new(args.minimum_client_version, args.recommended_client_version)?,
+        protocol::Policy::new(
+            args.minimum_client_version.clone(),
+            recommended(
+                args.recommended_client_version,
+                args.minimum_client_version.as_ref(),
+            ),
+        )?,
         service::TimerLimits {
             max_per_agent: args.max_timers_per_agent,
             min_interval: args.min_timer_interval,
         },
     )
     .await
+}
+
+/// The client release to advertise: the one asked for, else this server's own,
+/// so each deploy recommends its release without a flag to keep current.
+fn recommended(
+    asked: Option<semver::Version>,
+    minimum: Option<&semver::Version>,
+) -> Option<semver::Version> {
+    asked.or_else(|| {
+        let own = semver::Version::parse(release::VERSION).ok()?;
+        match minimum {
+            Some(minimum) if own.cmp_precedence(minimum).is_lt() => None,
+            _ => Some(own),
+        }
+    })
 }
 
 #[tokio::main]
@@ -181,5 +203,21 @@ async fn main() -> ExitCode {
             eprintln!("bbs-server: {err:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recommends_its_own_release_by_default() {
+        let v = |s: &str| semver::Version::parse(s).unwrap();
+        let own = v(release::VERSION);
+        assert_eq!(recommended(None, None), Some(own.clone()));
+        assert_eq!(recommended(None, Some(&own)), Some(own.clone()));
+        assert_eq!(recommended(Some(v("0.1.0")), None), Some(v("0.1.0")));
+        let above = semver::Version::new(own.major, own.minor + 1, 0);
+        assert_eq!(recommended(None, Some(&above)), None);
     }
 }
