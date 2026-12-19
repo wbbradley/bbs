@@ -495,7 +495,11 @@ pub fn plan(
         };
         check(&base, &local)?;
         let names = if req.namespaces.is_empty() {
-            let mut names = vec![local.clone()];
+            let mut names = if req.others {
+                Vec::new()
+            } else {
+                vec![local.clone()]
+            };
             names.extend(enrolled.listed.keys().filter(|n| **n != local).cloned());
             names
         } else {
@@ -820,6 +824,42 @@ mod tests {
             texts(&context_result_of(&c).records),
             ["before", "the #7749 hit", "after"]
         );
+    }
+
+    /// A default find asks this board, then every enrolled namespace;
+    /// `others` leaves this board out.
+    #[test]
+    fn others_leaves_this_board_out_of_a_default_find() {
+        let (mut conn, agent) = board();
+        let enrolled = Enrolled {
+            listed: [("hub".to_string(), "hub-1".to_string())].into(),
+            unlisted: Vec::new(),
+        };
+        let names = |conn: &mut Connection, others: bool| {
+            let req = proto::FindRequest {
+                terms: vec!["#7749".into()],
+                others,
+                ..Default::default()
+            };
+            plan(conn, &agent, &req, &enrolled)
+                .unwrap()
+                .slots
+                .into_iter()
+                .map(|s| s.namespace)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&mut conn, false), ["bbs", "hub"]);
+        assert_eq!(names(&mut conn, true), ["hub"]);
+        // Named namespaces are asked as given, this board's included.
+        let req = proto::FindRequest {
+            namespaces: vec!["bbs".into()],
+            terms: vec!["#7749".into()],
+            others: true,
+            ..Default::default()
+        };
+        let r = find_here(&mut conn, &agent, &req).unwrap();
+        assert_eq!(r.namespaces.len(), 1);
+        assert_eq!(r.namespaces[0].outcome(), proto::FindOutcome::Complete);
     }
 
     /// Participant names resolve as D131 documents: the caller's owner's

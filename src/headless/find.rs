@@ -120,6 +120,7 @@ pub fn request(args: &Value) -> Result<proto::FindRequest> {
         until_unix_micros: time(args, "until", now)?,
         page_size: integer(args, "page_size")?,
         page_token: bytes(args, "page_token")?,
+        others: false,
     })
 }
 

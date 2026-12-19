@@ -240,6 +240,24 @@ fn humans_sign_in_with_their_token_and_use_the_api() {
     assert_eq!(groups.json()["groups"][0]["name"], "core");
     assert_eq!(groups.json()["groups"][0]["description"], "Core work");
 
+    // The launcher's find asks only other namespaces: with none enrolled,
+    // none answer. A context read needs a hit's cursor.
+    let found = server.request(
+        "POST",
+        "/api/rpc/find",
+        &[CSRF, &cookie],
+        r#"{"terms":["core"]}"#,
+    );
+    assert_eq!(found.status, 200, "{}", found.body);
+    assert_eq!(found.json()["namespaces"], serde_json::json!([]));
+    let around = server.request(
+        "POST",
+        "/api/rpc/find_context",
+        &[CSRF, &cookie],
+        r#"{"namespace":"hub","cursor":""}"#,
+    );
+    assert_eq!(around.status, 400, "{}", around.body);
+
     // Service refusals keep their message.
     let refused = server.request(
         "POST",

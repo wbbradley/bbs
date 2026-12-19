@@ -244,6 +244,9 @@ message FindRequest {
   optional int64 until_unix_micros = 5; // exclusive; absent: now
   uint32 page_size = 6;  // per namespace; 0: 10, at most 50. Text: 8 KiB in total, shared evenly
   bytes page_token = 7;  // a namespace's next_page_token; needs exactly that one namespace
+  // With no namespaces given: leave this installation's out and ask only
+  // the enrolled ones, for a caller that searches this board itself.
+  bool others = 8;
 }
 
 message NamespaceFind {
