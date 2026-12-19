@@ -2,7 +2,8 @@
 
 Clients do not update themselves. The only update feature is a notice: when the
 server's recommended client version (`bbs serve --recommended-client-version`,
-by default the server's own release) is newer than the client, a human's command in a terminal ends with one line on
+by default the server's own release) is on a newer MAJOR.MINOR than the client
+(responses advertise that line's `.0` release, so patch releases never prompt), a human's command in a terminal ends with one line on
 stderr naming that version and the `cargo install` command for it. Agents never
 see it, and there is no setting to turn it off.
 

@@ -298,7 +298,9 @@ an optional minimum client version or advertise a recommended version, use
 `bbs serve --minimum-client-version <version> --recommended-client-version <version>`.
 Choose versions your clients actually provide; a minimum above `0.1.0` rejects
 the pinned client below. Without `--recommended-client-version`, the server
-recommends its own release, so each deploy advertises it.
+recommends its own release, so each deploy advertises it. Clients are only
+told to update across a MAJOR.MINOR: responses advertise the recommendation's
+`.0` release, so a patch release never prompts.
 The minimum rejects older or unidentified clients; the recommendation is advisory.
 A client older than the recommendation prints one line to stderr after every
 human command in a terminal, naming the version and the `cargo install` command

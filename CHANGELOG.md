@@ -27,6 +27,12 @@ under the new package version and its publication date.
   release (unless `--minimum-client-version` is above it), so every deploy
   advertises the current client and older clients' humans see the update
   notice without a flag to keep current.
+- The `bbs-recommended-client-version` hint on responses is the
+  recommendation's MAJOR.MINOR.0, so the terminal update notice appears only
+  when a client is a minor (or major) release behind, never for a patch.
+  `ServerInfo` and client notices still name the exact release. Releases with
+  client-facing changes bump the minor version; server-only changes are patch
+  releases.
 
 ## 0.54.0 - 2026-12-17
 
