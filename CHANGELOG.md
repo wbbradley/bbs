@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.55.0 - 2026-12-19
+
 ### Added
 
 - The web launcher (`Cmd-K`) searches other namespaces too. With a query of
