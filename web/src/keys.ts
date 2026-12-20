@@ -14,3 +14,9 @@ export function savesForLater(event: KeyboardEvent): boolean {
     event.keyCode !== 229
   );
 }
+
+/** The later key as this platform names it. */
+export const LATER_KEY =
+  typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
+    ? "⌘-Enter"
+    : "Ctrl-Enter";

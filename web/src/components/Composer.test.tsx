@@ -88,7 +88,7 @@ it("saves for later on ⌘- or Ctrl-Enter when offered, and sends on them otherw
   const later = vi.fn(async () => true);
   render(<Composer draftKey="agent:Mateo" placeholder="reply" onSubmit={submit} onLater={later} />);
   const box = screen.getByPlaceholderText("reply") as HTMLTextAreaElement;
-  expect(screen.getByText(/⌘-Enter saves for later/)).toBeTruthy();
+  expect(screen.getByText(/(⌘|Ctrl)-Enter saves for later/)).toBeTruthy();
   for (const modifier of [{ metaKey: true }, { ctrlKey: true }]) {
     fireEvent.change(box, { target: { value: "after lunch" } });
     await act(async () => { expect(fireEvent.keyDown(box, { key: "Enter", ...modifier })).toBe(false); });

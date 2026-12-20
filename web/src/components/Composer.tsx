@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { loadDraft, saveDraft } from "../util";
-import { savesForLater, sendsOnEnter } from "../keys";
+import { LATER_KEY, savesForLater, sendsOnEnter } from "../keys";
 import { MicButton } from "./Dictation";
 
 /**
@@ -43,7 +43,8 @@ export const Composer = forwardRef<
     const draft = loadDraft(draftKey);
     return draft.trim() ? draft : "";
   });
-  const [sending, setSending] = useState(false);
+  // What is in flight: a send, or a save for later.
+  const [sending, setSending] = useState<"send" | "later" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
 
@@ -68,7 +69,7 @@ export const Composer = forwardRef<
   const submit = async (take: (text: string) => Promise<boolean> = onSubmit) => {
     const body = text;
     if (disabled || !body.trim() || sending) return;
-    setSending(true);
+    setSending(take === onSubmit ? "send" : "later");
     setError(null);
     try {
       if (await take(body)) {
@@ -78,7 +79,7 @@ export const Composer = forwardRef<
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setSending(false);
+      setSending(null);
       area.current?.focus();
     }
   };
@@ -107,13 +108,13 @@ export const Composer = forwardRef<
             }}
           />
           <MicButton target={area} value={text} onChange={setText} disabled={disabled} />
-          <button className="btn primary small" onClick={() => submit()} disabled={disabled || sending || !text.trim()}>
-            {sending ? "Sending…" : "Send"}
+          <button className="btn primary small" onClick={() => submit()} disabled={disabled || sending !== null || !text.trim()}>
+            {sending === "later" ? "Saving…" : sending ? "Sending…" : "Send"}
           </button>
         </div>
         <div className="composer-hint">
           <span className={error ? "error-text" : undefined}>{error ?? hint}</span>
-          <span>Enter sends · {onLater && "⌘-Enter saves for later · "}Shift-Enter new line</span>
+          <span>Enter sends · {onLater && `${LATER_KEY} saves for later · `}Shift-Enter new line</span>
         </div>
       </div>
     </div>

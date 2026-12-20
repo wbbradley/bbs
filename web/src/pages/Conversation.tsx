@@ -280,6 +280,8 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
   const later = useCallback(
     async (text: string) => {
       if (noteId === null) return false;
+      // Commands run as they do on Enter; only messages are saved.
+      if (owned && ["/answer", "/context"].includes(text.trim())) return send(text);
       setNotice(null);
       try {
         await rpc("add_later", { agent_id: noteId, body: text });
@@ -290,7 +292,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
       setNotice(`Saved to Later for ${agent}.`);
       return true;
     },
-    [agent, noteId, board],
+    [agent, noteId, board, owned, send],
   );
 
   const context = contextLabel(side);
