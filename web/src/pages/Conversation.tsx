@@ -276,6 +276,23 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
 
   const noteId = info?.id ?? null;
   const laterCount = noteId === null ? 0 : laterFor(board.later, noteId);
+
+  const later = useCallback(
+    async (text: string) => {
+      if (noteId === null) return false;
+      setNotice(null);
+      try {
+        await rpc("add_later", { agent_id: noteId, body: text });
+      } finally {
+        // Listed again whether it worked or not, as the Later drawer does.
+        board.syncLater();
+      }
+      setNotice(`Saved to Later for ${agent}.`);
+      return true;
+    },
+    [agent, noteId, board],
+  );
+
   const context = contextLabel(side);
   const streamTrouble =
     (feed.state === "retrying" || feed.state === "failed")
@@ -376,6 +393,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
             placeholder={info?.send_only ? `${agent} is send-only` : `Message ${agent}`}
             disabled={(!info && board.agentsLoaded) || !!info?.send_only}
             onSubmit={send}
+            onLater={noteId !== null && board.has("later-queue.v1") ? later : undefined}
             hint={
               notice ??
               (info?.send_only

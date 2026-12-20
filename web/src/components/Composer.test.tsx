@@ -82,3 +82,33 @@ it("hides the scrollbar until max-height caps the box", () => {
     vi.unstubAllGlobals();
   }
 });
+
+it("saves for later on ⌘- or Ctrl-Enter when offered, and sends on them otherwise", async () => {
+  const submit = vi.fn(async () => true);
+  const later = vi.fn(async () => true);
+  render(<Composer draftKey="agent:Mateo" placeholder="reply" onSubmit={submit} onLater={later} />);
+  const box = screen.getByPlaceholderText("reply") as HTMLTextAreaElement;
+  expect(screen.getByText(/⌘-Enter saves for later/)).toBeTruthy();
+  for (const modifier of [{ metaKey: true }, { ctrlKey: true }]) {
+    fireEvent.change(box, { target: { value: "after lunch" } });
+    await act(async () => { expect(fireEvent.keyDown(box, { key: "Enter", ...modifier })).toBe(false); });
+    expect(box.value).toBe("");
+  }
+  expect(later).toHaveBeenCalledTimes(2);
+  expect(later).toHaveBeenCalledWith("after lunch");
+  expect(submit).not.toHaveBeenCalled();
+  // IME entry and Shift stay text.
+  fireEvent.change(box, { target: { value: "x" } });
+  expect(fireEvent.keyDown(box, { key: "Enter", ctrlKey: true, isComposing: true })).toBe(true);
+  expect(fireEvent.keyDown(box, { key: "Enter", metaKey: true, shiftKey: true })).toBe(true);
+  expect(later).toHaveBeenCalledTimes(2);
+  cleanup();
+
+  // Without onLater nothing changes: ⌘-Enter sends, and the hint says nothing of it.
+  render(<Composer draftKey="agent:Ada" placeholder="plain" onSubmit={submit} />);
+  const plain = screen.getByPlaceholderText("plain") as HTMLTextAreaElement;
+  expect(screen.queryByText(/saves for later/)).toBeNull();
+  fireEvent.change(plain, { target: { value: "now" } });
+  await act(async () => { fireEvent.keyDown(plain, { key: "Enter", metaKey: true }); });
+  expect(submit).toHaveBeenCalledExactlyOnceWith("now");
+});
