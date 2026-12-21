@@ -206,7 +206,8 @@ export function useCc(area: RefObject<HTMLTextAreaElement | null>, setText: (tex
   };
 
   const key = (e: KeyboardEvent) => {
-    if (!offered || offered.length === 0) return false;
+    // Enter that confirms an input method's word is the method's.
+    if (!offered || offered.length === 0 || e.nativeEvent.isComposing) return false;
     switch (e.key) {
       case "ArrowDown":
         setActive((i) => (i + 1) % offered.length);
