@@ -3,7 +3,7 @@
 // agents come from its list (groups are left out: a group is sent to, never
 // cc'd); a name at another installation, `NAME@NAMESPACE`, is looked up in
 // that installation's directory before anything is sent.
-import { useCallback, useRef, useState, type RefObject } from "react";
+import { useCallback, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { rpc } from "../api";
 import type { Agent, Human } from "../types";
 
@@ -38,8 +38,6 @@ interface RemoteEntity {
 const REMOTE = /^([^@\s]+)@([^@\s]+)$/;
 /** `@NAME` or `@NAME@NAMESPACE` being typed just before the caret. */
 const TYPING = /(?:^|\s)@([^\s@]*(?:@[^\s@]*)?)$/;
-/** `@NAME@NAMESPACE` written anywhere in a body. */
-const WRITTEN = /(?:^|\s)@([^\s@]+@[^\s@]*[^\s@.,;:!?)])/g;
 
 /** This BBS's humans and live agents, as cc names them. */
 export function people(humans: Human[], agents: Agent[]): Person[] {
@@ -60,7 +58,7 @@ export function options(all: Person[], query: string): CcOption[] {
     .map((person) => ({ person }));
   const remote = REMOTE.exec(query);
   if (remote && !all.some((p) => p.address.toLowerCase() === q)) {
-    here.push({ remote: { alias: remote[1], namespace: remote[2] } });
+    here.push({ remote: { alias: remote[1], namespace: remote[2].toLowerCase() } });
   }
   return here;
 }
@@ -91,18 +89,28 @@ export interface Cc {
   chips: CcChip[];
   query: string | null;
   offered: CcOption[] | null;
+  /** The offered entry Enter or Tab takes. */
+  active: number;
   /** After the text changed: what `@` before the caret asks for. */
   edit: (text: string, caret: number) => void;
+  /**
+   * A key in the text box while the list is open: arrows move, Enter or
+   * Tab take the entry, Escape closes it. True when the key was the
+   * list's, so the box must not act on it (Enter does not send).
+   */
+  key: (e: KeyboardEvent) => boolean;
+  /** Close the list, as when the box loses focus. */
+  close: () => void;
   /** Take an option: the text with the `@query` completed. */
   choose: (o: CcOption) => void;
   remove: (label: string) => void;
   retry: (label: string) => void;
   /**
-   * Before sending `body`: add the `@NAME@NAMESPACE` names it holds, check
-   * every remote name, and give the addresses to send, or null when any
-   * could not be checked (nothing should be sent then).
+   * Before sending: check every remote name picked, and give the addresses
+   * to send, or null when any could not be checked (nothing should be sent
+   * then). Only picks are cc: the text is never read for names.
    */
-  settle: (body: string) => Promise<string[] | null>;
+  settle: () => Promise<string[] | null>;
   clear: () => void;
   /** Start over with these addresses as the cc. */
   set: (addresses: string[]) => void;
@@ -115,10 +123,9 @@ export function useCc(area: RefObject<HTMLTextAreaElement | null>, setText: (tex
   const [query, setQuery] = useState<string | null>(null);
   const [all, setAll] = useState<Person[] | null>(null);
   const loading = useRef<Promise<Person[]> | null>(null);
+  const [active, setActive] = useState(0);
   // Checks under way, by label, so a send waits on them rather than asking again.
   const checks = useRef(new Map<string, Promise<void>>());
-  // Names removed by hand, which the text written does not add back.
-  const removed = useRef(new Set<string>());
 
   const setChips = useCallback((f: (old: CcChip[]) => CcChip[]) => {
     current.current = f(current.current);
@@ -142,15 +149,23 @@ export function useCc(area: RefObject<HTMLTextAreaElement | null>, setText: (tex
   const check = useCallback(
     (label: string, remote: { alias: string; namespace: string }) => {
       setChips((old) => old.map((c) => (c.label === label ? { ...c, state: "checking", error: undefined } : c)));
-      const done = (async () => {
+      // Only this check's own entry is removed when it ends: a later check
+      // of the same label may have replaced it.
+      let done: Promise<void> | undefined = undefined;
+      done = (async () => {
         let next: Partial<CcChip>;
         try {
           next = { address: await lookUp(remote.alias, remote.namespace), state: "ok" };
         } catch (e) {
           next = { state: "failed", error: e instanceof Error ? e.message : String(e) };
         }
-        checks.current.delete(label);
-        setChips((old) => old.map((c) => (c.label === label ? { ...c, ...next } : c)));
+        if (checks.current.get(label) === done) checks.current.delete(label);
+        // A name that turns out to be a cc already listed goes once.
+        setChips((old) =>
+          old.some((c) => c.label !== label && next.address && c.address === next.address)
+            ? old.filter((c) => c.label !== label)
+            : old.map((c) => (c.label === label ? { ...c, ...next } : c)),
+        );
       })();
       checks.current.set(label, done);
       return done;
@@ -161,7 +176,7 @@ export function useCc(area: RefObject<HTMLTextAreaElement | null>, setText: (tex
   const add = useCallback(
     (chip: CcChip) => {
       const key = chip.label.toLowerCase();
-      if (current.current.some((c) => c.label.toLowerCase() === key)) return false;
+      if (current.current.some((c) => c.label.toLowerCase() === key || (chip.address && c.address === chip.address))) return false;
       setChips((old) => [...old, chip]);
       return true;
     },
@@ -171,8 +186,11 @@ export function useCc(area: RefObject<HTMLTextAreaElement | null>, setText: (tex
   const edit = (text: string, caret: number) => {
     const at = TYPING.exec(text.slice(0, caret));
     setQuery(at ? at[1] : null);
+    setActive(0);
     if (at) void load();
   };
+
+  const offered = query === null || all === null ? null : options(all, query);
 
   const choose = (o: CcOption) => {
     const box = area.current;
@@ -182,14 +200,38 @@ export function useCc(area: RefObject<HTMLTextAreaElement | null>, setText: (tex
     const before = text.slice(0, caret).replace(/@[^\s@]*(?:@[^\s@]*)?$/, `@${label} `);
     setText(before + text.slice(caret));
     setQuery(null);
-    removed.current.delete(("person" in o ? o.person.address : label).toLowerCase());
     if ("person" in o) add({ label: o.person.address, state: "ok", address: o.person.address });
     else if (add({ label, remote: o.remote, state: "checking" })) void check(label, o.remote);
     box?.focus();
   };
 
+  const key = (e: KeyboardEvent) => {
+    if (!offered || offered.length === 0) return false;
+    switch (e.key) {
+      case "ArrowDown":
+        setActive((i) => (i + 1) % offered.length);
+        break;
+      case "ArrowUp":
+        setActive((i) => (i + offered.length - 1) % offered.length);
+        break;
+      case "Enter":
+      case "Tab":
+        if (e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return false;
+        choose(offered[Math.min(active, offered.length - 1)]);
+        break;
+      case "Escape":
+        setQuery(null);
+        break;
+      default:
+        return false;
+    }
+    e.preventDefault();
+    return true;
+  };
+
+  const close = () => setQuery(null);
+
   const remove = (label: string) => {
-    removed.current.add(label.toLowerCase());
     setChips((old) => old.filter((c) => c.label !== label));
   };
 
@@ -198,21 +240,7 @@ export function useCc(area: RefObject<HTMLTextAreaElement | null>, setText: (tex
     if (c?.remote) void check(label, c.remote);
   };
 
-  const settle = async (body: string) => {
-    const written = [...body.matchAll(WRITTEN)].map((m) => m[1]);
-    if (written.length > 0) {
-      const here = all ?? (await load());
-      for (const name of written) {
-        if (removed.current.has(name.toLowerCase())) continue;
-        const local = here.find((p) => p.address.toLowerCase() === name.toLowerCase());
-        if (local) {
-          add({ label: local.address, address: local.address, state: "ok" });
-          continue;
-        }
-        const [, alias, namespace] = REMOTE.exec(name)!;
-        add({ label: name, remote: { alias, namespace }, state: "checking" });
-      }
-    }
+  const settle = async () => {
     await Promise.all(
       current.current
         .filter((c) => c.state !== "ok" && c.remote)
@@ -224,7 +252,6 @@ export function useCc(area: RefObject<HTMLTextAreaElement | null>, setText: (tex
   };
 
   const clear = () => {
-    removed.current.clear();
     setChips(() => []);
     setQuery(null);
   };
@@ -235,8 +262,11 @@ export function useCc(area: RefObject<HTMLTextAreaElement | null>, setText: (tex
     set,
     chips,
     query,
-    offered: query === null || all === null ? null : options(all, query),
+    offered,
+    active,
     edit,
+    key,
+    close,
     choose,
     remove,
     retry,
@@ -251,17 +281,31 @@ export function CcField({ cc, disabled }: { cc: Cc; disabled?: boolean }) {
     <>
       {cc.offered !== null && cc.offered.length > 0 && (
         <ul className="cc-options" role="listbox" aria-label="Cc someone">
-          {cc.offered.map((o) =>
+          {cc.offered.map((o, i) =>
             "person" in o ? (
               <li key={`p:${o.person.address}`}>
-                <button className="link" role="option" aria-selected={false} onClick={() => cc.choose(o)}>
+                <button
+                  className={`link${i === cc.active ? " active" : ""}`}
+                  role="option"
+                  aria-selected={i === cc.active}
+                  disabled={disabled}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => cc.choose(o)}
+                >
                   {o.person.label}
                 </button>
                 <span className="faint"> · {o.person.detail}</span>
               </li>
             ) : (
               <li key={`r:${o.remote.alias}@${o.remote.namespace}`}>
-                <button className="link" role="option" aria-selected={false} onClick={() => cc.choose(o)}>
+                <button
+                  className={`link${i === cc.active ? " active" : ""}`}
+                  role="option"
+                  aria-selected={i === cc.active}
+                  disabled={disabled}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => cc.choose(o)}
+                >
                   {o.remote.alias}@{o.remote.namespace}
                 </button>
                 <span className="faint"> · look up in {o.remote.namespace}'s directory</span>

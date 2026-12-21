@@ -85,8 +85,12 @@ describe("the cc picker", () => {
   it("refuses a group, and holds the send when a name could not be checked until retried or removed", async () => {
     api.auto.set("list_agents", () => LISTED);
     const { submit, box } = composer();
-    // Written without a pick: still checked before sending.
+    type(box, "hi @ops@hub");
+    await flush();
+    fireEvent.click(offered().getByRole("option", { name: "ops@hub" }));
     type(box, "hi @ops@hub and @bob@work");
+    await flush();
+    fireEvent.click(offered().getByRole("option", { name: "bob@work" }));
     fireEvent.keyDown(box, { key: "Enter" });
     await flush();
     const asks = [api.take("remote_directory"), api.take("remote_directory")];
@@ -102,7 +106,7 @@ describe("the cc picker", () => {
     expect(submit).not.toHaveBeenCalled();
     expect(screen.getByText(/cc_group: ops@hub is a group/)).toBeTruthy();
     expect(screen.getByText(/Could not check that name, bob@work: the relay is unavailable\. Nothing was sent/)).toBeTruthy();
-    expect(box.value).toBe("hi @ops@hub and @bob@work");
+    expect(box.value).toBe("hi @ops@hub and @bob@work ");
 
     fireEvent.click(screen.getByRole("button", { name: "Remove ops@hub" }));
     fireEvent.click(screen.getByRole("button", { name: "Retry bob@work" }));
@@ -110,11 +114,40 @@ describe("the cc picker", () => {
       api.take("remote_directory").resolve({ entities: [{ namespace: "work", entity_id: "b-17", kind: "agent", lifecycle: "active" }] }),
     );
     expect(screen.queryByRole("alert")).toBeNull();
-    // The name removed by hand is not added back from the text.
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await flush();
     expect(api.pending("remote_directory")).toHaveLength(0);
-    expect(submit).toHaveBeenCalledExactlyOnceWith("hi @ops@hub and @bob@work", ["id:b-17@work"]);
+    expect(submit).toHaveBeenCalledExactlyOnceWith("hi @ops@hub and @bob@work ", ["id:b-17@work"]);
+  });
+
+  it("never reads names out of the text: only a pick is a cc", async () => {
+    api.auto.set("list_agents", () => LISTED);
+    const { submit, box } = composer();
+    type(box, "I talked to @bob@acme about @types/node@18");
+    box.selectionStart = 0;
+    fireEvent.keyDown(box, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await flush();
+    expect(api.pending("remote_directory")).toHaveLength(0);
+    expect(submit).toHaveBeenCalledExactlyOnceWith("I talked to @bob@acme about @types/node@18", []);
+  });
+
+  it("takes the list's entry on Enter rather than sending, and closes it on Escape", async () => {
+    api.auto.set("list_agents", () => LISTED);
+    const { submit, box } = composer();
+    type(box, "see @sh");
+    await flush();
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(submit).not.toHaveBeenCalled();
+    expect(box.value).toBe("see @Sherlock ");
+    type(box, "see @Sherlock @sh");
+    await flush();
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    fireEvent.keyDown(box, { key: "Enter" });
+    await flush();
+    expect(submit).toHaveBeenCalledExactlyOnceWith("see @Sherlock @sh", ["Sherlock@will"]);
   });
 });
 
@@ -213,6 +246,15 @@ describe("a message with cc", () => {
     );
     expect(screen.getByText("In thread hub:r1 of ops@hub")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Remove id:carol@work" }));
+    // A name picked that is a cc listed already goes once.
+    api.auto.set("list_agents", () => LISTED);
+    fireEvent.change(screen.getByRole("textbox", { name: "Reply" }), { target: { value: "@bob@work", selectionStart: 9 } });
+    await flush();
+    fireEvent.click(offered().getByRole("option", { name: "bob@work" }));
+    await act(async () =>
+      api.take("remote_directory").resolve({ entities: [{ namespace: "work", entity_id: "bob", kind: "human", lifecycle: "active" }] }),
+    );
+    expect(screen.queryByRole("button", { name: "Remove bob@work" })).toBeNull();
     fireEvent.change(screen.getByRole("textbox", { name: "Reply" }), { target: { value: "agreed" } });
     fireEvent.click(screen.getByText("Send to all"));
     await flush();
@@ -251,6 +293,13 @@ describe("a message with cc", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Reply" }), { target: { value: "ok" } });
     fireEvent.click(screen.getByText("Send plain reply"));
     await flush();
-    expect(api.take("send").req).toEqual({ reply_to: 5, body: "> id:bob@work wrote (work:m5):\n> the plan\n\nok" });
+    // Planned again for the cc as sent, whose quote goes.
+    const again = api.take("plan_reply");
+    expect(again.req).toEqual({ message_id: 5 });
+    await act(async () =>
+      again.resolve({ to: "id:bob@work", cc: [], quote: "> again\n\n", group: null, thread_root: "", in_reply_to: "", offer: "" }),
+    );
+    await flush();
+    expect(api.take("send").req).toEqual({ reply_to: 5, body: "> again\n\nok" });
   });
 });

@@ -49,7 +49,7 @@ export function ReplyAll({ id }: { id: number }) {
     setError(null);
     try {
       // A cc that could not be checked holds the reply; its chip says why.
-      const list = await cc.settle(body);
+      const list = await cc.settle();
       if (list === null) return;
       const withCc = list.length > 0 ? { cc: list } : {};
       const shown = list.length > 0 ? ` cc ${list.join(", ")}` : "";
@@ -64,7 +64,11 @@ export function ReplyAll({ id }: { id: number }) {
         });
         setState({ kind: "sent", note: `Replied to all in thread ${plan.thread_root}${shown}.` });
       } else {
-        await rpc("send", { reply_to: id, body: `${plan.quote ?? ""}${body}`, ...withCc });
+        // The quote follows the cc as sent, not as first planned: a cc
+        // added since may never have had the message, and one removed
+        // needs none.
+        const now = await rpc<PlanReplyResponse>("plan_reply", { message_id: id, ...withCc });
+        await rpc("send", { reply_to: id, body: `${now.quote ?? ""}${body}`, ...withCc });
         setState({ kind: "sent", note: `Replied to ${plan.to}${shown}.` });
       }
       setBody("");
@@ -115,6 +119,10 @@ export function ReplyAll({ id }: { id: number }) {
             onChange={(e) => {
               setBody(e.target.value);
               cc.edit(e.target.value, e.target.selectionStart);
+            }}
+            onBlur={() => cc.close()}
+            onKeyDown={(e) => {
+              cc.key(e);
             }}
             rows={3}
           />

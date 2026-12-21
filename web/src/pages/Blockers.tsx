@@ -457,7 +457,7 @@ function BlockerCard({
   const answerWith = async (selected: string[]) => {
     if (!withCc) return onWrite(b, "answer", answer, selected);
     setChecking(true);
-    const list = await cc.settle(answer);
+    const list = await cc.settle();
     setChecking(false);
     // A cc that could not be checked holds the answer; its chip says why.
     if (list === null) return;
@@ -521,7 +521,9 @@ function BlockerCard({
                   if (withCc) cc.edit(e.target.value, e.target.selectionStart);
                 }}
                 placeholder="Your answer goes to the agent as mail."
+                onBlur={() => cc.close()}
                 onKeyDown={(e) => {
+                  if (withCc && cc.key(e)) return;
                   if (sendsOnEnter(e.nativeEvent)) {
                     e.preventDefault();
                     send();

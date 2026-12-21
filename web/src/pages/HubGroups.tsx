@@ -485,7 +485,7 @@ function PostBox({
     try {
       const thread = replyTo ? { thread_root: replyTo.root, in_reply_to: replyTo.parent } : {};
       // A cc that could not be checked holds the post; its chip says why.
-      const list = await cc.settle(body);
+      const list = await cc.settle();
       if (list === null) return;
       const r = await rpc<{ message_id: number; state: string }>("hub_group_post", {
         group,
@@ -579,6 +579,10 @@ function PostBox({
             className="input"
             value={body}
             onChange={(e) => edit(e.target.value, e.target.selectionStart)}
+            onBlur={() => cc.close()}
+            onKeyDown={(e) => {
+              cc.key(e);
+            }}
             rows={3}
             aria-label="Post"
           />

@@ -82,7 +82,7 @@ export const Composer = forwardRef<
         taken = await later(body);
       } else {
         // A cc that could not be checked holds the send; its chip says why.
-        const list = withCc ? await cc.settle(body) : [];
+        const list = withCc ? await cc.settle() : [];
         if (list === null) return;
         taken = await onSubmit(body, list);
       }
@@ -116,7 +116,9 @@ export const Composer = forwardRef<
               setText(e.target.value);
               if (withCc) cc.edit(e.target.value, e.target.selectionStart);
             }}
+            onBlur={() => cc.close()}
             onKeyDown={(e) => {
+              if (withCc && cc.key(e)) return;
               if (onLater && savesForLater(e.nativeEvent)) {
                 e.preventDefault();
                 submit(onLater);
