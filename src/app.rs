@@ -1169,7 +1169,7 @@ pub(crate) fn format_messages(msgs: &[proto::Message], json: bool) -> Result<Str
             timer: m.timer_id,
             original_from: m.original_from.as_deref(),
             reported: m.reported == Some(true),
-            notice: m.is_notice(),
+            notice: m.is_notice() || m.group_notice == Some(true),
             in_reply_to: m.in_reply_to.as_deref(),
             cc: &m.cc,
             thread_group: m.thread_group.as_deref(),

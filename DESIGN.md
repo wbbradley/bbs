@@ -240,10 +240,10 @@ Join, leave, add, remove and retirement notices are marked
 (`messages.notice`, schema 40) and reach readers as `Message.notice`, unless
 they end with the warning that the group has no agent writers left, which
 needs someone's attention. `WaitForMail` with `skip_notices`
-(`skip-notices.v1`) takes marked notices, and notices a Hub group sent itself
-(`group_notice`), like any other mail, archiving them, but neither returns
-them nor ends the wait for them, so an interactive listener wakes only for
-real mail.
+(`skip-notices.v1`) takes marked notices like any other mail, archiving them,
+but neither returns them nor ends the wait for them, so an interactive
+listener wakes only for real mail. A Hub group's own notices
+(`group_notice`) don't say their kind, so they still wake it.
 
 ### Group writers
 

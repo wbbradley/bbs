@@ -59,10 +59,10 @@ impl Message {
         Some(format!("{original} via {}{reported}", self.from_name))
     }
 
-    /// A membership notice, or a notice a remote group sent itself: what
-    /// `read --wait --skip-notices` passes over.
+    /// A membership notice: what `read --wait --skip-notices` passes over.
+    /// A remote group's own notices don't say their kind, so they still wake.
     pub fn is_notice(&self) -> bool {
-        self.notice == Some(true) || self.group_notice == Some(true)
+        self.notice == Some(true)
     }
 
     /// The direct recipient for board-wide displays, qualified like the sender.
@@ -87,6 +87,22 @@ fn with_mailbox(name: String, mailbox: &Option<String>) -> String {
 mod tests {
     use super::*;
     use prost::Message as _;
+
+    #[test]
+    fn only_marked_membership_notices_are_skippable() {
+        let marked = Message {
+            notice: Some(true),
+            ..Default::default()
+        };
+        assert!(marked.is_notice());
+        // A Hub group's own notice may warn of a group with no writers.
+        let hub = Message {
+            group_notice: Some(true),
+            ..Default::default()
+        };
+        assert!(!hub.is_notice());
+        assert!(!Message::default().is_notice());
+    }
 
     #[test]
     fn group_copies_name_original_sender_and_group() {

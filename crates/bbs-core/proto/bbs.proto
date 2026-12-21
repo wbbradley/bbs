@@ -960,8 +960,8 @@ message WaitRequest {
   optional uint32 limit = 1;
   // Humans only (reply-mailboxes.v1): wait for this mailbox's mail.
   optional string mailbox = 2;
-  // skip-notices.v1: archive notices (Message.notice or group_notice) as
-  // they arrive, without waking for or returning them.
+  // skip-notices.v1: archive notices (Message.notice) as they arrive,
+  // without waking for or returning them. group_notice copies still wake.
   bool skip_notices = 3;
 }
 
