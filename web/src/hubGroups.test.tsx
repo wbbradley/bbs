@@ -123,6 +123,7 @@ describe("a Hub group page", () => {
     await flush();
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "on it" } });
     fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    await flush();
     const post = api.take("hub_group_post");
     expect(post.req).toEqual({ group: ops, sender: "scout", body: "on it" });
     post.resolve({ message_id: 41, state: "pending" });
@@ -211,6 +212,7 @@ describe("Hub group threads (D133)", () => {
     expect(screen.getByText(/Replying in thread hub:r1, to hub:f1/)).toBeTruthy();
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "agreed" } });
     fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    await flush();
     const post = api.take("hub_group_post");
     expect(post.req).toEqual({ group: ops, sender: "scout", body: "agreed", thread_root: "hub:r1", in_reply_to: "hub:f1" });
     post.resolve({ message_id: 42, state: "pending" });
@@ -246,7 +248,7 @@ describe("Hub group threads (D133)", () => {
     expect(screen.queryByText("This group accepts thread replies from anyone.")).toBeNull();
   });
 
-  it("mentions an agent picked after @ in a thread reply (D136)", async () => {
+  it("cc's someone picked after @ in a thread reply (D138)", async () => {
     render(<HubGroupPage namespace="hub" entity="ops" openNav={() => {}} />);
     api.take("hub_group").resolve({ outcome: Outcome.Complete, group: null, parties: [], next_page_token: "", senders: [] });
     api.take("hub_group_history").resolve({ outcome: Outcome.Complete, records: [rec("r1")], next_page_token: "" });
@@ -258,23 +260,37 @@ describe("Hub group threads (D133)", () => {
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "please look, @sh" } });
     api.take("list_agents").resolve({
       agents: [agent("Sherlock", "will"), agent("Shadow", "ada"), agent("Gone", "will", { retired: true }), agent("Scout", "will")],
-      humans: [],
+      humans: [{ name: "shirin", active_at: "" }],
     });
     await flush();
-    const list = within(screen.getByRole("listbox", { name: "Mention an agent" }));
-    expect(list.getAllByRole("option").map((o) => o.textContent)).toEqual(["Sherlock", "Shadow"]);
+    const list = within(screen.getByRole("listbox", { name: "Cc someone" }));
+    expect(list.getAllByRole("option").map((o) => o.textContent)).toEqual(["shirin", "Sherlock", "Shadow"]);
     fireEvent.click(list.getByRole("option", { name: "Sherlock" }));
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("please look, @will/Sherlock ");
-    expect(screen.queryByRole("listbox", { name: "Mention an agent" })).toBeNull();
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("please look, @Sherlock ");
+    expect(screen.queryByRole("listbox", { name: "Cc someone" })).toBeNull();
+    expect(screen.getByLabelText("Cc").textContent).toContain("Sherlock@will");
     fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    await flush();
     const post = api.take("hub_group_post");
     expect(post.req).toEqual({
       group: ops,
       sender: "will",
-      body: "please look, @will/Sherlock ",
+      body: "please look, @Sherlock ",
       thread_root: "hub:r1",
       in_reply_to: "hub:r1",
-      mentions: ["will/Sherlock"],
+      cc: ["Sherlock@will"],
     });
+  });
+
+  it("shows a record's cc", async () => {
+    render(<HubGroupPage namespace="hub" entity="ops" openNav={() => {}} />);
+    api.take("hub_group").resolve({ outcome: Outcome.Complete, group: null, parties: [], next_page_token: "", senders: [] });
+    api.take("hub_group_history").resolve({
+      outcome: Outcome.Complete,
+      records: [rec("r1", { cc: ["id:bob@work", "id:will/Sherlock@bbs"] })],
+      next_page_token: "",
+    });
+    await flush();
+    expect(screen.getByText("cc id:bob@work, id:will/Sherlock@bbs")).toBeTruthy();
   });
 });

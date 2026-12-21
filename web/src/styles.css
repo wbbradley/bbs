@@ -1656,7 +1656,13 @@ dl.timer-meta dd {
 .hub-follow-ups { margin-left: 1.25rem; padding-left: 0.75rem; border-left: 2px solid var(--border, #ddd); }
 .hub-history button.link { background: none; border: none; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
 .hub-posts { list-style: none; padding: 0; }
-/* D136: agents to mention, under the reply box. */
-.hub-mentions { list-style: none; padding: 0.25rem 0; margin: 0 0 0.5rem; border: 1px solid var(--border, #ddd); border-radius: 4px; max-width: 32rem; }
-.hub-mentions li { padding: 0.15rem 0.5rem; }
-.hub-mentions button.link { background: none; border: none; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
+/* D138: people to cc after `@`, and the cc chips of a message being written. */
+.cc-options { list-style: none; padding: 0.25rem 0; margin: 0 0 0.5rem; border: 1px solid var(--border, #ddd); border-radius: 4px; max-width: 32rem; }
+.cc-options li { padding: 0.15rem 0.5rem; }
+.cc-options button.link, .msg-actions button.link { background: none; border: none; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
+.cc-chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 0 0 0.5rem; }
+.cc-chips .notice { flex-basis: 100%; margin: 0.25rem 0 0; }
+.chip.failed { outline: 1px solid var(--error); }
+.msg-actions { font-size: 12px; margin-top: 4px; }
+.reply-all { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
+.reply-all .quote { white-space: pre-wrap; font-size: 12px; }

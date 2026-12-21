@@ -29,12 +29,42 @@ under the new package version and its publication date.
   adapter without it, and the adapter re-hellos to the relay when BBS's
   support changes. `MessageOffer.destination` and `HandoffResult.refused` are
   new in integration.proto. Vendored Hub protos and vectors are now at Hub
-  4f34e4d. Remote @mentions needing the directory, reply-all, the web UI's
-  cc field and retiring D136's mention notes come in a later part.
+  4f34e4d.
   Migration 0039 adds `message_cc` and rebuilds `integration_outbox` with a
   destination. **Schema 39**: rolling back needs the backup taken before it.
   The adapter's store migrates from schema 3 to 4. BBS and its adapter may
   be upgraded in either order.
+- Cc on Hub group posts and thread replies (D138): `bbs hub-group post
+  --cc ADDRESS` (repeatable), the tool's `cc` and `HubGroupPostRequest.cc`.
+  Your BBS delivers each cc a direct message; a thread reply's names the
+  thread, which readers show as claimed and unverified, never in the thread
+  itself. Blocker answers take cc too (`AnswerBlockerRequest.cc`).
+- Reply-all (D138): `bbs reply --all ID [--without ADDRESS] [--cc ADDRESS]`,
+  `bbs_reply`'s `all`, `without` and `cc`, the web UI's **Reply all** and the
+  new `PlanReply` RPC. It answers the sender and every cc but you; in a Hub
+  group thread, as a follow-up in the thread after checking the root and that
+  you may post there. When it can't, nothing is sent and the plain reply is
+  offered with the reason. More than 10 cc is refused, a notice can't be
+  answered, and a new cc gets a short quote of the message.
+- `@` in the web UI's message box, Hub group posts and blocker answers picks
+  humans and agents to cc (never groups). A name on another home
+  (`@NAME@NAMESPACE`) is checked in that home's directory before sending. So
+  while the relay is down, a message cc'ing someone on another home can't be
+  sent from the web UI: the cc says "could not check that name", to retry or
+  remove. The web UI shows each message's cc and the thread it names.
+- `bbs hub-group history --message NAMESPACE:ID` reads one record; history
+  records list their `cc`. Messages carry `thread_group`, `thread_root`,
+  `pair_key` and `pair_digest`.
+- Headless runners give a message and its Hub group copy one turn when they
+  pair by Hub's full rule, in either order.
+
+### Removed
+
+- D136 mention notes: `bbs hub-group post --mention`, the tool's `mentions`,
+  `HubGroupPostRequest.mentions`, `HubGroupPostResponse.mentioned` and the
+  `hub-group-mentions.v1` capability. Cc the people instead. An older client
+  refuses to post with mentions to this server, which no longer lists the
+  capability.
 
 ## 0.55.0 - 2026-12-19
 

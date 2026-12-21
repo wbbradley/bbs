@@ -1387,6 +1387,7 @@ fn request(id: u64, key: &str, write: &Write) -> Request {
                 answer: answer.clone(),
                 request_key: key.to_string(),
                 selected: selected.clone(),
+                cc: Vec::new(),
             },
         },
         Write::Cancel { id: blocker } => Request::CancelBlocker {

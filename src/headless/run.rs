@@ -309,6 +309,8 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
     // Blocker mail taken from the archive, which the mail wait may still
     // deliver; that copy is dropped.
     let mut taken: HashSet<i64> = HashSet::new();
+    // D138: a message and its group copy take one turn.
+    let mut pairs = super::pairs::Pairs::default();
     // The blocker may have closed while the runner was stopped.
     if check_blocker(
         &mut state.goal,
@@ -502,6 +504,10 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                 Some(Ok(mut batch)) => {
                     received_through = batch.iter().map(|m| m.id).max().unwrap_or(0).max(received_through);
                     batch.retain(|m| !taken.remove(&m.id));
+                    let paired = pairs.filter(&mut batch);
+                    if !paired.is_empty() {
+                        log.event("paired", json!({ "mail_ids": paired }));
+                    }
                     // Control messages act now and are not prompts. The server
                     // accepts them only from the agent's owner.
                     for message in &batch {
@@ -750,7 +756,8 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
         task.abort();
     }
     // Mail the wait already took but the loop had not yet received.
-    while let Ok(Ok(batch)) = mail_rx.try_recv() {
+    while let Ok(Ok(mut batch)) = mail_rx.try_recv() {
+        pairs.filter(&mut batch);
         queue.extend(batch.into_iter().filter(|m| m.control.is_none()));
     }
     if turn.is_some() {
@@ -1418,7 +1425,8 @@ fn preamble(agent: &str, owner: &str, instructions: Option<&str>, timers: bool) 
          all occur, and bbs_find_context reads around a hit. bbs_hub_groups lists the Hub \
          groups other homes share with this BBS; bbs_hub_group and bbs_hub_group_history read \
          one, bbs_hub_group_thread reads one thread, and bbs_hub_group_post posts to one as \
-         you. When you are mentioned in a Hub group thread, answer in that thread. You can also join and leave \
+         you. Mail that cc's you on a Hub group thread claims that thread: to answer in it, \
+         bbs_reply with all. You can also join and leave \
          groups. bbs_blockers lists help requests; bbs_blocker_put creates or replaces \
          one for your owner to answer, with immutable history, bbs_blocker_get reads its chain, and bbs_blocker_cancel \
          cancels it. Creation sends no ordinary mail; a human answer arrives as mail.\n\n\

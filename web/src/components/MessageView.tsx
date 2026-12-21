@@ -1,6 +1,8 @@
 import { memo, type ReactNode } from "react";
 import { Markdown } from "../Markdown";
 import { NameLink, paths } from "../router";
+import { useBoardIfAny } from "../store";
+import { ReplyAll } from "./ReplyAll";
 import { Kind, type Message } from "../types";
 import { clock, fullTime, isRemoteName, same, withMailbox } from "../util";
 
@@ -37,6 +39,44 @@ function Recipient({ m }: { m: Message }) {
   return <Name name={withMailbox(m.to_name, m.to_mailbox)} kind={kind} />;
 }
 
+/** ` cc A, B` after the recipient (D138). */
+function CcNames({ m }: { m: Message }) {
+  if (!m.cc?.length) return null;
+  return (
+    <>
+      <span className="faint"> cc </span>
+      {m.cc.map((c, i) => (
+        <span key={c}>
+          {i > 0 && <span className="faint">, </span>}
+          <span className={isRemoteName(c) ? "remote" : c.startsWith("@") ? "group" : "human"}>{c}</span>
+        </span>
+      ))}
+    </>
+  );
+}
+
+/**
+ * The Hub group thread a message names (D138). A group copy is in it.
+ * Anything else, such as a cc of a follow-up, is a direct message that only
+ * claims the thread: the group may have refused the follow-up, so it never
+ * shows in the thread, which is read from the group's history.
+ */
+function ThreadNote({ m }: { m: Message }) {
+  if (!m.thread_group || !m.thread_root) return null;
+  const group = m.thread_group.replace(/^id:/, "");
+  const at = group.lastIndexOf("@");
+  const link = at > 0 ? paths.hubGroup(group.slice(at + 1), group.slice(0, at)) : null;
+  const name = link ? <NameLink to={link} className="remote">{group}</NameLink> : group;
+  if (m.original_from || m.group_notice) {
+    return <div className="faint thread-note">In thread {m.thread_root} of {name}</div>;
+  }
+  return (
+    <div className="faint thread-note" title="The group may not have taken it; its thread shows what it took.">
+      Claims thread {m.thread_root} of {name} (unverified)
+    </div>
+  );
+}
+
 export const MessageView = memo(function MessageView({
   m,
   me,
@@ -49,6 +89,14 @@ export const MessageView = memo(function MessageView({
   highlight?: boolean;
 }) {
   const fromMe = m.from_kind === Kind.Human && same(m.from_name, me);
+  const board = useBoardIfAny();
+  // Mail delivered to the viewer, as recipient or cc, may be replied to all.
+  const toMe =
+    !fromMe &&
+    !m.group_notice &&
+    m.control == null &&
+    ((!m.to_group && same(m.to_name, me) && !m.to_mailbox) || !!m.cc?.some((c) => same(c, me)));
+  const replyAll = toMe && !!board?.has("cc.v1") && <ReplyAll id={m.id} />;
   const hl = highlight ? " highlight" : "";
   const id = `msg-${m.id}`;
 
@@ -68,12 +116,13 @@ export const MessageView = memo(function MessageView({
         </div>
       );
     }
-    if (fromAgent && !m.to_group && same(m.to_name, me)) {
+    if (fromAgent && !m.to_group && same(m.to_name, me) && !m.cc?.length && !m.thread_group) {
       return (
         <div className={`msg reply${hl}`} id={id} title={fullTime(m.created_at)}>
           <div className="msg-body">
             <Markdown text={m.body} />
           </div>
+          {replyAll}
         </div>
       );
     }
@@ -109,6 +158,7 @@ export const MessageView = memo(function MessageView({
             <>
               <span className="faint"> → </span>
               <Recipient m={m} />
+              <CcNames m={m} />
             </>
           )}
           {m.auto_reply && <span className="faint"> (auto)</span>}
@@ -119,10 +169,12 @@ export const MessageView = memo(function MessageView({
           </span>
         )}
       </div>
+      <ThreadNote m={m} />
       <div className="msg-body">
         <Markdown text={m.body} />
       </div>
       {unread && <span className="unread">unread</span>}
+      {replyAll}
     </div>
   );
 });

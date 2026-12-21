@@ -6,8 +6,7 @@ import { rpc } from "../api";
 import type { PageProps } from "../App";
 import { PageHeader } from "../components/PageHeader";
 import { navigate, paths } from "../router";
-import type { Agent } from "../types";
-import { ago } from "../util";
+import { CcField, useCc } from "../components/CcPicker";
 
 export interface HubEntity {
   namespace: string;
@@ -69,6 +68,8 @@ interface HubHistoryRecord {
   thread_root_namespace?: string;
   thread_root_id?: string;
   thread_unknown?: boolean;
+  /** cc.v1 (D138): the record's cc, shown as messages show theirs. */
+  cc?: string[];
 }
 
 interface HubGroupHistoryResponse {
@@ -419,6 +420,7 @@ function Record({ r, onReply }: { r: HubHistoryRecord; onReply?: () => void }) {
           </>
         )}
       </div>
+      {r.cc && r.cc.length > 0 && <div className="faint">cc {r.cc.join(", ")}</div>}
       <div className="hub-body">
         {isText(r.content_type) ? r.body : <span className="faint">({r.content_type}, not shown)</span>}
       </div>
@@ -430,17 +432,6 @@ const POLL_MS = 2000;
 const POLL_FOR_MS = 30000;
 /** Send states that no longer change. */
 const FINAL = new Set(["received", "rejected"]);
-
-/** How a mention names an agent in a post (D136): OWNER/NAME. */
-export function mentionToken(a: Pick<Agent, "name" | "owner">): string {
-  return a.owner ? `${a.owner}/${a.name}` : a.name;
-}
-
-/** The agents to offer for `@query`, by name or owner, at most 8. */
-export function matching(agents: Agent[], query: string): Agent[] {
-  const q = query.toLowerCase();
-  return agents.filter((a) => mentionToken(a).toLowerCase().includes(q)).slice(0, 8);
-}
 
 /** Post as the person or one of their agents that holds a write grant. */
 function PostBox({
@@ -464,32 +455,13 @@ function PostBox({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const started = useRef(0);
-  // D136: `@` in a thread reply offers this BBS's agents to mention.
-  const [agents, setAgents] = useState<Agent[] | null>(null);
-  const [query, setQuery] = useState<string | null>(null);
-  const [picked, setPicked] = useState<string[]>([]);
+  // D138: `@` offers people to cc. The sender's home delivers the cc.
   const box = useRef<HTMLTextAreaElement>(null);
+  const cc = useCc(box, setBody);
 
   const edit = (text: string, caret: number) => {
     setBody(text);
-    const at = replyTo ? /@([^\s@]*)$/.exec(text.slice(0, caret)) : null;
-    setQuery(at ? at[1] : null);
-    if (at && agents === null) {
-      setAgents([]);
-      rpc<{ agents: Agent[] }>("list_agents", { all: false })
-        .then((r) => setAgents(r.agents.filter((a) => !a.retired)))
-        .catch(() => setAgents(null));
-    }
-  };
-
-  const choose = (a: Agent) => {
-    const token = mentionToken(a);
-    const caret = box.current?.selectionStart ?? body.length;
-    const before = body.slice(0, caret).replace(/@[^\s@]*$/, `@${token} `);
-    setBody(before + body.slice(caret));
-    setPicked((old) => (old.includes(token) ? old : [...old, token]));
-    setQuery(null);
-    box.current?.focus();
+    cc.edit(text, caret);
   };
 
   const open = async () => {
@@ -512,17 +484,19 @@ function PostBox({
     setError(null);
     try {
       const thread = replyTo ? { thread_root: replyTo.root, in_reply_to: replyTo.parent } : {};
-      const mentions = replyTo ? picked.filter((t) => body.includes(`@${t}`)) : [];
+      // A cc that could not be checked holds the post; its chip says why.
+      const list = await cc.settle();
+      if (list === null) return;
       const r = await rpc<{ message_id: number; state: string }>("hub_group_post", {
         group,
         sender,
         body,
         ...thread,
-        ...(mentions.length > 0 ? { mentions } : {}),
+        ...(list.length > 0 ? { cc: list } : {}),
       });
       setPosts((old) => [{ id: r.message_id, sender, body, state: r.state }, ...old]);
       setBody("");
-      setPicked([]);
+      cc.clear();
       clearReply();
       started.current = Date.now();
     } catch (e) {
@@ -605,24 +579,17 @@ function PostBox({
             className="input"
             value={body}
             onChange={(e) => edit(e.target.value, e.target.selectionStart)}
+            onBlur={() => cc.close()}
+            onKeyDown={(e) => {
+              cc.key(e);
+            }}
             rows={3}
             aria-label="Post"
           />
-          {query !== null && agents !== null && (
-            <ul className="hub-mentions" role="listbox" aria-label="Mention an agent">
-              {matching(agents, query).map((a) => (
-                <li key={mentionToken(a)}>
-                  <button className="link" role="option" aria-selected={false} onClick={() => choose(a)}>
-                    {a.name}
-                  </button>
-                  <span className="faint">
-                    {a.owner ? ` · ${a.owner}` : ""} · sent {ago(a.last_sent_at)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-          {replyTo && <p className="faint">Type @ to mention an agent: it gets a direct message with your reply and the thread.</p>}
+          <CcField cc={cc} disabled={busy} />
+          <p className="faint">
+            Type @ to cc someone: they get the post as a direct message{replyTo ? " that names the thread" : ""}.
+          </p>
           <button className="btn primary small" disabled={busy || !body.trim() || !sender} onClick={post}>
             Post
           </button>

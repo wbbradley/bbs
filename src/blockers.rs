@@ -368,7 +368,7 @@ pub async fn run(
                 None if !selected.is_empty() => String::new(),
                 answer => crate::app::read_body(answer)?,
             };
-            let response = backend.answer_blocker(proto::AnswerBlockerRequest { id, answer, request_key: key.clone(), selected }).await
+            let response = backend.answer_blocker(proto::AnswerBlockerRequest { id, answer, request_key: key.clone(), selected, cc: Vec::new() }).await
                 .with_context(|| format!("blocker request key {key}; reuse --request-key with the same payload if retrying"))?;
             mutation(&response, &key)
         }

@@ -1210,6 +1210,52 @@ fn cc_reaches_each_address_with_the_list_shown(mode: Mode) {
     assert_eq!(bbs.read(&["--token", &ta, "read"]), "");
 }
 
+fn reply_all_names_everyone_else_and_quotes_for_a_new_cc(mode: Mode) {
+    let bbs = Bbs::with_mode("replyall", mode);
+    bbs.ok(&["human", "add", "alice"]);
+    let (a, ta) = bbs.register();
+    let (b, tb) = bbs.register();
+    bbs.ok(&["send", "--to", &a, "--cc", "alice", "status?"]);
+    let mail = bbs.ok(&["--token", &ta, "read"]);
+    let id = regex::Regex::new(r"\(id (\d+)\):")
+        .unwrap()
+        .captures(&mail)
+        .unwrap_or_else(|| panic!("no id in {mail}"))[1]
+        .to_string();
+    // Reply-all: to will, with alice as cc; no quote, as both received it.
+    let out = bbs.ok(&["--token", &ta, "reply", &id, "--all", "all green"]);
+    assert!(out.contains("Replied to will cc id:alice@"), "{out}");
+    let line = format!("from {a} to will cc alice");
+    let answer = bbs.read(&["read"]);
+    assert!(answer.contains(&line), "{answer}");
+    assert!(answer.contains(":\nall green"), "{answer}");
+    let answer = bbs.read(&["--as", "alice", "read"]);
+    assert!(answer.contains(&line), "{answer}");
+    // A cc who never got the message gets a short quote of it first.
+    bbs.ok(&["--token", &ta, "reply", &id, "--cc", &b, "see below"]);
+    let quoted = bbs.read(&["--token", &tb, "read"]);
+    assert!(quoted.contains(" wrote ("), "{quoted}");
+    assert!(quoted.contains("> status?\n\nsee below"), "{quoted}");
+    // --without trims a reply-all only.
+    let err = bbs.err(&["--token", &ta, "reply", &id, "--without", "alice", "x"]);
+    assert!(err.contains("--all"), "{err}");
+    bbs.ok(&[
+        "--token",
+        &ta,
+        "reply",
+        &id,
+        "--all",
+        "--without",
+        "alice",
+        "just you",
+    ]);
+    let answer = bbs.read(&["read"]);
+    assert!(
+        answer.contains(&format!("from {a} to will (reply to")),
+        "{answer}"
+    );
+}
+
 fn broadcast_reaches_members_and_humans(mode: Mode) {
     let bbs = Bbs::with_mode("broadcast", mode);
     bbs.ok(&["group", "register", "acme"]);
@@ -5855,6 +5901,7 @@ both_modes!(
     direct_messages_within_group,
     humans_and_agents_message_each_other,
     cc_reaches_each_address_with_the_list_shown,
+    reply_all_names_everyone_else_and_quotes_for_a_new_cc,
     replies_answer_the_sender_by_message_id,
     broadcast_reaches_members_and_humans,
     bye_retires_token_and_name,

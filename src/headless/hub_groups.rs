@@ -63,6 +63,7 @@ pub fn history_request(args: &Value) -> Result<proto::HubGroupHistoryRequest> {
         group: Some(group_arg(args)?),
         page_size,
         page_token: text(args, "page_token"),
+        message: text(args, "message"),
     })
 }
 
@@ -77,7 +78,7 @@ pub fn post_request(args: &Value) -> Result<proto::HubGroupPostRequest> {
         body: body.to_string(),
         thread_root: text(args, "thread_root"),
         in_reply_to: text(args, "in_reply_to"),
-        mentions: strings(args, "mentions")?,
+        cc: strings(args, "cc")?,
     })
 }
 
@@ -157,6 +158,7 @@ pub async fn read_thread(
                 group: Some(group.clone()),
                 page_size: 50,
                 page_token,
+                message: String::new(),
             })
             .await?;
         let failed = !matches!(
@@ -304,11 +306,12 @@ fn record(h: &proto::HubHistoryRecord) -> Value {
             format!("{}:{}", h.thread_root_namespace, h.thread_root_id)
         },
         "thread_unknown": h.thread_unknown,
+        "cc": h.cc,
     })
 }
 
 pub fn format_post(r: &proto::HubGroupPostResponse) -> String {
-    done(json!({ "message_id": r.message_id, "state": r.state, "mentioned": r.mentioned }))
+    done(json!({ "message_id": r.message_id, "state": r.state }))
 }
 
 /// The Hub-group tools, listed after the find tools.
@@ -341,6 +344,7 @@ pub fn tools() -> Value {
                 "group": group.clone(),
                 "page_size": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Records; the home's default when omitted" },
                 "page_token": string("next_page_token from a previous call"),
+                "message": string("NAMESPACE:ID: just this record, or none when the group did not admit it, such as the root a message you were cc'd on claims"),
             }), &["group"]),
         },
         {
@@ -353,13 +357,13 @@ pub fn tools() -> Value {
         },
         {
             "name": "bbs_hub_group_post",
-            "description": "Post to a Hub group as yourself. The group's home decides whether you may: a sender from this BBS needs a write grant on the group. To reply in a thread, give thread_root: the thread's root record ID (a record's own ID when it has no thread_root, else its thread_root), and in_reply_to: the record you answer, when it isn't the root. A thread reply may mention agents of this BBS: each gets a direct message from you with the post and how to read and answer the thread. The answer is the message's id, its state (pending until the integration takes it, then sent; a refusal by the group's home reaches you as mail) and the agents mentioned.",
+            "description": "Post to a Hub group as yourself. The group's home decides whether you may: a sender from this BBS needs a write grant on the group. To reply in a thread, give thread_root: the thread's root record ID (a record's own ID when it has no thread_root, else its thread_root), and in_reply_to: the record you answer, when it isn't the root. To make sure someone sees the post, name them in cc: each gets this same post directly, whether or not they are members, and sees the whole cc list. The answer is the message's id and its state (pending until the integration takes it, then sent; a refusal by the group's home reaches you as mail).",
             "inputSchema": object(json!({
                 "group": group,
                 "body": string("The message"),
                 "thread_root": string("NAMESPACE:ID of the thread's root record, to reply in that thread"),
                 "in_reply_to": string("NAMESPACE:ID of the record you answer; the root when omitted. Needs thread_root"),
-                "mentions": { "type": "array", "items": { "type": "string" }, "maxItems": 10, "description": "Agents of this BBS to tell about this thread reply, each NAME, NAME@OWNER or OWNER/NAME. Needs thread_root" },
+                "cc": { "type": "array", "items": { "type": "string" }, "maxItems": 10, "description": "Also deliver the post to these humans or agents, by name or id:ENTITY@NAMESPACE (another namespace too); never a group" },
             }), &["group", "body"]),
         },
     ])
@@ -445,13 +449,14 @@ mod tests {
     }
 
     #[test]
-    fn a_post_takes_mentions_as_strings() {
-        let r = post_request(&json!({"group": "ops@hub", "body": "hi", "thread_root": "hub:a", "mentions": ["scout", " will/ada "]})).unwrap();
-        assert_eq!(r.mentions, ["scout", "will/ada"]);
-        assert!(
-            post_request(&json!({"group": "ops@hub", "body": "hi", "mentions": "scout"})).is_err()
-        );
-        assert!(post_request(&json!({"group": "ops@hub", "body": "hi", "mentions": [1]})).is_err());
+    fn a_post_takes_cc_as_strings() {
+        let r = post_request(
+            &json!({"group": "ops@hub", "body": "hi", "cc": ["scout", " id:ada@hub "]}),
+        )
+        .unwrap();
+        assert_eq!(r.cc, ["scout", "id:ada@hub"]);
+        assert!(post_request(&json!({"group": "ops@hub", "body": "hi", "cc": "scout"})).is_err());
+        assert!(post_request(&json!({"group": "ops@hub", "body": "hi", "cc": [1]})).is_err());
     }
 
     #[test]

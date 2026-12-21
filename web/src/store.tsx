@@ -62,6 +62,11 @@ interface Board {
 
 const BoardContext = createContext<Board | null>(null);
 
+/** The board, or null where there is none (a component shown on its own). */
+export function useBoardIfAny(): Board | null {
+  return useContext(BoardContext);
+}
+
 export function useBoard(): Board {
   const board = useContext(BoardContext);
   if (!board) throw new Error("useBoard outside BoardProvider");

@@ -2,6 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, us
 import { loadDraft, saveDraft } from "../util";
 import { LATER_KEY, savesForLater, sendsOnEnter } from "../keys";
 import { MicButton } from "./Dictation";
+import { CcField, useCc } from "./CcPicker";
 
 /**
  * Empty placeholders do not add rows; non-empty text fits its wrapped height.
@@ -32,13 +33,15 @@ export const Composer = forwardRef<
     placeholder: string;
     disabled?: boolean;
     /** Resolves true when the text was taken and the draft should clear. */
-    onSubmit: (text: string) => Promise<boolean>;
+    onSubmit: (text: string, cc: string[]) => Promise<boolean>;
     /** Saves the text to send later; resolves true when it was taken. */
     onLater?: (text: string) => Promise<boolean>;
+    /** Offer `@` completion to cc people (D138). */
+    cc?: boolean;
     hint?: ReactNode;
     above?: ReactNode;
   }
->(function Composer({ draftKey, placeholder, disabled, onSubmit, onLater, hint, above }, ref) {
+>(function Composer({ draftKey, placeholder, disabled, onSubmit, onLater, cc: withCc, hint, above }, ref) {
   const [text, setText] = useState(() => {
     const draft = loadDraft(draftKey);
     return draft.trim() ? draft : "";
@@ -47,6 +50,7 @@ export const Composer = forwardRef<
   const [sending, setSending] = useState<"send" | "later" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
+  const cc = useCc(area, setText);
 
   useImperativeHandle(ref, () => ({ focus: () => area.current?.focus() }), []);
   useEffect(() => saveDraft(draftKey, text), [draftKey, text]);
@@ -66,15 +70,26 @@ export const Composer = forwardRef<
     return () => observer.disconnect();
   }, []);
 
-  const submit = async (take: (text: string) => Promise<boolean> = onSubmit) => {
+  // later saves the text alone to the Later queue; a send carries the cc.
+  const submit = async (later?: (text: string) => Promise<boolean>) => {
     const body = text;
     if (disabled || !body.trim() || sending) return;
-    setSending(take === onSubmit ? "send" : "later");
+    setSending(later ? "later" : "send");
     setError(null);
     try {
-      if (await take(body)) {
+      let taken: boolean;
+      if (later) {
+        taken = await later(body);
+      } else {
+        // A cc that could not be checked holds the send; its chip says why.
+        const list = withCc ? await cc.settle() : [];
+        if (list === null) return;
+        taken = await onSubmit(body, list);
+      }
+      if (taken) {
         // Only clear what was sent; typing during the send stays.
         setText((now) => (now === body ? "" : now));
+        cc.clear();
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -88,6 +103,7 @@ export const Composer = forwardRef<
     <div className="composer">
       <div className="composer-inner">
         {above}
+        {withCc && <CcField cc={cc} disabled={sending !== null} />}
         <div className="composer-box" style={sending ? { opacity: 0.7 } : undefined}>
           <textarea
             ref={area}
@@ -96,8 +112,13 @@ export const Composer = forwardRef<
             placeholder={placeholder}
             disabled={disabled}
             autoFocus
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              setText(e.target.value);
+              if (withCc) cc.edit(e.target.value, e.target.selectionStart);
+            }}
+            onBlur={() => cc.close()}
             onKeyDown={(e) => {
+              if (withCc && cc.key(e)) return;
               if (onLater && savesForLater(e.nativeEvent)) {
                 e.preventDefault();
                 submit(onLater);

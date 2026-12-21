@@ -236,6 +236,11 @@ pub struct MessageView {
     /// A message with cc: its recipient, shown, so a cc's reader sees who
     /// it was sent to.
     pub recipient: Option<String>,
+    /// The thread the exact common bytes name (D133): the group as
+    /// `id:ENTITY@NAMESPACE` and the root as `NAMESPACE:ID`.
+    pub thread: Option<(String, String)>,
+    /// The pair rule's key and digest (D138 item 4), from the exact bytes.
+    pub pair: Option<(String, String)>,
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -2134,6 +2139,8 @@ fn message_view(r: &rusqlite::Row) -> rusqlite::Result<MessageView> {
         to_mailbox: None,
         cc: Vec::new(),
         recipient: None,
+        thread: None,
+        pair: None,
     };
     copy_view(view, r, 11)
 }
@@ -2985,6 +2992,8 @@ pub(crate) fn feed_views(conn: &Connection, ids: Vec<i64>) -> Result<Vec<Message
                 to_mailbox: r.get(18)?,
                 cc: Vec::new(),
                 recipient: None,
+                thread: None,
+                pair: None,
             };
             copy_view(view, r, 11)
         })?
