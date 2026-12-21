@@ -17,7 +17,7 @@ it("keeps modified/IME Enter as text and sends the exact draft once until settle
     expect(submit).not.toHaveBeenCalled();
   }
   expect(fireEvent.keyDown(box, { key: "Enter" })).toBe(false);
-  expect(submit).toHaveBeenCalledExactlyOnceWith("\nfirst\nsecond");
+  expect(submit).toHaveBeenCalledExactlyOnceWith("\nfirst\nsecond", []);
   fireEvent.keyDown(box, { key: "Enter" });
   expect(submit).toHaveBeenCalledTimes(1);
   await act(async () => finish(false));
@@ -110,5 +110,5 @@ it("saves for later on ⌘- or Ctrl-Enter when offered, and sends on them otherw
   expect(screen.queryByText(/saves for later/)).toBeNull();
   fireEvent.change(plain, { target: { value: "now" } });
   await act(async () => { fireEvent.keyDown(plain, { key: "Enter", metaKey: true }); });
-  expect(submit).toHaveBeenCalledExactlyOnceWith("now");
+  expect(submit).toHaveBeenCalledExactlyOnceWith("now", []);
 });

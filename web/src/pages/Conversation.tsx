@@ -233,7 +233,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
     side?.pending_input && side.pending_input.status === InputStatus.Pending ? side.pending_input : null;
 
   const send = useCallback(
-    async (text: string) => {
+    async (text: string, cc: string[] = []) => {
       setNotice(null);
       if (owned && text.trim() === "/answer") {
         if (pendingInput) setAnswering(true);
@@ -244,7 +244,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
         setNotice(contextLabel(side) ?? "Context not reported.");
         return true;
       }
-      await rpc("send", { to: agent, body: text });
+      await rpc("send", { to: agent, body: text, ...(cc.length > 0 ? { cc } : {}) });
       return true;
     },
     [agent, owned, side, pendingInput],
@@ -396,6 +396,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
             disabled={(!info && board.agentsLoaded) || !!info?.send_only}
             onSubmit={send}
             onLater={noteId !== null && board.has("later-queue.v1") ? later : undefined}
+            cc={board.has("cc.v1")}
             hint={
               notice ??
               (info?.send_only

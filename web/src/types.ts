@@ -64,6 +64,17 @@ export interface Message {
   from_mailbox?: string | null;
   /** A human recipient's reply mailbox. */
   to_mailbox?: string | null;
+  /** A group copy's original sender, as `id:ENTITY@NAMESPACE`. */
+  original_from?: string | null;
+  /** A group copy the group itself sent (a membership notice). */
+  group_notice?: boolean | null;
+  /** cc.v1 (D138): who else the message was sent to, in order. */
+  cc?: string[];
+  /** cc.v1: the thread the message names, from its exact bytes: the group
+   * as `id:ENTITY@NAMESPACE` and the root as `NAMESPACE:ID`. Only a group
+   * copy is in it; anything else merely claims it. */
+  thread_group?: string | null;
+  thread_root?: string | null;
 }
 
 export interface Timer {

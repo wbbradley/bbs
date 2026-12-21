@@ -11,6 +11,7 @@ import { blocksGoal } from "../components/Goal";
 import { PageHeader } from "../components/PageHeader";
 import { BlockerOptions } from "../components/BlockerOptions";
 import { MicButton } from "../components/Dictation";
+import { CcField, useCc } from "../components/CcPicker";
 import { Link, paths } from "../router";
 import { useBoard, usePrefs, type BlockerSort } from "../store";
 import { BlockerChoiceMode, BlockerStatus, Kind, type Blocker, type BlockerMutationResponse } from "../types";
@@ -32,6 +33,8 @@ export interface Kept {
   key: string;
   answer?: string;
   selected?: string[];
+  /** Who else the answer mail goes to (D138). */
+  cc?: string[];
   state: "sending" | "unconfirmed" | "refused";
   error?: string;
   /** The row as it was, to show if the server stops listing it. */
@@ -254,13 +257,13 @@ function Queue() {
   }, [current]);
   const guarded = Date.now() < guardUntil;
 
-  const write = async (b: Blocker, kind: Kept["kind"], answer?: string, selected: string[] = []) => {
+  const write = async (b: Blocker, kind: Kept["kind"], answer?: string, selected: string[] = [], cc: string[] = []) => {
     const prior = kept[b.root_id];
     // A repeat is the very request that went unconfirmed.
     const op: Kept =
       prior && prior.state === "unconfirmed"
         ? { ...prior, state: "sending", error: undefined }
-        : { root: b.root_id, id: b.id, kind, key: randomKey(), answer, selected: [...selected], state: "sending", row: b };
+        : { root: b.root_id, id: b.id, kind, key: randomKey(), answer, selected: [...selected], cc: [...cc], state: "sending", row: b };
     update((k) => ({ ...k, [b.root_id]: op }));
     setDone(null);
     let submitted = false;
@@ -280,6 +283,7 @@ function Queue() {
           ? await rpc<BlockerMutationResponse>("answer_blocker", {
               id: op.id, answer: op.answer, request_key: op.key,
               ...(op.selected?.length ? { selected: op.selected } : {}),
+              ...(op.cc?.length ? { cc: op.cc } : {}),
             })
           : await rpc<BlockerMutationResponse>("cancel_blocker", { id: op.id, request_key: op.key });
       update((k) => {
@@ -411,7 +415,7 @@ function BlockerCard({
   held: boolean;
   kept?: Kept;
   guarded: boolean;
-  onWrite: (b: Blocker, kind: Kept["kind"], answer?: string, selected?: string[]) => void;
+  onWrite: (b: Blocker, kind: Kept["kind"], answer?: string, selected?: string[], cc?: string[]) => void;
   onDismiss: (root: number) => void;
 }) {
   const board = useBoard();
@@ -446,12 +450,26 @@ function BlockerCard({
   // Single-choice buttons send themselves. Send remains the note-only path.
   const sendSelection = answerSelection(choices, choices?.mode === BlockerChoiceMode.SelectOne ? [] : selection, answer);
   const canSend = sendSelection !== null && (sendSelection.length === 0 || supportsChoices);
+  // D138: `@` in the answer offers people to cc on the answer mail.
+  const withCc = board.has("cc.v1");
+  const cc = useCc(answerInput, (v) => canAnswer && setAnswer(v));
+  const [checking, setChecking] = useState(false);
+  const answerWith = async (selected: string[]) => {
+    if (!withCc) return onWrite(b, "answer", answer, selected);
+    setChecking(true);
+    const list = await cc.settle(answer);
+    setChecking(false);
+    // A cc that could not be checked holds the answer; its chip says why.
+    if (list === null) return;
+    onWrite(b, "answer", answer, selected, list);
+    cc.clear();
+  };
   const send = () => {
-    if (canAnswer && !guarded && canSend) onWrite(b, "answer", answer, sendSelection!);
+    if (canAnswer && !guarded && canSend && !checking) void answerWith(sendSelection!);
   };
   const pick = (id: string) => {
     const selected = answerSelection(choices, [id], answer);
-    if (canAnswer && !guarded && supportsChoices && selected) onWrite(b, "answer", answer, selected);
+    if (canAnswer && !guarded && supportsChoices && selected && !checking) void answerWith(selected);
   };
 
   return (
@@ -497,7 +515,11 @@ function BlockerCard({
                 className="textarea"
                 value={shown}
                 readOnly={!canAnswer}
-                onChange={(e) => canAnswer && setAnswer(e.target.value)}
+                onChange={(e) => {
+                  if (!canAnswer) return;
+                  setAnswer(e.target.value);
+                  if (withCc) cc.edit(e.target.value, e.target.selectionStart);
+                }}
                 placeholder="Your answer goes to the agent as mail."
                 onKeyDown={(e) => {
                   if (sendsOnEnter(e.nativeEvent)) {
@@ -508,6 +530,10 @@ function BlockerCard({
               />
               <MicButton target={answerInput} value={shown} onChange={(v) => canAnswer && setAnswer(v)} disabled={!canAnswer} />
             </div>
+            {withCc && canAnswer && <CcField cc={cc} disabled={checking} />}
+            {frozen && kept?.kind === "answer" && !!kept.cc?.length && (
+              <div className="faint" style={{ fontSize: 12 }}>cc {kept.cc.join(", ")}</div>
+            )}
           </>
         )}
         <div style={{ display: "flex", gap: 8, marginTop: 8, alignItems: "center", flexWrap: "wrap" }}>
