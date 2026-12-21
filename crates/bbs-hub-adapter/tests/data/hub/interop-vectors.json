@@ -120,6 +120,608 @@
       }
     },
     {
+      "name": "transfer-thread-follow-up",
+      "producer": "go",
+      "frame_hex": "3290040a2168616e646f66662d7472616e736665722d7468726561642d666f6c6c6f772d757012ea030ac802080310011add010a1d0a0368756212166d73672d7468726561642d303030303030303030303112150a0b0a03687562120477696c6c12066e61746976651a180a0e0a03626273120772656c6561736512066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d206875624a1c0a0368756212156d73672d726f6f742d30303030303030303030303150016a2e0a0e0a03626273120772656c65617365121c0a0368756212156d73672d726f6f742d30303030303030303030303122208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942a404204563325836c73d5993fe7cee393c0fd4c0bc48399fe05521a0a73994a7d1309b1471310550a7511f66a1e2d77c8a1f9fc6616512ac0abcd92e19e3a7cfa09129c01080110011a320a0368756212056875622d311a208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942202010222208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c2a40f73479f113055244a3d1704c16f5909c22f6dde35838312d307b795a78f4b6f4127e96b0e1451f2d5b5d6a2025e71095afc5660b9685be022df8c3e6775ded0c",
+      "message_hex": "0a1d0a0368756212166d73672d7468726561642d303030303030303030303112150a0b0a03687562120477696c6c12066e61746976651a180a0e0a03626273120772656c6561736512066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d206875624a1c0a0368756212156d73672d726f6f742d30303030303030303030303150016a2e0a0e0a03626273120772656c65617365121c0a0368756212156d73672d726f6f742d303030303030303030303031",
+      "message": {
+        "id": {
+          "namespace": "hub",
+          "message_id": "msg-thread-00000000001"
+        },
+        "sender": {
+          "entity": {
+            "namespace": "hub",
+            "entity_id": "will"
+          },
+          "address_id": "native"
+        },
+        "recipient": {
+          "entity": {
+            "namespace": "bbs",
+            "entity_id": "release"
+          },
+          "address_id": "native"
+        },
+        "authored_at_unix_micros": "1794268800000000",
+        "expires_at_unix_micros": "4102444800000000",
+        "content_type": "text/plain; charset=utf-8",
+        "body": "aGVsbG8gZnJvbSBodWI=",
+        "in_reply_to": {
+          "namespace": "hub",
+          "message_id": "msg-root-000000000001"
+        },
+        "kind": "MESSAGE_KIND_APPLICATION",
+        "thread": {
+          "group": {
+            "namespace": "bbs",
+            "entity_id": "release"
+          },
+          "root": {
+            "namespace": "hub",
+            "message_id": "msg-root-000000000001"
+          }
+        }
+      }
+    },
+    {
+      "name": "transfer-thread-copy",
+      "producer": "go",
+      "frame_hex": "32a7040a1c68616e646f66662d7472616e736665722d7468726561642d636f70791286040ae402080310011af9010a1e0a0368756212176d73672d7468726561642d636f70792d3030303030303112180a0e0a03687562120772656c6561736512066e61746976651a160a0c0a0362627312056672616e6b12066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d20687562500162360a1d0a0368756212166d73672d7468726561642d303030303030303030303112150a0b0a03687562120477696c6c12066e61746976656a2e0a0e0a03687562120772656c65617365121c0a0368756212156d73672d726f6f742d30303030303030303030303122208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942a400f8f75c5f3c138631dc73db36bb461688c63676f68af8a46fe4c5218183002423b3c98c47d6e96d09876e960f24dc0885fa0e8b0760a4f12095fe197d3068901129c01080110011a320a0368756212056875622d311a208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942202010222208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c2a40f73479f113055244a3d1704c16f5909c22f6dde35838312d307b795a78f4b6f4127e96b0e1451f2d5b5d6a2025e71095afc5660b9685be022df8c3e6775ded0c",
+      "message_hex": "0a1e0a0368756212176d73672d7468726561642d636f70792d3030303030303112180a0e0a03687562120772656c6561736512066e61746976651a160a0c0a0362627312056672616e6b12066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d20687562500162360a1d0a0368756212166d73672d7468726561642d303030303030303030303112150a0b0a03687562120477696c6c12066e61746976656a2e0a0e0a03687562120772656c65617365121c0a0368756212156d73672d726f6f742d303030303030303030303031",
+      "message": {
+        "id": {
+          "namespace": "hub",
+          "message_id": "msg-thread-copy-0000001"
+        },
+        "sender": {
+          "entity": {
+            "namespace": "hub",
+            "entity_id": "release"
+          },
+          "address_id": "native"
+        },
+        "recipient": {
+          "entity": {
+            "namespace": "bbs",
+            "entity_id": "frank"
+          },
+          "address_id": "native"
+        },
+        "authored_at_unix_micros": "1794268800000000",
+        "expires_at_unix_micros": "4102444800000000",
+        "content_type": "text/plain; charset=utf-8",
+        "body": "aGVsbG8gZnJvbSBodWI=",
+        "kind": "MESSAGE_KIND_APPLICATION",
+        "group_copy": {
+          "original": {
+            "namespace": "hub",
+            "message_id": "msg-thread-00000000001"
+          },
+          "original_sender": {
+            "entity": {
+              "namespace": "hub",
+              "entity_id": "will"
+            },
+            "address_id": "native"
+          }
+        },
+        "thread": {
+          "group": {
+            "namespace": "hub",
+            "entity_id": "release"
+          },
+          "root": {
+            "namespace": "hub",
+            "message_id": "msg-root-000000000001"
+          }
+        }
+      }
+    },
+    {
+      "name": "transfer-thread-wrong-group",
+      "producer": "go",
+      "frame_hex": "32f2030a2368616e646f66662d7472616e736665722d7468726561642d77726f6e672d67726f757012ca030aa802080310011abd010a1d0a0368756212166d73672d7468726561642d77726f6e672d67726f757012150a0b0a03687562120477696c6c12066e61746976651a160a0c0a0362627312056672616e6b12066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d2068756250016a2e0a0e0a03626273120772656c65617365121c0a0368756212156d73672d726f6f742d30303030303030303030303122208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942a40d7566e0b377d1dba1a5e3714371c9292468f927d30243bc67d2c4c2a5cea50f16adc8a30610426c490ad5361c1d623c305028ada1305572be0a3281561177a0f129c01080110011a320a0368756212056875622d311a208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942202010222208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c2a40f73479f113055244a3d1704c16f5909c22f6dde35838312d307b795a78f4b6f4127e96b0e1451f2d5b5d6a2025e71095afc5660b9685be022df8c3e6775ded0c",
+      "message_hex": "0a1d0a0368756212166d73672d7468726561642d77726f6e672d67726f757012150a0b0a03687562120477696c6c12066e61746976651a160a0c0a0362627312056672616e6b12066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d2068756250016a2e0a0e0a03626273120772656c65617365121c0a0368756212156d73672d726f6f742d303030303030303030303031",
+      "message": {
+        "id": {
+          "namespace": "hub",
+          "message_id": "msg-thread-wrong-group"
+        },
+        "sender": {
+          "entity": {
+            "namespace": "hub",
+            "entity_id": "will"
+          },
+          "address_id": "native"
+        },
+        "recipient": {
+          "entity": {
+            "namespace": "bbs",
+            "entity_id": "frank"
+          },
+          "address_id": "native"
+        },
+        "authored_at_unix_micros": "1794268800000000",
+        "expires_at_unix_micros": "4102444800000000",
+        "content_type": "text/plain; charset=utf-8",
+        "body": "aGVsbG8gZnJvbSBodWI=",
+        "kind": "MESSAGE_KIND_APPLICATION",
+        "thread": {
+          "group": {
+            "namespace": "bbs",
+            "entity_id": "release"
+          },
+          "root": {
+            "namespace": "hub",
+            "message_id": "msg-root-000000000001"
+          }
+        }
+      },
+      "reject": "invalid_message"
+    },
+    {
+      "name": "transfer-thread-self-root",
+      "producer": "go",
+      "frame_hex": "32ef030a2168616e646f66662d7472616e736665722d7468726561642d73656c662d726f6f7412c9030aa702080310011abc010a1b0a0368756212146d73672d7468726561642d73656c662d726f6f7412150a0b0a03687562120477696c6c12066e61746976651a180a0e0a03626273120772656c6561736512066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d2068756250016a2d0a0e0a03626273120772656c65617365121b0a0368756212146d73672d7468726561642d73656c662d726f6f7422208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942a40600a4a0428c62bb74a7d6f1ae9417d43c06e8f11e50814971128df31c75b5700e392e3bf1229eddd7ab6aaeda6b0a5d411ea5a1beb1629e4ed3a60f48f671709129c01080110011a320a0368756212056875622d311a208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942202010222208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c2a40f73479f113055244a3d1704c16f5909c22f6dde35838312d307b795a78f4b6f4127e96b0e1451f2d5b5d6a2025e71095afc5660b9685be022df8c3e6775ded0c",
+      "message_hex": "0a1b0a0368756212146d73672d7468726561642d73656c662d726f6f7412150a0b0a03687562120477696c6c12066e61746976651a180a0e0a03626273120772656c6561736512066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d2068756250016a2d0a0e0a03626273120772656c65617365121b0a0368756212146d73672d7468726561642d73656c662d726f6f74",
+      "message": {
+        "id": {
+          "namespace": "hub",
+          "message_id": "msg-thread-self-root"
+        },
+        "sender": {
+          "entity": {
+            "namespace": "hub",
+            "entity_id": "will"
+          },
+          "address_id": "native"
+        },
+        "recipient": {
+          "entity": {
+            "namespace": "bbs",
+            "entity_id": "release"
+          },
+          "address_id": "native"
+        },
+        "authored_at_unix_micros": "1794268800000000",
+        "expires_at_unix_micros": "4102444800000000",
+        "content_type": "text/plain; charset=utf-8",
+        "body": "aGVsbG8gZnJvbSBodWI=",
+        "kind": "MESSAGE_KIND_APPLICATION",
+        "thread": {
+          "group": {
+            "namespace": "bbs",
+            "entity_id": "release"
+          },
+          "root": {
+            "namespace": "hub",
+            "message_id": "msg-thread-self-root"
+          }
+        }
+      },
+      "reject": "invalid_message"
+    },
+    {
+      "name": "transfer-thread-incomplete-copy",
+      "producer": "go",
+      "frame_hex": "329e040a2768616e646f66662d7472616e736665722d7468726561642d696e636f6d706c6574652d636f707912f2030ad002080310011ae5010a210a03687562121a6d73672d7468726561642d696e636f6d706c6574652d636f707912180a0e0a03687562120772656c6561736512066e61746976651a160a0c0a0362627312056672616e6b12066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d206875625001621f0a1d0a0368756212166d73672d7468726561642d30303030303030303030316a2e0a0e0a03687562120772656c65617365121c0a0368756212156d73672d726f6f742d30303030303030303030303122208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942a40b9636f5b7de1320c1e259bd29504b3433b9327346261d181405ef2ada2e05facd8b2a1947f6cff11b452d11b9f65fdf03d3f2345b318d5dabae9c9b1402ad102129c01080110011a320a0368756212056875622d311a208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942202010222208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c2a40f73479f113055244a3d1704c16f5909c22f6dde35838312d307b795a78f4b6f4127e96b0e1451f2d5b5d6a2025e71095afc5660b9685be022df8c3e6775ded0c",
+      "message_hex": "0a210a03687562121a6d73672d7468726561642d696e636f6d706c6574652d636f707912180a0e0a03687562120772656c6561736512066e61746976651a160a0c0a0362627312056672616e6b12066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d206875625001621f0a1d0a0368756212166d73672d7468726561642d30303030303030303030316a2e0a0e0a03687562120772656c65617365121c0a0368756212156d73672d726f6f742d303030303030303030303031",
+      "message": {
+        "id": {
+          "namespace": "hub",
+          "message_id": "msg-thread-incomplete-copy"
+        },
+        "sender": {
+          "entity": {
+            "namespace": "hub",
+            "entity_id": "release"
+          },
+          "address_id": "native"
+        },
+        "recipient": {
+          "entity": {
+            "namespace": "bbs",
+            "entity_id": "frank"
+          },
+          "address_id": "native"
+        },
+        "authored_at_unix_micros": "1794268800000000",
+        "expires_at_unix_micros": "4102444800000000",
+        "content_type": "text/plain; charset=utf-8",
+        "body": "aGVsbG8gZnJvbSBodWI=",
+        "kind": "MESSAGE_KIND_APPLICATION",
+        "group_copy": {
+          "original": {
+            "namespace": "hub",
+            "message_id": "msg-thread-00000000001"
+          }
+        },
+        "thread": {
+          "group": {
+            "namespace": "hub",
+            "entity_id": "release"
+          },
+          "root": {
+            "namespace": "hub",
+            "message_id": "msg-root-000000000001"
+          }
+        }
+      },
+      "reject": "invalid_message"
+    },
+    {
+      "name": "transfer-cc",
+      "producer": "go",
+      "frame_hex": "3282040a1368616e646f66662d7472616e736665722d63631a036f707312e5030ac302080310011ad8010a1d0a0368756212166d73672d63632d30303030303030303030303030303112150a0b0a03687562120477696c6c12066e61746976651a160a0c0a0362627312056672616e6b12066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d20687562500172140a0a0a036262731203616e6e12066e617469766572150a0b0a036f707312047468656f12066e6174697665721c0a0b0a03687562120477696c6c12066e61746976651a0572756e2d3122208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942a401d9e12a7e307deb7bd95b0e82c34ec766212afd688d10690256bb323508a8cb10254ee50511a9dcbd41bdf94dfc07281d2e9288a1e9f7aa16274226383a0d009129c01080110011a320a0368756212056875622d311a208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942202010222208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c2a40f73479f113055244a3d1704c16f5909c22f6dde35838312d307b795a78f4b6f4127e96b0e1451f2d5b5d6a2025e71095afc5660b9685be022df8c3e6775ded0c",
+      "message_hex": "0a1d0a0368756212166d73672d63632d30303030303030303030303030303112150a0b0a03687562120477696c6c12066e61746976651a160a0c0a0362627312056672616e6b12066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d20687562500172140a0a0a036262731203616e6e12066e617469766572150a0b0a036f707312047468656f12066e6174697665721c0a0b0a03687562120477696c6c12066e61746976651a0572756e2d31",
+      "message": {
+        "id": {
+          "namespace": "hub",
+          "message_id": "msg-cc-000000000000001"
+        },
+        "sender": {
+          "entity": {
+            "namespace": "hub",
+            "entity_id": "will"
+          },
+          "address_id": "native"
+        },
+        "recipient": {
+          "entity": {
+            "namespace": "bbs",
+            "entity_id": "frank"
+          },
+          "address_id": "native"
+        },
+        "authored_at_unix_micros": "1794268800000000",
+        "expires_at_unix_micros": "4102444800000000",
+        "content_type": "text/plain; charset=utf-8",
+        "body": "aGVsbG8gZnJvbSBodWI=",
+        "kind": "MESSAGE_KIND_APPLICATION",
+        "cc": [
+          {
+            "entity": {
+              "namespace": "bbs",
+              "entity_id": "ann"
+            },
+            "address_id": "native"
+          },
+          {
+            "entity": {
+              "namespace": "ops",
+              "entity_id": "theo"
+            },
+            "address_id": "native"
+          },
+          {
+            "entity": {
+              "namespace": "hub",
+              "entity_id": "will"
+            },
+            "address_id": "native",
+            "run_id": "run-1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "transfer-cc-recipient",
+      "producer": "go",
+      "frame_hex": "32d5030a1d68616e646f66662d7472616e736665722d63632d726563697069656e7412b3030a9102080310011aa6010a1e0a0368756212176d73672d63632d726563697069656e742d30303030303112150a0b0a03687562120477696c6c12066e61746976651a160a0c0a0362627312056672616e6b12066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d20687562500172160a0c0a0362627312056672616e6b12066e617469766522208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942a40c23ea98988114c4e58753ce12690eb16cd3132b500405d173abdd69159d07ad319f2ea1f580099552681c728e32da4ea8f4f298006994942454a0c07c57af207129c01080110011a320a0368756212056875622d311a208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942202010222208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c2a40f73479f113055244a3d1704c16f5909c22f6dde35838312d307b795a78f4b6f4127e96b0e1451f2d5b5d6a2025e71095afc5660b9685be022df8c3e6775ded0c",
+      "message_hex": "0a1e0a0368756212176d73672d63632d726563697069656e742d30303030303112150a0b0a03687562120477696c6c12066e61746976651a160a0c0a0362627312056672616e6b12066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d20687562500172160a0c0a0362627312056672616e6b12066e6174697665",
+      "message": {
+        "id": {
+          "namespace": "hub",
+          "message_id": "msg-cc-recipient-000001"
+        },
+        "sender": {
+          "entity": {
+            "namespace": "hub",
+            "entity_id": "will"
+          },
+          "address_id": "native"
+        },
+        "recipient": {
+          "entity": {
+            "namespace": "bbs",
+            "entity_id": "frank"
+          },
+          "address_id": "native"
+        },
+        "authored_at_unix_micros": "1794268800000000",
+        "expires_at_unix_micros": "4102444800000000",
+        "content_type": "text/plain; charset=utf-8",
+        "body": "aGVsbG8gZnJvbSBodWI=",
+        "kind": "MESSAGE_KIND_APPLICATION",
+        "cc": [
+          {
+            "entity": {
+              "namespace": "bbs",
+              "entity_id": "frank"
+            },
+            "address_id": "native"
+          }
+        ]
+      },
+      "reject": "invalid_message"
+    },
+    {
+      "name": "transfer-cc-twice",
+      "producer": "go",
+      "frame_hex": "32e5030a1968616e646f66662d7472616e736665722d63632d747769636512c7030aa502080310011aba010a1e0a0368756212176d73672d63632d74776963652d3030303030303030303112150a0b0a03687562120477696c6c12066e61746976651a160a0c0a0362627312056672616e6b12066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d20687562500172140a0a0a036262731203616e6e12066e617469766572140a0a0a036262731203616e6e12066e617469766522208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942a40d16792bb0af6a51d83672b39f6da9b0d201cce02bd6729d862496e41cbd6fb248d773358313d64bb5a62afff3fe1af4030b335495a456632af07c6e8c34a7709129c01080110011a320a0368756212056875622d311a208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942202010222208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c2a40f73479f113055244a3d1704c16f5909c22f6dde35838312d307b795a78f4b6f4127e96b0e1451f2d5b5d6a2025e71095afc5660b9685be022df8c3e6775ded0c",
+      "message_hex": "0a1e0a0368756212176d73672d63632d74776963652d3030303030303030303112150a0b0a03687562120477696c6c12066e61746976651a160a0c0a0362627312056672616e6b12066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d20687562500172140a0a0a036262731203616e6e12066e617469766572140a0a0a036262731203616e6e12066e6174697665",
+      "message": {
+        "id": {
+          "namespace": "hub",
+          "message_id": "msg-cc-twice-0000000001"
+        },
+        "sender": {
+          "entity": {
+            "namespace": "hub",
+            "entity_id": "will"
+          },
+          "address_id": "native"
+        },
+        "recipient": {
+          "entity": {
+            "namespace": "bbs",
+            "entity_id": "frank"
+          },
+          "address_id": "native"
+        },
+        "authored_at_unix_micros": "1794268800000000",
+        "expires_at_unix_micros": "4102444800000000",
+        "content_type": "text/plain; charset=utf-8",
+        "body": "aGVsbG8gZnJvbSBodWI=",
+        "kind": "MESSAGE_KIND_APPLICATION",
+        "cc": [
+          {
+            "entity": {
+              "namespace": "bbs",
+              "entity_id": "ann"
+            },
+            "address_id": "native"
+          },
+          {
+            "entity": {
+              "namespace": "bbs",
+              "entity_id": "ann"
+            },
+            "address_id": "native"
+          }
+        ]
+      },
+      "reject": "invalid_message"
+    },
+    {
+      "name": "transfer-cc-eleven",
+      "producer": "go",
+      "frame_hex": "32ad050a1a68616e646f66662d7472616e736665722d63632d656c6576656e128e050aec03080310011a81030a1e0a0368756212176d73672d63632d6d616e792d303030303030303030303112150a0b0a03687562120477696c6c12066e61746976651a160a0c0a0362627312056672616e6b12066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d20687562500172140a0a0a03626273120363633012066e617469766572140a0a0a03626273120363633112066e617469766572140a0a0a03626273120363633212066e617469766572140a0a0a03626273120363633312066e617469766572140a0a0a03626273120363633412066e617469766572140a0a0a03626273120363633512066e617469766572140a0a0a03626273120363633612066e617469766572140a0a0a03626273120363633712066e617469766572140a0a0a03626273120363633812066e617469766572140a0a0a03626273120363633912066e617469766572150a0b0a0362627312046363313012066e617469766522208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942a40644b14292744b8211777feadc6bf60f3d2bfe1d9f44b0294fe9de39e759bf8346cf36e2dea03391b7df49360f0d26b08eba1d284883246ce0aca8525ce9f860f129c01080110011a320a0368756212056875622d311a208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942202010222208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c2a40f73479f113055244a3d1704c16f5909c22f6dde35838312d307b795a78f4b6f4127e96b0e1451f2d5b5d6a2025e71095afc5660b9685be022df8c3e6775ded0c",
+      "message_hex": "0a1e0a0368756212176d73672d63632d6d616e792d303030303030303030303112150a0b0a03687562120477696c6c12066e61746976651a160a0c0a0362627312056672616e6b12066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d20687562500172140a0a0a03626273120363633012066e617469766572140a0a0a03626273120363633112066e617469766572140a0a0a03626273120363633212066e617469766572140a0a0a03626273120363633312066e617469766572140a0a0a03626273120363633412066e617469766572140a0a0a03626273120363633512066e617469766572140a0a0a03626273120363633612066e617469766572140a0a0a03626273120363633712066e617469766572140a0a0a03626273120363633812066e617469766572140a0a0a03626273120363633912066e617469766572150a0b0a0362627312046363313012066e6174697665",
+      "message": {
+        "id": {
+          "namespace": "hub",
+          "message_id": "msg-cc-many-00000000001"
+        },
+        "sender": {
+          "entity": {
+            "namespace": "hub",
+            "entity_id": "will"
+          },
+          "address_id": "native"
+        },
+        "recipient": {
+          "entity": {
+            "namespace": "bbs",
+            "entity_id": "frank"
+          },
+          "address_id": "native"
+        },
+        "authored_at_unix_micros": "1794268800000000",
+        "expires_at_unix_micros": "4102444800000000",
+        "content_type": "text/plain; charset=utf-8",
+        "body": "aGVsbG8gZnJvbSBodWI=",
+        "kind": "MESSAGE_KIND_APPLICATION",
+        "cc": [
+          {
+            "entity": {
+              "namespace": "bbs",
+              "entity_id": "cc0"
+            },
+            "address_id": "native"
+          },
+          {
+            "entity": {
+              "namespace": "bbs",
+              "entity_id": "cc1"
+            },
+            "address_id": "native"
+          },
+          {
+            "entity": {
+              "namespace": "bbs",
+              "entity_id": "cc2"
+            },
+            "address_id": "native"
+          },
+          {
+            "entity": {
+              "namespace": "bbs",
+              "entity_id": "cc3"
+            },
+            "address_id": "native"
+          },
+          {
+            "entity": {
+              "namespace": "bbs",
+              "entity_id": "cc4"
+            },
+            "address_id": "native"
+          },
+          {
+            "entity": {
+              "namespace": "bbs",
+              "entity_id": "cc5"
+            },
+            "address_id": "native"
+          },
+          {
+            "entity": {
+              "namespace": "bbs",
+              "entity_id": "cc6"
+            },
+            "address_id": "native"
+          },
+          {
+            "entity": {
+              "namespace": "bbs",
+              "entity_id": "cc7"
+            },
+            "address_id": "native"
+          },
+          {
+            "entity": {
+              "namespace": "bbs",
+              "entity_id": "cc8"
+            },
+            "address_id": "native"
+          },
+          {
+            "entity": {
+              "namespace": "bbs",
+              "entity_id": "cc9"
+            },
+            "address_id": "native"
+          },
+          {
+            "entity": {
+              "namespace": "bbs",
+              "entity_id": "cc10"
+            },
+            "address_id": "native"
+          }
+        ]
+      },
+      "reject": "invalid_message"
+    },
+    {
+      "name": "transfer-group-copy-cc",
+      "producer": "go",
+      "frame_hex": "328f040a1e68616e646f66662d7472616e736665722d67726f75702d636f70792d636312ec030aca02080310011adf010a1e0a0368756212176d73672d63632d636f70792d303030303030303030303112180a0e0a03687562120772656c6561736512066e61746976651a160a0c0a0362627312056672616e6b12066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d206875625001624c0a1d0a0368756212166d73672d63632d6f7269672d3030303030303030303112140a0a0a036875621203616e6e12066e61746976651a150a0b0a0362627312047468656f12066e617469766522208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942a40952ebedd4b0ece7d4b2df836f52b4b09569c3c73c4f17e7aaaf5b9f5057ddcfa776d09500ed9da7e0aeef94fe8b39da1951ea93edf094d8b949a3849c06ad703129c01080110011a320a0368756212056875622d311a208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942202010222208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c2a40f73479f113055244a3d1704c16f5909c22f6dde35838312d307b795a78f4b6f4127e96b0e1451f2d5b5d6a2025e71095afc5660b9685be022df8c3e6775ded0c",
+      "message_hex": "0a1e0a0368756212176d73672d63632d636f70792d303030303030303030303112180a0e0a03687562120772656c6561736512066e61746976651a160a0c0a0362627312056672616e6b12066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d206875625001624c0a1d0a0368756212166d73672d63632d6f7269672d3030303030303030303112140a0a0a036875621203616e6e12066e61746976651a150a0b0a0362627312047468656f12066e6174697665",
+      "message": {
+        "id": {
+          "namespace": "hub",
+          "message_id": "msg-cc-copy-00000000001"
+        },
+        "sender": {
+          "entity": {
+            "namespace": "hub",
+            "entity_id": "release"
+          },
+          "address_id": "native"
+        },
+        "recipient": {
+          "entity": {
+            "namespace": "bbs",
+            "entity_id": "frank"
+          },
+          "address_id": "native"
+        },
+        "authored_at_unix_micros": "1794268800000000",
+        "expires_at_unix_micros": "4102444800000000",
+        "content_type": "text/plain; charset=utf-8",
+        "body": "aGVsbG8gZnJvbSBodWI=",
+        "kind": "MESSAGE_KIND_APPLICATION",
+        "group_copy": {
+          "original": {
+            "namespace": "hub",
+            "message_id": "msg-cc-orig-0000000001"
+          },
+          "original_sender": {
+            "entity": {
+              "namespace": "hub",
+              "entity_id": "ann"
+            },
+            "address_id": "native"
+          },
+          "original_cc": [
+            {
+              "entity": {
+                "namespace": "bbs",
+                "entity_id": "theo"
+              },
+              "address_id": "native"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "transfer-group-copy-own-cc",
+      "producer": "go",
+      "frame_hex": "32aa040a2268616e646f66662d7472616e736665722d67726f75702d636f70792d6f776e2d63631283040ae102080310011af6010a1e0a0368756212176d73672d63632d636f70792d303030303030303030303212180a0e0a03687562120772656c6561736512066e61746976651a160a0c0a0362627312056672616e6b12066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d206875625001624c0a1d0a0368756212166d73672d63632d6f7269672d3030303030303030303112140a0a0a036875621203616e6e12066e61746976651a150a0b0a0362627312047468656f12066e617469766572150a0b0a0362627312047468656f12066e617469766522208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942a40e649fdc8986f7725aef0d605bc6c5bb8b03cdfc234218101dc6417cb7ea93dbfd03f4e2156c14e9c71ab3e5084479368b13861d5d5b9c0e802317fe82c686a0f129c01080110011a320a0368756212056875622d311a208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942202010222208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c2a40f73479f113055244a3d1704c16f5909c22f6dde35838312d307b795a78f4b6f4127e96b0e1451f2d5b5d6a2025e71095afc5660b9685be022df8c3e6775ded0c",
+      "message_hex": "0a1e0a0368756212176d73672d63632d636f70792d303030303030303030303212180a0e0a03687562120772656c6561736512066e61746976651a160a0c0a0362627312056672616e6b12066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d206875625001624c0a1d0a0368756212166d73672d63632d6f7269672d3030303030303030303112140a0a0a036875621203616e6e12066e61746976651a150a0b0a0362627312047468656f12066e617469766572150a0b0a0362627312047468656f12066e6174697665",
+      "message": {
+        "id": {
+          "namespace": "hub",
+          "message_id": "msg-cc-copy-00000000002"
+        },
+        "sender": {
+          "entity": {
+            "namespace": "hub",
+            "entity_id": "release"
+          },
+          "address_id": "native"
+        },
+        "recipient": {
+          "entity": {
+            "namespace": "bbs",
+            "entity_id": "frank"
+          },
+          "address_id": "native"
+        },
+        "authored_at_unix_micros": "1794268800000000",
+        "expires_at_unix_micros": "4102444800000000",
+        "content_type": "text/plain; charset=utf-8",
+        "body": "aGVsbG8gZnJvbSBodWI=",
+        "kind": "MESSAGE_KIND_APPLICATION",
+        "group_copy": {
+          "original": {
+            "namespace": "hub",
+            "message_id": "msg-cc-orig-0000000001"
+          },
+          "original_sender": {
+            "entity": {
+              "namespace": "hub",
+              "entity_id": "ann"
+            },
+            "address_id": "native"
+          },
+          "original_cc": [
+            {
+              "entity": {
+                "namespace": "bbs",
+                "entity_id": "theo"
+              },
+              "address_id": "native"
+            }
+          ]
+        },
+        "cc": [
+          {
+            "entity": {
+              "namespace": "bbs",
+              "entity_id": "theo"
+            },
+            "address_id": "native"
+          }
+        ]
+      },
+      "reject": "invalid_message"
+    },
+    {
       "name": "transfer-bad-signature",
       "producer": "go",
       "frame_hex": "32bd030a1e68616e646f66662d7472616e736665722d6261642d7369676e6174757265129a030af801080310011a8d010a1d0a0368756212166d73672d6261647369672d303030303030303030303112150a0b0a03687562120477696c6c12066e61746976651a160a0c0a0362627312056672616e6b12066e61746976652080c0d2938cfc97032880808fe8ede4a4073219746578742f706c61696e3b20636861727365743d7574662d383a0e68656c6c6f2066726f6d20687562500122208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942a40534bf2fa2c234af93c4723622131bb3fb082a79851088b1393023aaff20593c308860c7531ee8f372cf1b746eb9b80e4d52944d27f47af0499820a47e1c74d0a129c01080110011a320a0368756212056875622d311a208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3942202010222208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c2a40f73479f113055244a3d1704c16f5909c22f6dde35838312d307b795a78f4b6f4127e96b0e1451f2d5b5d6a2025e71095afc5660b9685be022df8c3e6775ded0c",
@@ -362,6 +964,11 @@
       "name": "transfer-result-rejected",
       "producer": "go",
       "frame_hex": "3a660a1f68616e646f66662d7472616e736665722d666f726569676e2d73656e64657210031a14726f7574655f6e6f745f617574686f72697a6564222b63726564656e7469616c20666f72206875622063616e6e6f74206173736572742073656e64657220626273"
+    },
+    {
+      "name": "transfer-result-refused",
+      "producer": "go",
+      "frame_hex": "3a530a1368616e646f66662d7472616e736665722d636310012a3a0a150a0b0a036f707312047468656f12066e61746976651211726563697069656e745f756e6b6e6f776e1a0e6e6f20656e74697479207468656f"
     },
     {
       "name": "heartbeat",

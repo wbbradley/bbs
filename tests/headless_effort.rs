@@ -144,6 +144,7 @@ impl Rig {
         self.client()
             .await
             .send(Self::request(proto::SendRequest {
+                cc: Vec::new(),
                 to: "EffortTest".into(),
                 body: body.into(),
                 control: control.map(Into::into),

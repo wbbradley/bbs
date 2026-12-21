@@ -6,6 +6,7 @@ pub mod auth;
 pub mod backend;
 pub mod blocker_choices;
 pub mod blocker_limits;
+pub mod cc;
 pub mod db;
 pub mod entity;
 pub mod find;

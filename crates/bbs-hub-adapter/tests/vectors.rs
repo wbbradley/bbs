@@ -365,8 +365,8 @@ fn every_interop_vector() {
     // noticed here.
     assert_eq!(
         (passed, transfers),
-        (15, 11),
-        "the vendored interop vectors (Hub main 88c76ff)"
+        (27, 22),
+        "the vendored interop vectors (Hub feat/d138-cc-replies 4f34e4d)"
     );
     eprintln!("interop vectors: {passed} passed ({transfers} transfers)");
 }
@@ -464,7 +464,13 @@ fn rust_rebuilds_go_transfers_byte_for_byte() {
             credential: Some(credential.clone()),
         }
         .encode_to_vec();
-        let frame = wire::transfer_frame(&format!("handoff-{}", v.name), &envelope);
+        // D138: a transfer for another namespace than the recipient's
+        // carries its destination.
+        let destination = match wire::parse_frame(&hex(&v.frame_hex)).unwrap().frame.payload {
+            Some(mp::federation_frame::Payload::Transfer(t)) => t.destination,
+            _ => String::new(),
+        };
+        let frame = wire::transfer_frame(&format!("handoff-{}", v.name), &envelope, &destination);
         assert_eq!(to_hex(&frame), v.frame_hex, "{}", v.name);
         rebuilt += 1;
     }

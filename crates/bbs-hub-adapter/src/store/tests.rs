@@ -20,6 +20,7 @@ fn outbound(store: &Store, n: u32, expires: i64) -> Intake {
             &format!("h{n}"),
             &origin(&format!("m{n}")),
             "hub",
+            "hub",
             format!("bytes {n}").as_bytes(),
             expires,
             10,
@@ -118,7 +119,7 @@ fn a_handoff_is_claimed_before_it_is_sent_and_settles_once() {
     // Only the stream it was attempted on may answer.
     assert!(
         !store
-            .outbound_result("h1", "conn-2", "received", "", "", 22)
+            .outbound_result("h1", "conn-2", "received", "", "", &[], 22)
             .unwrap()
     );
     assert!(
@@ -129,6 +130,7 @@ fn a_handoff_is_claimed_before_it_is_sent_and_settles_once() {
                 "rejected",
                 "recipient_unknown",
                 "no such recipient",
+                &[],
                 22
             )
             .unwrap()
@@ -136,7 +138,7 @@ fn a_handoff_is_claimed_before_it_is_sent_and_settles_once() {
     // The first result stands; a late send record never downgrades it.
     assert!(
         !store
-            .outbound_result("h1", "conn-1", "received", "", "", 23)
+            .outbound_result("h1", "conn-1", "received", "", "", &[], 23)
             .unwrap()
     );
     store.mark_sent(Direction::Outbound, c.id, 24).unwrap();
@@ -173,7 +175,7 @@ fn report_ids_are_never_reused() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);
     store
-        .owe_report("bbs-h1", "received", "", "", None, 1)
+        .owe_report("bbs-h1", "received", "", "", &[], None, 1)
         .unwrap();
     let first = store.unreported(0, 1, 10).unwrap();
     let after = first[0].id;
@@ -183,7 +185,7 @@ fn report_ids_are_never_reused() {
         .unwrap();
     assert!(store.unreported(0, 1, 10).unwrap().is_empty());
     store
-        .owe_report("bbs-h2", "received", "", "", None, 3)
+        .owe_report("bbs-h2", "received", "", "", &[], None, 3)
         .unwrap();
     let next = store.unreported(after, 1, 10).unwrap();
     assert_eq!(next.len(), 1, "the same stream's cursor finds the new one");
@@ -196,10 +198,10 @@ fn a_taken_result_is_kept_no_longer_than_its_deadline() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);
     store
-        .owe_report("bbs-h1", "received", "", "", Some(100), 1)
+        .owe_report("bbs-h1", "received", "", "", &[], Some(100), 1)
         .unwrap();
     store
-        .owe_report("bbs-h2", "received", "", "", None, 1)
+        .owe_report("bbs-h2", "received", "", "", &[], None, 1)
         .unwrap();
     let owed = store.unreported(0, 1, 10).unwrap();
     // Untaken past its deadline: still owed.
@@ -220,10 +222,10 @@ fn results_the_adapter_settles_itself_are_owed_too() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);
     store
-        .owe_report("bbs-h9", "rejected", "invalid_message", "bad", None, 1)
+        .owe_report("bbs-h9", "rejected", "invalid_message", "bad", &[], None, 1)
         .unwrap();
     store
-        .owe_report("bbs-h10", "received", "already_known", "", None, 2)
+        .owe_report("bbs-h10", "received", "already_known", "", &[], None, 2)
         .unwrap();
     let owed = store.unreported(0, 1, 10).unwrap();
     assert_eq!(
@@ -256,6 +258,7 @@ fn an_attempted_handoff_is_unknown_after_a_restart_and_never_offered_again() {
                 "relay-1",
                 "conn-1",
                 &origin("x1"),
+                "",
                 b"m",
                 b"e",
                 1_000,
@@ -285,7 +288,7 @@ fn an_attempted_handoff_is_unknown_after_a_restart_and_never_offered_again() {
     // An unknown handoff can still learn its result, without another try.
     assert!(
         store
-            .outbound_result("h1", "conn-1", "received", "", "", 31)
+            .outbound_result("h1", "conn-1", "received", "", "", &[], 31)
             .unwrap()
     );
 }
@@ -333,6 +336,7 @@ fn duplicates_and_conflicts_store_nothing_new() {
             "h9",
             &origin("m1"),
             "hub",
+            "hub",
             b"bytes 1",
             1_000,
             10,
@@ -351,6 +355,7 @@ fn duplicates_and_conflicts_store_nothing_new() {
             "h9",
             &origin("m1"),
             "hub",
+            "hub",
             b"changed",
             1_000,
             10,
@@ -363,6 +368,7 @@ fn duplicates_and_conflicts_store_nothing_new() {
             "h9",
             &origin("m1"),
             "hub",
+            "hub",
             b"changed",
             1_000,
             10,
@@ -372,11 +378,29 @@ fn duplicates_and_conflicts_store_nothing_new() {
     // A reused BBS handoff ID for another message, and the same handoff
     // offered again.
     let reused = store
-        .intake_outbound("bbs-h1", "h9", &origin("m2"), "hub", b"other", 1_000, 10)
+        .intake_outbound(
+            "bbs-h1",
+            "h9",
+            &origin("m2"),
+            "hub",
+            "hub",
+            b"other",
+            1_000,
+            10,
+        )
         .unwrap();
     assert_eq!(reused, Intake::HandoffReused);
     let repeated = store
-        .intake_outbound("bbs-h1", "h9", &origin("m1"), "hub", b"bytes 1", 1_000, 10)
+        .intake_outbound(
+            "bbs-h1",
+            "h9",
+            &origin("m1"),
+            "hub",
+            "hub",
+            b"bytes 1",
+            1_000,
+            10,
+        )
         .unwrap();
     assert!(matches!(repeated, Intake::Repeated(p) if p.state == "pending"));
 
@@ -387,6 +411,7 @@ fn duplicates_and_conflicts_store_nothing_new() {
                 "r",
                 "c",
                 &origin(id),
+                "",
                 bytes,
                 b"env",
                 1_000,
@@ -431,6 +456,7 @@ fn pending_work_past_its_deadline_is_rejected_as_expired() {
             "relay-1",
             "conn-1",
             &origin("x"),
+            "",
             b"m",
             b"e",
             50,
@@ -473,6 +499,7 @@ fn import(store: &mut Store, n: u32) -> i64 {
             &format!("relay-{n}"),
             "conn-1",
             &origin(&format!("x{n}")),
+            "",
             format!("m{n}").as_bytes(),
             b"e",
             1_000,
@@ -495,14 +522,14 @@ fn import_results_are_found_whatever_order_they_land_in() {
     let mut queued = HashSet::new();
     let ids = |owed: Vec<Outcome>| owed.iter().map(|o| o.id).collect::<Vec<_>>();
     store
-        .inbound_result("in-2", "received", "", "", 30)
+        .inbound_result("in-2", "received", "", "", &[], 30)
         .unwrap()
         .unwrap();
     let owed = store.relay_unreported("conn-1", &mut queued, 10).unwrap();
     assert_eq!(ids(owed), vec![second]);
     queued.insert((false, second));
     store
-        .inbound_result("in-1", "rejected", "recipient_unknown", "", 31)
+        .inbound_result("in-1", "rejected", "recipient_unknown", "", &[], 31)
         .unwrap()
         .unwrap();
     let owed = store.relay_unreported("conn-1", &mut queued, 10).unwrap();
@@ -521,7 +548,7 @@ fn import_results_are_found_whatever_order_they_land_in() {
     // A limit counts only rows not queued.
     let third = import(&mut store, 3);
     store
-        .inbound_result("in-3", "received", "", "", 32)
+        .inbound_result("in-3", "received", "", "", &[], 32)
         .unwrap()
         .unwrap();
     let owed = store.relay_unreported("conn-1", &mut queued, 1).unwrap();
@@ -563,6 +590,7 @@ fn bbs_results_settle_imports_once() {
             "relay-1",
             "conn-1",
             &origin("x"),
+            "",
             b"m",
             b"e",
             1_000,
@@ -572,7 +600,7 @@ fn bbs_results_settle_imports_once() {
     // No result before the import is offered.
     assert_eq!(
         store
-            .inbound_result("in-1", "received", "", "", 11)
+            .inbound_result("in-1", "received", "", "", &[], 11)
             .unwrap(),
         None
     );
@@ -582,7 +610,7 @@ fn bbs_results_settle_imports_once() {
         ("in-1", b"m".as_slice())
     );
     let o = store
-        .inbound_result("in-1", "received", "already_known", "", 13)
+        .inbound_result("in-1", "received", "already_known", "", &[], 13)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -591,7 +619,7 @@ fn bbs_results_settle_imports_once() {
     );
     assert_eq!(
         store
-            .inbound_result("in-1", "rejected", "x", "", 14)
+            .inbound_result("in-1", "rejected", "x", "", &[], 14)
             .unwrap(),
         None
     );
@@ -672,6 +700,7 @@ fn a_reoffered_import_lapses_to_unknown_not_rejected() {
             "relay-2",
             "conn-1",
             &origin("x2"),
+            "",
             b"m2",
             b"e",
             1_000,
@@ -721,6 +750,7 @@ fn a_duplicate_waits_for_its_original_result() {
                 "h-dup",
                 &origin("m1"),
                 "hub",
+                "hub",
                 b"bytes 1",
                 1_000,
                 22,
@@ -733,7 +763,16 @@ fn a_duplicate_waits_for_its_original_result() {
     assert!(matches!(dup(&store, "bbs-dup"), Intake::Repeated(p) if p.state == "sent"));
     assert_eq!(
         store
-            .intake_outbound("bbs-dup", "h-x", &origin("m9"), "hub", b"other", 1_000, 22)
+            .intake_outbound(
+                "bbs-dup",
+                "h-x",
+                &origin("m9"),
+                "hub",
+                "hub",
+                b"other",
+                1_000,
+                22
+            )
             .unwrap(),
         Intake::HandoffReused
     );
@@ -749,6 +788,7 @@ fn a_duplicate_waits_for_its_original_result() {
                 "rejected",
                 "recipient_unknown",
                 "nobody",
+                &[],
                 23
             )
             .unwrap()
@@ -773,6 +813,7 @@ fn a_duplicate_waits_for_its_original_result() {
             "relay-dup",
             "conn-2",
             &origin("x1"),
+            "",
             b"m1",
             b"e",
             1_000,
@@ -788,7 +829,7 @@ fn a_duplicate_waits_for_its_original_result() {
             .is_empty()
     );
     store
-        .inbound_result("in-1", "received", "", "", 26)
+        .inbound_result("in-1", "received", "", "", &[], 26)
         .unwrap()
         .unwrap();
     // Each is owed on the stream it came on: the duplicate as already known.
@@ -822,10 +863,10 @@ fn a_result_is_resent_only_for_a_while_after_it_was_first_taken() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);
     store
-        .owe_report("bbs-h1", "rejected", "invalid_message", "", None, 1)
+        .owe_report("bbs-h1", "rejected", "invalid_message", "", &[], None, 1)
         .unwrap();
     store
-        .owe_report("bbs-h2", "received", "", "", Some(500), 1)
+        .owe_report("bbs-h2", "received", "", "", &[], Some(500), 1)
         .unwrap();
     let owed = store.unreported(0, 2, 10).unwrap();
     for o in &owed {
@@ -865,6 +906,7 @@ fn a_resent_import_gets_one_result_and_an_unknown_one_none() {
                 relay_handoff,
                 connection,
                 &origin("x1"),
+                "",
                 b"m1",
                 b"e",
                 1_000,
@@ -881,7 +923,7 @@ fn a_resent_import_gets_one_result_and_an_unknown_one_none() {
         Intake::Duplicate(_)
     ));
     store
-        .inbound_result("in-1", "received", "", "", 26)
+        .inbound_result("in-1", "received", "", "", &[], 26)
         .unwrap()
         .unwrap();
     let mut queued = HashSet::new();
@@ -902,6 +944,7 @@ fn a_resent_import_gets_one_result_and_an_unknown_one_none() {
             "relay-dup2",
             "conn-3",
             &origin("x2"),
+            "",
             b"m2",
             b"e",
             1_000,
@@ -990,4 +1033,103 @@ fn a_backup_is_a_consistent_snapshot_of_a_store_in_use() {
         restored.counts(Direction::Outbound).unwrap(),
         [("pending".to_string(), 3)]
     );
+}
+
+/// Schema 3 migrates to 4 (D138): each outbound row is for its recipient's
+/// namespace, its duplicates kept, and another destination of the same
+/// message is new work.
+#[test]
+fn a_schema_3_store_migrates() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("adapter.db");
+    drop(open(&dir));
+    // Back to schema 3's tables.
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        r#"
+        PRAGMA foreign_keys = OFF;
+        DROP TABLE outbound;
+        CREATE TABLE outbound (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            bbs_handoff_id TEXT NOT NULL UNIQUE,
+            handoff_id TEXT NOT NULL UNIQUE,
+            origin_namespace TEXT NOT NULL,
+            origin_message_id TEXT NOT NULL,
+            recipient_namespace TEXT NOT NULL,
+            message BLOB NOT NULL,
+            expires_at INTEGER NOT NULL,
+            envelope BLOB,
+            state TEXT NOT NULL CHECK (state IN
+                ('pending', 'attempted', 'sent', 'received', 'rejected', 'unknown')),
+            connection_id TEXT,
+            reason TEXT,
+            detail TEXT,
+            created_at INTEGER NOT NULL,
+            attempted_at INTEGER,
+            updated_at INTEGER NOT NULL,
+            UNIQUE (origin_namespace, origin_message_id)
+        );
+        CREATE INDEX outbound_pending ON outbound (expires_at, id) WHERE state = 'pending';
+        CREATE INDEX outbound_attempted ON outbound (id) WHERE state = 'attempted';
+        CREATE INDEX outbound_sent ON outbound (expires_at) WHERE state = 'sent';
+        CREATE INDEX outbound_settled ON outbound (updated_at)
+            WHERE state IN ('received', 'rejected', 'unknown');
+        CREATE TRIGGER outbound_settled BEFORE UPDATE OF state ON outbound
+        WHEN OLD.state IN ('received', 'rejected')
+            OR (OLD.state IN ('sent', 'unknown') AND NEW.state IN ('pending', 'attempted'))
+        BEGIN SELECT RAISE(ABORT, 'settled'); END;
+        ALTER TABLE reports DROP COLUMN refused;
+        ALTER TABLE inbound DROP COLUMN destination;
+        ALTER TABLE inbound DROP COLUMN refused;
+        INSERT INTO outbound (bbs_handoff_id, handoff_id, origin_namespace, origin_message_id,
+            recipient_namespace, message, expires_at, state, created_at, updated_at)
+        VALUES ('bbs-h1', 'h1', 'bbs', 'm1', 'hub', x'01', 100, 'sent', 1, 1);
+        INSERT INTO outbound_duplicates (bbs_handoff_id, outbound_id, created_at)
+        VALUES ('bbs-h2', 1, 2);
+        PRAGMA user_version = 3;
+        "#,
+    )
+    .unwrap();
+    drop(conn);
+    let store = open(&dir);
+    assert_eq!(
+        store.state(Direction::Outbound, 1).unwrap().unwrap().0,
+        "sent"
+    );
+    let row: (String, i64) = store
+        .conn
+        .query_row(
+            "SELECT o.destination, (SELECT count(*) FROM outbound_duplicates d
+                 WHERE d.outbound_id = o.id)
+             FROM outbound o WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(row, ("hub".to_string(), 1));
+    // The settled trigger came back with the table.
+    assert!(
+        store
+            .conn
+            .execute("UPDATE outbound SET state = 'pending' WHERE id = 1", [])
+            .is_err()
+    );
+    let other = store
+        .intake_outbound(
+            "bbs-h3",
+            "h3",
+            &origin("m1"),
+            "hub",
+            "lab",
+            b"\x01",
+            100,
+            10,
+        )
+        .unwrap();
+    assert!(matches!(other, Intake::New), "{other:?}");
+    let version: i64 = store
+        .conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, VERSION);
 }

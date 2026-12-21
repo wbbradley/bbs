@@ -32,6 +32,66 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
 
 use crate::files;
 
+/// The outbound table, created as `{table}`: one row per message and
+/// destination namespace (D138), each keeping the addresses its result
+/// refused, as an encoded `TransferResult` carrying only that list.
+const OUTBOUND_TABLE: &str = r#"
+CREATE TABLE {table} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bbs_handoff_id TEXT NOT NULL UNIQUE,
+    handoff_id TEXT NOT NULL UNIQUE,
+    origin_namespace TEXT NOT NULL,
+    origin_message_id TEXT NOT NULL,
+    recipient_namespace TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    message BLOB NOT NULL,
+    expires_at INTEGER NOT NULL,
+    envelope BLOB,
+    state TEXT NOT NULL CHECK (state IN
+        ('pending', 'attempted', 'sent', 'received', 'rejected', 'unknown')),
+    connection_id TEXT,
+    reason TEXT,
+    detail TEXT,
+    refused BLOB,
+    created_at INTEGER NOT NULL,
+    attempted_at INTEGER,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (origin_namespace, origin_message_id, destination)
+);
+"#;
+
+/// The outbound table's indexes and trigger.
+const OUTBOUND_INDEXES: &str = r#"
+CREATE INDEX outbound_pending ON outbound (expires_at, id) WHERE state = 'pending';
+CREATE INDEX outbound_attempted ON outbound (id) WHERE state = 'attempted';
+CREATE INDEX outbound_sent ON outbound (expires_at) WHERE state = 'sent';
+CREATE INDEX outbound_settled ON outbound (updated_at)
+    WHERE state IN ('received', 'rejected', 'unknown');
+CREATE TRIGGER outbound_settled BEFORE UPDATE OF state ON outbound
+WHEN OLD.state IN ('received', 'rejected')
+    OR (OLD.state IN ('sent', 'unknown') AND NEW.state IN ('pending', 'attempted'))
+BEGIN SELECT RAISE(ABORT, 'a handoff never returns to pending once sent, nor changes once settled'); END;
+"#;
+
+/// Schema 3 to 4 (D138): outbound rows keyed by destination as well, each
+/// with its refused addresses; refused addresses on results for BBS and on
+/// imports, and each import's destination. Existing outbound rows are for
+/// their recipient's namespace.
+const MIGRATE_3: &str = r#"
+INSERT INTO outbound_v4 (id, bbs_handoff_id, handoff_id, origin_namespace, origin_message_id,
+    recipient_namespace, destination, message, expires_at, envelope, state, connection_id,
+    reason, detail, created_at, attempted_at, updated_at)
+SELECT id, bbs_handoff_id, handoff_id, origin_namespace, origin_message_id,
+    recipient_namespace, recipient_namespace, message, expires_at, envelope, state,
+    connection_id, reason, detail, created_at, attempted_at, updated_at
+FROM outbound;
+DROP TABLE outbound;
+ALTER TABLE outbound_v4 RENAME TO outbound;
+ALTER TABLE reports ADD COLUMN refused BLOB;
+ALTER TABLE inbound ADD COLUMN destination TEXT NOT NULL DEFAULT '';
+ALTER TABLE inbound ADD COLUMN refused BLOB;
+"#;
+
 const SCHEMA: &str = r#"
 CREATE TABLE identity (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -70,31 +130,6 @@ CREATE TABLE relay_session (
     ready_at INTEGER,
     ended_at INTEGER
 );
-CREATE TABLE outbound (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    bbs_handoff_id TEXT NOT NULL UNIQUE,
-    handoff_id TEXT NOT NULL UNIQUE,
-    origin_namespace TEXT NOT NULL,
-    origin_message_id TEXT NOT NULL,
-    recipient_namespace TEXT NOT NULL,
-    message BLOB NOT NULL,
-    expires_at INTEGER NOT NULL,
-    envelope BLOB,
-    state TEXT NOT NULL CHECK (state IN
-        ('pending', 'attempted', 'sent', 'received', 'rejected', 'unknown')),
-    connection_id TEXT,
-    reason TEXT,
-    detail TEXT,
-    created_at INTEGER NOT NULL,
-    attempted_at INTEGER,
-    updated_at INTEGER NOT NULL,
-    UNIQUE (origin_namespace, origin_message_id)
-);
-CREATE INDEX outbound_pending ON outbound (expires_at, id) WHERE state = 'pending';
-CREATE INDEX outbound_attempted ON outbound (id) WHERE state = 'attempted';
-CREATE INDEX outbound_sent ON outbound (expires_at) WHERE state = 'sent';
-CREATE INDEX outbound_settled ON outbound (updated_at)
-    WHERE state IN ('received', 'rejected', 'unknown');
 -- Results for BBS's handoffs: owed until a transport takes one (taken_at),
 -- then kept a while to send again on a new stream. AUTOINCREMENT: a
 -- stream's reporting cursor only moves forward, so IDs are never reused.
@@ -106,7 +141,8 @@ CREATE TABLE reports (
     detail TEXT NOT NULL,
     expires_at INTEGER,
     created_at INTEGER NOT NULL,
-    taken_at INTEGER
+    taken_at INTEGER,
+    refused BLOB
 );
 CREATE TABLE inbound (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -122,6 +158,10 @@ CREATE TABLE inbound (
         ('pending', 'attempted', 'sent', 'received', 'rejected', 'unknown')),
     reason TEXT,
     detail TEXT,
+    -- D138: the transfer's destination as BBS is offered it ('' for the
+    -- recipient's namespace), and the addresses BBS's result refused.
+    destination TEXT NOT NULL DEFAULT '',
+    refused BLOB,
     -- Whether BBS's result went to the relay stream it came on.
     reported INTEGER NOT NULL DEFAULT 0,
     -- Offered again after an earlier offer's result was lost: BBS may have
@@ -161,19 +201,23 @@ CREATE TABLE inbound_duplicates (
 CREATE INDEX inbound_duplicates_of ON inbound_duplicates (inbound_id);
 CREATE INDEX inbound_duplicates_unreported ON inbound_duplicates (relay_connection, id)
     WHERE reported = 0;
-CREATE TRIGGER outbound_settled BEFORE UPDATE OF state ON outbound
-WHEN OLD.state IN ('received', 'rejected')
-    OR (OLD.state IN ('sent', 'unknown') AND NEW.state IN ('pending', 'attempted'))
-BEGIN SELECT RAISE(ABORT, 'a handoff never returns to pending once sent, nor changes once settled'); END;
 CREATE TRIGGER inbound_settled BEFORE UPDATE OF state ON inbound
 WHEN OLD.state IN ('received', 'rejected')
     OR (OLD.state IN ('sent', 'unknown') AND NEW.state = 'attempted')
 BEGIN SELECT RAISE(ABORT, 'an import never changes once settled, and is re-offered only from pending'); END;
 "#;
 
-/// The schema version. The adapter is unreleased: an older store is not
-/// migrated, the operator deletes it.
-const VERSION: i64 = 3;
+/// The schema version. A store at schema 3 is migrated; older ones, from
+/// development builds, are not: the operator deletes them.
+const VERSION: i64 = 4;
+
+/// The whole schema, for a new store.
+fn schema() -> String {
+    format!(
+        "{SCHEMA}{}{OUTBOUND_INDEXES}",
+        OUTBOUND_TABLE.replace("{table}", "outbound")
+    )
+}
 
 /// `path` with `suffix` appended: `-wal` and `-shm`, as SQLite names its WAL
 /// files, or the adapter's own `.lock`.
@@ -260,9 +304,30 @@ pub fn backup(path: &Path, destination: &Path) -> Result<()> {
 /// Owe BBS an outbound row's result (`?2` is now); the caller adds the row
 /// filter.
 const OWE_REPORT: &str = "INSERT INTO reports (bbs_handoff_id, state, reason, detail, expires_at,
-         created_at)
-     SELECT bbs_handoff_id, state, coalesce(reason, ''), coalesce(detail, ''), expires_at, ?2
+         created_at, refused)
+     SELECT bbs_handoff_id, state, coalesce(reason, ''), coalesce(detail, ''), expires_at, ?2,
+         refused
      FROM outbound";
+
+/// Addresses refused (D138), as stored: an encoded `TransferResult`
+/// carrying only its refused list; None for none.
+fn encode_refused(refused: &[mp::AddressRefusal]) -> Option<Vec<u8>> {
+    (!refused.is_empty()).then(|| {
+        mp::TransferResult {
+            refused: refused.to_vec(),
+            ..Default::default()
+        }
+        .encode_to_vec()
+    })
+}
+
+/// The refused addresses stored as [`encode_refused`] writes them.
+pub(crate) fn decode_refused(bytes: Option<Vec<u8>>) -> Vec<mp::AddressRefusal> {
+    bytes
+        .and_then(|b| mp::TransferResult::decode(b.as_slice()).ok())
+        .map(|r| r.refused)
+        .unwrap_or_default()
+}
 
 /// A settled handoff's result as its duplicates get it: received is
 /// already known, a rejection is the original's. `o` is the original's row.
@@ -323,6 +388,9 @@ pub struct Claimed {
     pub id: i64,
     pub handoff_id: String,
     pub bytes: Vec<u8>,
+    /// The destination to send it with (D138): empty for the recipient's
+    /// namespace.
+    pub destination: String,
 }
 
 /// A handoff's settled result.
@@ -341,6 +409,8 @@ pub struct Outcome {
     /// For an import's result to the relay: `id` is a duplicate transfer's
     /// (in `inbound_duplicates`), answered with its original's result.
     pub duplicate: bool,
+    /// The addresses the result refused (D138).
+    pub refused: Vec<mp::AddressRefusal>,
 }
 
 /// Which direction a handoff goes.
@@ -372,8 +442,10 @@ fn owe_outbound(conn: &Connection, id: i64, now: i64) -> Result<()> {
     conn.execute(&format!("{OWE_REPORT} WHERE id = ?1"), params![id, now])?;
     conn.execute(
         &format!(
-            "INSERT INTO reports (bbs_handoff_id, state, reason, detail, expires_at, created_at)
-             SELECT d.bbs_handoff_id, {DUPLICATE_RESULT}, o.expires_at, ?2
+            "INSERT INTO reports (bbs_handoff_id, state, reason, detail, expires_at, created_at,
+                 refused)
+             SELECT d.bbs_handoff_id, {DUPLICATE_RESULT}, o.expires_at, ?2,
+                 CASE o.state WHEN 'rejected' THEN o.refused END
              FROM outbound_duplicates d JOIN outbound o ON o.id = d.outbound_id
              WHERE o.id = ?1"
         ),
@@ -451,10 +523,34 @@ impl Store {
         match version {
             0 => {
                 let tx = self.conn.transaction()?;
-                tx.execute_batch(SCHEMA)?;
+                tx.execute_batch(&schema())?;
                 tx.pragma_update(None, "user_version", VERSION)?;
                 tx.commit()?;
                 Ok(())
+            }
+            3 => {
+                // The outbound table is rebuilt: foreign keys stay off while
+                // it is, so its duplicates are not deleted with it (SQLite
+                // ignores the pragma inside a transaction).
+                self.conn.pragma_update(None, "foreign_keys", false)?;
+                let migrated = (|| -> Result<()> {
+                    let tx = self.conn.transaction()?;
+                    tx.execute_batch(&OUTBOUND_TABLE.replace("{table}", "outbound_v4"))?;
+                    tx.execute_batch(MIGRATE_3)?;
+                    tx.execute_batch(OUTBOUND_INDEXES)?;
+                    let broken: i64 =
+                        tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+                            r.get(0)
+                        })?;
+                    if broken > 0 {
+                        bail!("migrating the adapter store broke {broken} foreign keys");
+                    }
+                    tx.pragma_update(None, "user_version", VERSION)?;
+                    tx.commit()?;
+                    Ok(())
+                })();
+                self.conn.pragma_update(None, "foreign_keys", true)?;
+                migrated.context("migrating the adapter store from schema 3 to 4")
             }
             VERSION => Ok(()),
             v if v < VERSION => bail!(
@@ -689,9 +785,11 @@ impl Store {
 
     // ---- handoffs ------------------------------------------------------------
 
-    /// Store a message BBS handed off for Hub, pending. A handoff ID BBS
-    /// used before is a repeat (same bytes) or a reuse (other bytes); a known
-    /// origin is a duplicate when its bytes match, else a conflict. A
+    /// Store a message BBS handed off for Hub, for namespace `destination`,
+    /// pending. A handoff ID BBS used before is a repeat (same bytes) or a
+    /// reuse (other bytes); a known origin with other bytes is a conflict,
+    /// and with the same bytes, for the same destination, a duplicate: a
+    /// new destination is new work (D138). A
     /// duplicate of a handoff not yet settled is recorded, to be owed its
     /// result once it has one; otherwise, in every case but new, nothing
     /// new is stored.
@@ -702,6 +800,7 @@ impl Store {
         handoff_id: &str,
         origin: &mp::MessageRef,
         recipient_namespace: &str,
+        destination: &str,
         message: &[u8],
         expires_at: i64,
         now: i64,
@@ -720,7 +819,7 @@ impl Store {
                 Intake::HandoffReused
             });
         }
-        if let Some(intake) = self.known(Direction::Outbound, origin, message)? {
+        if let Some(intake) = self.known(Direction::Outbound, origin, Some(destination), message)? {
             if let Intake::Duplicate(prior) = &intake
                 && !prior.settled()
             {
@@ -734,14 +833,16 @@ impl Store {
         }
         self.conn.execute(
             "INSERT INTO outbound (bbs_handoff_id, handoff_id, origin_namespace, origin_message_id,
-                 recipient_namespace, message, expires_at, state, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?8)",
+                 recipient_namespace, destination, message, expires_at, state, created_at,
+                 updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, ?9)",
             params![
                 bbs_handoff_id,
                 handoff_id,
                 origin.namespace,
                 origin.message_id,
                 recipient_namespace,
+                destination,
                 message,
                 expires_at,
                 now
@@ -751,7 +852,9 @@ impl Store {
     }
 
     /// Store a verified message from the relay for BBS, pending, as
-    /// [`Store::intake_outbound`] does.
+    /// [`Store::intake_outbound`] does, to offer with `destination` (empty
+    /// for the recipient's namespace). Every import is for this
+    /// installation's namespace, so a message has one.
     #[allow(clippy::too_many_arguments)]
     pub fn intake_inbound(
         &self,
@@ -759,12 +862,13 @@ impl Store {
         relay_handoff_id: &str,
         relay_connection: &str,
         origin: &mp::MessageRef,
+        destination: &str,
         message: &[u8],
         envelope: &[u8],
         expires_at: i64,
         now: i64,
     ) -> Result<Intake> {
-        if let Some(intake) = self.known(Direction::Inbound, origin, message)? {
+        if let Some(intake) = self.known(Direction::Inbound, origin, None, message)? {
             if let Intake::Duplicate(prior) = &intake
                 && !prior.settled()
             {
@@ -783,8 +887,8 @@ impl Store {
         self.conn.execute(
             "INSERT INTO inbound (handoff_id, relay_handoff_id, relay_connection,
                  origin_namespace, origin_message_id, message, envelope, expires_at, state,
-                 created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, ?9)",
+                 created_at, updated_at, destination)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, ?9, ?10)",
             params![
                 handoff_id,
                 relay_handoff_id,
@@ -794,23 +898,46 @@ impl Store {
                 message,
                 envelope,
                 expires_at,
-                now
+                now,
+                destination
             ],
         )?;
         Ok(Intake::New)
     }
 
+    /// A known origin: a conflict when any row of it has other bytes,
+    /// else a duplicate of the row for `destination` (outbound), if any.
     fn known(
         &self,
         dir: Direction,
         origin: &mp::MessageRef,
+        destination: Option<&str>,
         message: &[u8],
     ) -> Result<Option<Intake>> {
-        let found = self.prior(
-            dir,
-            "origin_namespace = ?1 AND origin_message_id = ?2",
-            &[&origin.namespace, &origin.message_id],
+        let conflict: bool = self.conn.query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM {} WHERE origin_namespace = ?1
+                     AND origin_message_id = ?2 AND message != ?3)",
+                dir.table()
+            ),
+            params![origin.namespace, origin.message_id, message],
+            |r| r.get(0),
         )?;
+        if conflict {
+            return Ok(Some(Intake::Conflict));
+        }
+        let found = match destination {
+            Some(d) => self.prior(
+                dir,
+                "origin_namespace = ?1 AND origin_message_id = ?2 AND destination = ?3",
+                &[&origin.namespace, &origin.message_id, d],
+            )?,
+            None => self.prior(
+                dir,
+                "origin_namespace = ?1 AND origin_message_id = ?2",
+                &[&origin.namespace, &origin.message_id],
+            )?,
+        };
         Ok(found.map(|(bytes, prior)| {
             if bytes == message {
                 Intake::Duplicate(prior)
@@ -950,16 +1077,18 @@ impl Store {
         seal: impl FnOnce(&[u8]) -> Vec<u8>,
     ) -> Result<Option<Claimed>> {
         let tx = self.conn.transaction()?;
-        type Row = (i64, String, Vec<u8>, Option<Vec<u8>>);
+        type Row = (i64, String, Vec<u8>, Option<Vec<u8>>, String);
         let row: Option<Row> = tx
             .query_row(
-                "SELECT id, handoff_id, message, envelope FROM outbound
+                "SELECT id, handoff_id, message, envelope,
+                     CASE WHEN destination = recipient_namespace THEN '' ELSE destination END
+                 FROM outbound
                  WHERE state = 'pending' AND expires_at > ?1 ORDER BY id LIMIT 1",
                 [now],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
-        let Some((id, handoff_id, message, envelope)) = row else {
+        let Some((id, handoff_id, message, envelope, destination)) = row else {
             return Ok(None);
         };
         let envelope = envelope.unwrap_or_else(|| seal(&message));
@@ -974,21 +1103,22 @@ impl Store {
             id,
             handoff_id,
             bytes: envelope,
+            destination,
         }))
     }
 
     /// Claim the oldest unexpired pending inbound handoff for BBS.
     pub fn claim_inbound(&mut self, now: i64) -> Result<Option<Claimed>> {
         let tx = self.conn.transaction()?;
-        let row: Option<(i64, String, Vec<u8>)> = tx
+        let row: Option<(i64, String, Vec<u8>, String)> = tx
             .query_row(
-                "SELECT id, handoff_id, message FROM inbound
+                "SELECT id, handoff_id, message, destination FROM inbound
                  WHERE state = 'pending' AND expires_at > ?1 ORDER BY id LIMIT 1",
                 [now],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let Some((id, handoff_id, message)) = row else {
+        let Some((id, handoff_id, message, destination)) = row else {
             return Ok(None);
         };
         tx.execute(
@@ -1001,6 +1131,7 @@ impl Store {
             id,
             handoff_id,
             bytes: message,
+            destination,
         }))
     }
 
@@ -1034,6 +1165,7 @@ impl Store {
     /// only from the stream it was attempted on, and only over attempted,
     /// sent or unknown: the first result stands. Returns whether it changed
     /// the handoff (and so has a result to report to BBS).
+    #[allow(clippy::too_many_arguments)]
     pub fn outbound_result(
         &self,
         handoff_id: &str,
@@ -1041,17 +1173,26 @@ impl Store {
         state: &str,
         reason: &str,
         detail: &str,
+        refused: &[mp::AddressRefusal],
         now: i64,
     ) -> Result<bool> {
         let tx = self.conn.unchecked_transaction()?;
         let id: Option<i64> = tx
             .query_row(
                 "UPDATE outbound SET state = ?3, reason = NULLIF(?4, ''), detail = NULLIF(?5, ''),
-                     updated_at = ?6
+                     updated_at = ?6, refused = ?7
                  WHERE handoff_id = ?1 AND connection_id = ?2
                      AND state IN ('attempted', 'sent', 'unknown')
                  RETURNING id",
-                params![handoff_id, connection, state, reason, detail, now],
+                params![
+                    handoff_id,
+                    connection,
+                    state,
+                    reason,
+                    detail,
+                    now,
+                    encode_refused(refused)
+                ],
                 |r| r.get(0),
             )
             .optional()?;
@@ -1071,13 +1212,21 @@ impl Store {
         state: &str,
         reason: &str,
         detail: &str,
+        refused: &[mp::AddressRefusal],
         now: i64,
     ) -> Result<Option<Outcome>> {
         let changed = self.conn.execute(
             "UPDATE inbound SET state = ?2, reason = NULLIF(?3, ''), detail = NULLIF(?4, ''),
-                 updated_at = ?5
+                 updated_at = ?5, refused = ?6
              WHERE handoff_id = ?1 AND state IN ('attempted', 'sent', 'unknown')",
-            params![handoff_id, state, reason, detail, now],
+            params![
+                handoff_id,
+                state,
+                reason,
+                detail,
+                now,
+                encode_refused(refused)
+            ],
         )?;
         if changed == 0 {
             return Ok(None);
@@ -1091,7 +1240,7 @@ impl Store {
             .query_row(
                 &format!(
                     "SELECT id, relay_handoff_id, relay_connection, state,
-                         coalesce(reason, ''), coalesce(detail, '')
+                         coalesce(reason, ''), coalesce(detail, ''), refused
                      FROM inbound WHERE {filter}"
                 ),
                 [key],
@@ -1104,6 +1253,7 @@ impl Store {
                         reason: r.get(4)?,
                         detail: r.get(5)?,
                         duplicate: false,
+                        refused: decode_refused(r.get(6)?),
                     })
                 },
             )
@@ -1119,19 +1269,30 @@ impl Store {
     /// settled itself (refused, already known, or a repeat's stored result),
     /// kept as a relay's result is. `expires_at` is the message's deadline,
     /// when it has one.
+    #[allow(clippy::too_many_arguments)]
     pub fn owe_report(
         &self,
         bbs_handoff_id: &str,
         state: &str,
         reason: &str,
         detail: &str,
+        refused: &[mp::AddressRefusal],
         expires_at: Option<i64>,
         now: i64,
     ) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO reports (bbs_handoff_id, state, reason, detail, expires_at, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![bbs_handoff_id, state, reason, detail, expires_at, now],
+            "INSERT INTO reports (bbs_handoff_id, state, reason, detail, expires_at, created_at,
+                 refused)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                bbs_handoff_id,
+                state,
+                reason,
+                detail,
+                expires_at,
+                now,
+                encode_refused(refused)
+            ],
         )?;
         Ok(())
     }
@@ -1143,7 +1304,7 @@ impl Store {
     /// a stream's cursor misses none.
     pub fn unreported(&self, after: i64, now: i64, limit: usize) -> Result<Vec<Outcome>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, bbs_handoff_id, '', state, reason, detail
+            "SELECT id, bbs_handoff_id, '', state, reason, detail, refused
              FROM reports WHERE id > ?1 AND (taken_at IS NULL
                  OR (taken_at + ?3 > ?2 AND coalesce(expires_at, ?2 + 1) > ?2))
              ORDER BY id LIMIT ?4",
@@ -1157,6 +1318,7 @@ impl Store {
                 reason: r.get(4)?,
                 detail: r.get(5)?,
                 duplicate: false,
+                refused: decode_refused(r.get(6)?),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1196,11 +1358,12 @@ impl Store {
     ) -> Result<Vec<Outcome>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT 0, id, relay_handoff_id, relay_connection, state, coalesce(reason, ''),
-                 coalesce(detail, '')
+                 coalesce(detail, ''), refused
              FROM inbound WHERE relay_connection = ?1 AND reported = 0
                  AND state IN ('received', 'rejected')
              UNION ALL
-             SELECT 1, d.id, d.relay_handoff_id, d.relay_connection, {DUPLICATE_RESULT}
+             SELECT 1, d.id, d.relay_handoff_id, d.relay_connection, {DUPLICATE_RESULT},
+                 CASE o.state WHEN 'rejected' THEN o.refused END
              FROM inbound_duplicates d JOIN inbound o ON o.id = d.inbound_id
              WHERE d.relay_connection = ?1 AND d.reported = 0
                  AND o.state IN ('received', 'rejected')
@@ -1225,6 +1388,7 @@ impl Store {
                     reason: r.get(5)?,
                     detail: r.get(6)?,
                     duplicate: key.0,
+                    refused: decode_refused(r.get(7)?),
                 });
             }
         }

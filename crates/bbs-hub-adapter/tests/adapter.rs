@@ -52,13 +52,6 @@ fn credential(authority: u8, namespace: &str, installation: &str, subject: u8) -
     )
 }
 
-fn free_addr() -> SocketAddr {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-}
-
 // ---- BBS --------------------------------------------------------------------
 
 /// A BBS server in namespace `bbs` with human `will`, his agent `scout`
@@ -150,6 +143,11 @@ impl Bbs {
 
     /// Send as agent `scout`; returns the message's ID.
     async fn send(&self, to: &str, body: &str) -> i64 {
+        self.send_cc(to, &[], body).await
+    }
+
+    /// Send as agent `scout` with cc; returns the message's ID.
+    async fn send_cc(&self, to: &str, cc: &[&str], body: &str) -> i64 {
         let remote = backend::Remote::connect(
             &self.main.to_string(),
             service::Caller {
@@ -161,6 +159,7 @@ impl Bbs {
         .unwrap();
         backend::Backend::Remote(remote)
             .send(proto::SendRequest {
+                cc: cc.iter().map(|c| c.to_string()).collect(),
                 to: to.into(),
                 body: body.into(),
                 control: None,
@@ -230,6 +229,9 @@ struct Relay {
     find: bool,
     /// Whether its hello lists group-read.v1.
     group: bool,
+    /// Whether the adapter's hello is to list cc.v1: streams that differ
+    /// are let go (see [`Relay::open`]).
+    cc: bool,
 }
 
 /// One adapter's stream at the relay.
@@ -263,6 +265,7 @@ impl Relay {
             conns,
             find: false,
             group: false,
+            cc: true,
         }
     }
 
@@ -277,8 +280,21 @@ impl Relay {
         peer
     }
 
-    /// Take the next stream through the hellos.
+    /// Take the next stream through the hellos, whose hello lists cc.v1
+    /// as `self.cc` says. D138: a stream opened before the adapter heard
+    /// BBS's hello lacks cc.v1 and registers no route; BBS's hello ends it
+    /// when it lists cc.v1, and the next stream lists it too.
     async fn open(&mut self) -> Peer {
+        loop {
+            let mut peer = self.open_any().await;
+            if peer.cc() == self.cc {
+                return peer;
+            }
+            while peer.next_any().await.is_some() {}
+        }
+    }
+
+    async fn open_any(&mut self) -> Peer {
         let (rx, tx) = timeout(WAIT, self.conns.recv())
             .await
             .expect("the adapter connects")
@@ -309,7 +325,12 @@ impl Relay {
             (hello.protocol_major, hello.installation_id.as_str()),
             (1, "bbs-1")
         );
-        assert_eq!(hello.capabilities, ["find.v1", "group-read.v1"]);
+        assert!(
+            hello.capabilities == ["find.v1", "group-read.v1"]
+                || hello.capabilities == ["find.v1", "group-read.v1", "cc.v1"],
+            "{:?}",
+            hello.capabilities
+        );
         peer.hello = hello;
         peer
     }
@@ -320,6 +341,11 @@ fn frame(p: F) -> mp::FederationFrame {
 }
 
 impl Peer {
+    /// Whether the adapter's hello listed cc.v1: BBS's did (D138).
+    fn cc(&self) -> bool {
+        self.hello.capabilities.iter().any(|c| c == "cc.v1")
+    }
+
     /// Answer the trust query that opens every stream.
     async fn trust(&mut self) {
         let F::TrustQuery(q) = self.next().await else {
@@ -396,6 +422,7 @@ impl Peer {
     /// frame may come first.
     async fn barrier(&mut self) {
         self.send(F::Transfer(mp::Transfer {
+            destination: String::new(),
             handoff_id: "barrier!".into(),
             envelope: None,
         }))
@@ -412,7 +439,14 @@ impl Peer {
     }
 
     async fn transfer(&self, handoff: &str, envelope: mp::SignedEnvelope) {
+        self.transfer_to(handoff, "", envelope).await;
+    }
+
+    /// A transfer for `destination` (D138; empty is the recipient's
+    /// namespace).
+    async fn transfer_to(&self, handoff: &str, destination: &str, envelope: mp::SignedEnvelope) {
         self.send(F::Transfer(mp::Transfer {
+            destination: destination.into(),
             handoff_id: handoff.into(),
             envelope: Some(envelope),
         }))
@@ -558,6 +592,8 @@ struct Running {
     bbs_ready: BbsReady,
     /// Ping BBS behind what is queued for it, and wait for the pong.
     bbs_sync: BbsReady,
+    bbs_gone: BbsReady,
+    bbs_cc: watch::Receiver<Option<bool>>,
     /// Changes whenever the adapter's store may have.
     changes: watch::Receiver<()>,
     /// The enrolled list, and the last one queued for BBS.
@@ -580,6 +616,8 @@ impl Running {
         let ready: Ready = std::sync::Arc::new(adapter.relay_ready());
         let bbs_ready: BbsReady = std::sync::Arc::new(adapter.bbs_ready());
         let bbs_sync: BbsReady = std::sync::Arc::new(adapter.bbs_sync());
+        let bbs_gone: BbsReady = std::sync::Arc::new(adapter.bbs_gone());
+        let bbs_cc = adapter.bbs_cc();
         let changes = adapter.store_changes();
         let enrolled = adapter.enrolled();
         let enrolled_sent = adapter.enrolled_sent();
@@ -598,10 +636,35 @@ impl Running {
             ready,
             bbs_ready,
             bbs_sync,
+            bbs_gone,
+            bbs_cc,
             changes,
             enrolled,
             enrolled_sent,
         }
+    }
+
+    /// Start an adapter whose BBS says hello once, listing cc.v1, and is
+    /// then gone: the adapter registers its route only once it has heard
+    /// BBS's hello this run (D138).
+    async fn heard_once(relay: SocketAddr, store: &std::path::Path, opts: Options) -> Running {
+        let (bbs, mut conns) = FakeBbs::start().await;
+        let adapter = Running::start_with(settings(bbs, relay, "unused", "bbs"), store, opts);
+        let conn = FakeBbs::accept(&mut conns, &["cc.v1"]).await;
+        let mut cc = adapter.bbs_cc.clone();
+        timeout(WAIT, cc.wait_for(|c| *c == Some(true)))
+            .await
+            .expect("the adapter reads BBS's hello in time")
+            .expect("the adapter is open");
+        drop(conns);
+        drop(conn);
+        assert!(
+            timeout(WAIT, (adapter.bbs_gone)())
+                .await
+                .expect("the adapter sees BBS go in time"),
+            "the adapter is open"
+        );
+        adapter
     }
 
     /// Wait until the adapter has `peer`'s stream ready for federation, as
@@ -754,6 +817,7 @@ async fn outbound_sends_are_signed_and_their_results_reach_bbs() {
     }
     let answer = |handoff: &str, disposition: mp::TransferDisposition, code: &str| {
         F::TransferResult(mp::TransferResult {
+            refused: Vec::new(),
             handoff_id: handoff.into(),
             disposition: disposition as i32,
             error_code: code.into(),
@@ -887,6 +951,7 @@ async fn inbound_transfers_are_verified_imported_and_answered() {
     let mut copy = hub_message("msg-6", "will/scout", "to the group");
     copy.sender = address("hub", "release");
     copy.group_copy = Some(mp::GroupCopy {
+        original_cc: Vec::new(),
         original: Some(mp::MessageRef {
             namespace: "hub".into(),
             message_id: "msg-orig".into(),
@@ -965,9 +1030,7 @@ async fn work_waits_for_the_side_that_is_down() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_attempted_send_is_not_replayed_after_a_restart() {
     let mut w = World::new().await;
-    let bbs_offline = free_addr();
     let relay = w.relay.addr;
-    let settings = || settings(bbs_offline, relay, "unused", "bbs");
     {
         // A previous run: two sends taken from BBS, one claimed for a stream
         // when the process stopped.
@@ -986,6 +1049,7 @@ async fn an_attempted_send_is_not_replayed_after_a_restart() {
                     &format!("h{n}"),
                     message.id.as_ref().unwrap(),
                     "hub",
+                    "hub",
                     &message.encode_to_vec(),
                     now_micros() + 3_600_000_000,
                     1,
@@ -998,7 +1062,7 @@ async fn an_attempted_send_is_not_replayed_after_a_restart() {
             .unwrap();
         assert_eq!(c.handoff_id, "h1");
     }
-    let adapter = Running::start(settings(), &w.store);
+    let adapter = Running::heard_once(relay, &w.store, options()).await;
     let mut peer = w.relay.accept(&adapter).await;
     let F::Transfer(t) = peer.next().await else {
         panic!("the send known unsent goes");
@@ -1021,7 +1085,7 @@ async fn an_attempted_send_is_not_replayed_after_a_restart() {
     adapter.stop().await.unwrap();
 
     // Restart again: nothing is offered, neither the sent nor the unknown.
-    let adapter = Running::start(settings(), &w.store);
+    let adapter = Running::heard_once(relay, &w.store, options()).await;
     let mut peer = w.relay.accept(&adapter).await;
     assert!(peer.quiet().await.is_none(), "sent work is never resent");
     // The unknown one may still learn its result, on its own stream only.
@@ -1062,6 +1126,7 @@ async fn imports_lost_with_a_stream_are_offered_again() {
                     &format!("t{n}"),
                     "old-conn",
                     &origin,
+                    "",
                     &bytes,
                     b"env",
                     now_micros() + 3_600_000_000,
@@ -1247,10 +1312,7 @@ async fn directory_queries_are_answered_and_signed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_directory_query_without_bbs_says_the_home_is_offline() {
     let mut w = World::new().await;
-    let adapter = Running::start(
-        settings(free_addr(), w.relay.addr, "unused", "bbs"),
-        &w.store,
-    );
+    let adapter = Running::heard_once(w.relay.addr, &w.store, options()).await;
     let mut peer = w.relay.accept(&adapter).await;
     let q = mp::DirectoryQuery {
         query_id: "q1".into(),
@@ -2171,6 +2233,7 @@ fn stored_sends_of(store: &std::path::Path, n: u32, body: usize) {
                 &format!("h{i}"),
                 message.id.as_ref().unwrap(),
                 "hub",
+                "hub",
                 &message.encode_to_vec(),
                 now_micros() + 3_600_000_000,
                 1,
@@ -2193,11 +2256,8 @@ fn quick(peer_timeout: Duration) -> Options {
 #[tokio::test(flavor = "multi_thread")]
 async fn heartbeats_flow_and_a_silent_relay_is_cut() {
     let mut w = World::new().await;
-    let adapter = Running::start_with(
-        settings(free_addr(), w.relay.addr, "unused", "bbs"),
-        &w.store,
-        quick(Duration::from_millis(800)),
-    );
+    let adapter =
+        Running::heard_once(w.relay.addr, &w.store, quick(Duration::from_millis(800))).await;
     let mut peer = w.relay.accept(&adapter).await;
     let mut beats = 0;
     let start = tokio::time::Instant::now();
@@ -2222,11 +2282,8 @@ async fn a_relay_that_stops_reading_is_cut_and_untaken_transfers_go_next_time() 
     const SENDS: u32 = 100;
     let mut w = World::new().await;
     stored_sends(&w.store, SENDS);
-    let adapter = Running::start_with(
-        settings(free_addr(), w.relay.addr, "unused", "bbs"),
-        &w.store,
-        quick(Duration::from_millis(1500)),
-    );
+    let adapter =
+        Running::heard_once(w.relay.addr, &w.store, quick(Duration::from_millis(1500))).await;
     let mut first = w.relay.open().await;
     let conn1 = first.hello.connection_id.clone();
     first.trust().await;
@@ -2237,6 +2294,7 @@ async fn a_relay_that_stops_reading_is_cut_and_untaken_transfers_go_next_time() 
     for i in 0..1200 {
         first
             .send(F::Transfer(mp::Transfer {
+                destination: String::new(),
                 handoff_id: format!("{i}{}", "!".repeat(3000)),
                 envelope: None,
             }))
@@ -2318,11 +2376,7 @@ async fn heartbeats_go_ahead_of_a_full_transfer_queue() {
     const SENDS: u32 = 150;
     let mut w = World::new().await;
     stored_sends_of(&w.store, SENDS, 50_000);
-    let adapter = Running::start_with(
-        settings(free_addr(), w.relay.addr, "unused", "bbs"),
-        &w.store,
-        quick(Duration::from_secs(10)),
-    );
+    let adapter = Running::heard_once(w.relay.addr, &w.store, quick(Duration::from_secs(10))).await;
     let mut peer = w.relay.accept(&adapter).await;
     let mut transfers = 0;
     // Heartbeats seen while the queue is still full of transfers: after the
@@ -2357,11 +2411,7 @@ async fn heartbeats_go_ahead_of_a_full_transfer_queue() {
 #[tokio::test(flavor = "multi_thread")]
 async fn trust_changes_are_retried_until_applied() {
     let mut w = World::new().await;
-    let adapter = Running::start_with(
-        settings(free_addr(), w.relay.addr, "unused", "bbs"),
-        &w.store,
-        quick(Duration::from_secs(10)),
-    );
+    let adapter = Running::heard_once(w.relay.addr, &w.store, quick(Duration::from_secs(10))).await;
     let mut peer = w.relay.accept(&adapter).await;
     peer.send(F::TrustChanged(mp::TrustChanged {
         namespace: "lab".into(),
@@ -2398,11 +2448,7 @@ async fn trust_changes_are_retried_until_applied() {
 #[tokio::test(flavor = "multi_thread")]
 async fn trust_changes_coalesce_and_permanent_refusals_stop() {
     let mut w = World::new().await;
-    let adapter = Running::start_with(
-        settings(free_addr(), w.relay.addr, "unused", "bbs"),
-        &w.store,
-        quick(Duration::from_secs(10)),
-    );
+    let adapter = Running::heard_once(w.relay.addr, &w.store, quick(Duration::from_secs(10))).await;
     let mut peer = w.relay.accept(&adapter).await;
     let changed = |namespace: &str| {
         F::TrustChanged(mp::TrustChanged {
@@ -2456,10 +2502,7 @@ async fn trust_changes_coalesce_and_permanent_refusals_stop() {
 async fn a_refused_route_claim_is_retried_on_a_new_stream() {
     let mut w = World::new().await;
     stored_sends(&w.store, 1);
-    let adapter = Running::start(
-        settings(free_addr(), w.relay.addr, "unused", "bbs"),
-        &w.store,
-    );
+    let adapter = Running::heard_once(w.relay.addr, &w.store, options()).await;
     let mut first = w.relay.open().await;
     first.trust().await;
     let claim = first.route().await;
@@ -2481,10 +2524,7 @@ async fn a_refused_route_claim_is_retried_on_a_new_stream() {
 #[tokio::test(flavor = "multi_thread")]
 async fn stopping_ends_the_relay_session() {
     let mut w = World::new().await;
-    let adapter = Running::start(
-        settings(free_addr(), w.relay.addr, "unused", "bbs"),
-        &w.store,
-    );
+    let adapter = Running::heard_once(w.relay.addr, &w.store, options()).await;
     let mut peer = w.relay.accept(&adapter).await;
     let store = w.store();
     adapter
@@ -2509,10 +2549,7 @@ async fn stopping_ends_the_relay_session() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bad_binding_does_not_spoil_its_trust_page() {
     let mut w = World::new().await;
-    let adapter = Running::start(
-        settings(free_addr(), w.relay.addr, "unused", "bbs"),
-        &w.store,
-    );
+    let adapter = Running::heard_once(w.relay.addr, &w.store, options()).await;
     let mut peer = w.relay.open().await;
     let F::TrustQuery(q) = peer.next().await else {
         panic!("a trust query");
@@ -2780,10 +2817,7 @@ async fn find_needs_find_v1_at_the_relay() {
 async fn a_find_query_without_bbs_says_the_home_is_offline() {
     let mut w = World::new().await;
     w.relay.find = true;
-    let adapter = Running::start(
-        settings(free_addr(), w.relay.addr, "unused", "bbs"),
-        &w.store,
-    );
+    let adapter = Running::heard_once(w.relay.addr, &w.store, options()).await;
     let mut peer = w.relay.accept(&adapter).await;
     peer.send(find_frame(&hub_find("f1", &["alpha"]), HUB_INSTALLATION).1)
         .await;
@@ -3345,7 +3379,7 @@ impl FakeBbs {
         };
         assert_eq!(
             hello.capabilities,
-            ["find.v1", "namespaces.v1", "group-read.v1"]
+            ["find.v1", "namespaces.v1", "group-read.v1", "cc.v1"]
         );
         tx.send(Ok(pb::BbsFrame {
             payload: Some(pb::bbs_frame::Payload::Hello(pb::BbsHello {
@@ -3373,7 +3407,7 @@ async fn the_adapter_sends_an_empty_enrolled_list_after_a_complete_read() {
         settings(bbs_addr, relay.addr, "t", "bbs"),
         &dir.path().join("adapter.db"),
     );
-    let (mut rx, _tx) = FakeBbs::accept(&mut conns, &["find.v1", "namespaces.v1"]).await;
+    let (mut rx, _tx) = FakeBbs::accept(&mut conns, &["find.v1", "namespaces.v1", "cc.v1"]).await;
     // Only BBS's own namespace is trusted: none are enrolled.
     let mut peer = relay.open().await;
     let F::TrustQuery(q) = peer.next().await else {
@@ -3411,7 +3445,7 @@ async fn a_bbs_without_namespaces_v1_hears_no_enrolled_list() {
     let store = dir.path().join("adapter.db");
     let mut relay = Relay::start().await;
     let adapter = Running::start(settings(bbs_addr, relay.addr, "t", "bbs"), &store);
-    let (mut rx, tx) = FakeBbs::accept(&mut conns, &["find.v1"]).await;
+    let (mut rx, tx) = FakeBbs::accept(&mut conns, &["find.v1", "cc.v1"]).await;
     let send = |p: In| {
         let tx = tx.clone();
         async move {
@@ -3556,7 +3590,7 @@ async fn over_4096_enrolled_namespaces_send_over_limit() {
     let (bbs_addr, mut conns) = FakeBbs::start().await;
     let mut relay = Relay::start().await;
     let adapter = Running::start(settings(bbs_addr, relay.addr, "t", "bbs"), &store);
-    let (mut rx, _tx) = FakeBbs::accept(&mut conns, &["find.v1", "namespaces.v1"]).await;
+    let (mut rx, _tx) = FakeBbs::accept(&mut conns, &["find.v1", "namespaces.v1", "cc.v1"]).await;
     // With hub, 4,097 are enrolled after the relay's complete read.
     let peer = relay.accept(&adapter).await;
     loop {
@@ -4044,5 +4078,300 @@ async fn remote_group_reads_time_out_and_are_checked_first() {
         .expect("at once, not at the deadline")
         .unwrap();
     assert_eq!(result.error_code, "relay_unavailable", "{result:?}");
+    adapter.stop().await.unwrap();
+}
+
+// ---- D138: cc -------------------------------------------------------------
+
+/// A message from `will@hub` to `ada@hub`, cc'ing `cc`.
+fn hub_cc_message(id: &str, cc: Vec<mp::AddressRef>, body: &str) -> mp::Message {
+    mp::Message {
+        recipient: address("hub", "ada"),
+        cc,
+        ..hub_message(id, "x", body)
+    }
+}
+
+/// The next offer of an import the adapter makes a fake BBS.
+async fn next_import(rx: &mut Streaming<pb::AdapterFrame>) -> pb::MessageOffer {
+    loop {
+        let f = timeout(WAIT, rx.message())
+            .await
+            .expect("a frame in time")
+            .unwrap()
+            .expect("the stream is open");
+        if let Some(pb::adapter_frame::Payload::Incoming(offer)) = f.payload {
+            return offer;
+        }
+    }
+}
+
+/// The next result the adapter gives a fake BBS for its send.
+async fn next_send_result(rx: &mut Streaming<pb::AdapterFrame>) -> pb::HandoffResult {
+    loop {
+        let f = timeout(WAIT, rx.message())
+            .await
+            .expect("a frame in time")
+            .unwrap()
+            .expect("the stream is open");
+        if let Some(pb::adapter_frame::Payload::OutgoingResult(r)) = f.payload {
+            return r;
+        }
+    }
+}
+
+/// Let `peer`'s stream go: it ends for a fresh hello.
+async fn ended(mut peer: Peer) {
+    while peer.next_any().await.is_some() {}
+}
+
+/// One message with cc leaves BBS once per destination namespace, and
+/// each handoff's result, with the addresses it refused, reaches BBS.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_message_reaches_two_namespaces_through_the_relay() {
+    let mut w = World::new().await;
+    let adapter = w.adapter();
+    let mut peer = w.relay.accept(&adapter).await;
+    let (_vdir, check) = verifier();
+    let message = w
+        .bbs
+        .send_cc("id:will@hub", &["id:kim@lab", "id:lee@lab"], "to two")
+        .await;
+    let mut transfers = std::collections::HashMap::new();
+    for _ in 0..2 {
+        let F::Transfer(t) = peer.next().await else {
+            panic!("a transfer");
+        };
+        let envelope = t.envelope.clone().unwrap().encode_to_vec();
+        let v = verify::envelope(&check, &envelope).expect("the envelope verifies");
+        assert_eq!(v.message.body, b"to two");
+        assert_eq!(v.message.cc.len(), 2);
+        transfers.insert(t.destination.clone(), (t.handoff_id, v.bytes));
+    }
+    // The recipient's namespace is the empty destination; both carry the
+    // same signed bytes.
+    let (hub, lab) = (&transfers[""], &transfers["lab"]);
+    assert_eq!(hub.1, lab.1);
+    peer.send(F::TransferResult(mp::TransferResult {
+        handoff_id: hub.0.clone(),
+        disposition: mp::TransferDisposition::Received as i32,
+        ..Default::default()
+    }))
+    .await;
+    peer.send(F::TransferResult(mp::TransferResult {
+        handoff_id: lab.0.clone(),
+        disposition: mp::TransferDisposition::Received as i32,
+        refused: vec![mp::AddressRefusal {
+            address: address("lab", "lee"),
+            reason: "recipient_unknown".into(),
+            detail: "no such recipient".into(),
+        }],
+        ..Default::default()
+    }))
+    .await;
+    let store = w.store();
+    adapter
+        .until("both results reported to BBS", || {
+            store.counts(Direction::Outbound).unwrap() == vec![("received".to_string(), 2)]
+                && store.owed_reports().unwrap() == 0
+        })
+        .await;
+    adapter.bbs_sync().await;
+    assert_eq!(w.bbs.outbox(message), ("received".to_string(), None));
+    let d = db::integration::outbox_destinations(&w.bbs.db(), message).unwrap();
+    assert_eq!(
+        d.iter()
+            .map(|d| (d.namespace.as_str(), d.state.as_str(), d.refused.len()))
+            .collect::<Vec<_>>(),
+        [("hub", "received", 0), ("lab", "received", 1)]
+    );
+    adapter.stop().await.unwrap();
+}
+
+/// A transfer for BBS's namespace as a cc's destination is imported, each
+/// address admitted or refused on its own; one for another namespace is
+/// refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cc_transfer_reaches_bbs_as_its_destination() {
+    let mut w = World::new().await;
+    let adapter = w.adapter();
+    let mut peer = w.relay.accept(&adapter).await;
+    let m = hub_cc_message(
+        "cc-1",
+        vec![
+            address("bbs", "will/scout").unwrap(),
+            address("bbs", "nobody").unwrap(),
+        ],
+        "cc'd",
+    );
+    let bytes = m.encode_to_vec();
+    peer.transfer_to("t1", "bbs", hub_envelope(&bytes)).await;
+    let r = peer.result().await;
+    assert_eq!(
+        r.disposition,
+        mp::TransferDisposition::Received as i32,
+        "{r:?}"
+    );
+    assert_eq!(
+        r.refused
+            .iter()
+            .map(|r| (r.address.clone(), r.reason.as_str()))
+            .collect::<Vec<_>>(),
+        [(address("bbs", "nobody"), "recipient_unknown")]
+    );
+    assert_eq!(w.bbs.imported("cc-1").as_deref(), Some(bytes.as_slice()));
+    // Not this home's destination.
+    let other = hub_cc_message("cc-2", vec![address("bbs", "will").unwrap()], "x");
+    peer.transfer_to("t2", "lab", hub_envelope(&other.encode_to_vec()))
+        .await;
+    let r = peer.result().await;
+    assert_eq!(
+        (r.disposition, r.error_code.as_str()),
+        (
+            mp::TransferDisposition::Rejected as i32,
+            "route_not_authorized"
+        )
+    );
+    adapter.stop().await.unwrap();
+}
+
+/// The adapter before BBS: its relay stream comes up first, without cc.v1
+/// and without a route, so nothing is sent to its namespace; BBS's hello
+/// with cc.v1 brings a fresh stream that claims the route, and a cc
+/// transfer then reaches BBS.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_relay_stream_waits_for_bbs_before_claiming_its_route() {
+    let (bbs_addr, mut conns) = FakeBbs::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut relay = Relay::start().await;
+    let adapter = Running::start(
+        settings(bbs_addr, relay.addr, "t", "bbs"),
+        &dir.path().join("adapter.db"),
+    );
+    relay.cc = false;
+    let mut early = relay.open().await;
+    early.trust().await;
+    assert!(
+        early.quiet().await.is_none(),
+        "no route is claimed before BBS's hello"
+    );
+    let (mut rx, tx) = FakeBbs::accept(&mut conns, &["cc.v1"]).await;
+    ended(early).await;
+    relay.cc = true;
+    let peer = relay.accept(&adapter).await;
+    let m = hub_cc_message("cc-1", vec![address("bbs", "will/scout").unwrap()], "late");
+    peer.transfer_to("t1", "bbs", hub_envelope(&m.encode_to_vec()))
+        .await;
+    let offer = next_import(&mut rx).await;
+    assert_eq!(offer.destination, "bbs");
+    tx.send(Ok(pb::BbsFrame {
+        payload: Some(pb::bbs_frame::Payload::IncomingResult(pb::HandoffResult {
+            handoff_id: offer.handoff_id,
+            disposition: pb::HandoffDisposition::Received as i32,
+            ..Default::default()
+        })),
+    }))
+    .await
+    .unwrap();
+    let mut peer = peer;
+    let r = peer.result().await;
+    assert_eq!(
+        (r.handoff_id.as_str(), r.disposition),
+        ("t1", mp::TransferDisposition::Received as i32)
+    );
+    adapter.stop().await.unwrap();
+}
+
+/// An adapter with cc.v1 and a BBS without it, then BBS upgraded: until
+/// then cc is refused both ways, and the upgrade brings a fresh relay hello
+/// listing cc.v1, after which cc passes; a downgrade withdraws it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn bbs_upgraded_after_its_adapter_brings_cc_with_a_fresh_hello() {
+    let (bbs_addr, mut conns) = FakeBbs::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut relay = Relay::start().await;
+    let adapter = Running::start(
+        settings(bbs_addr, relay.addr, "t", "bbs"),
+        &dir.path().join("adapter.db"),
+    );
+    let (mut rx, tx) = FakeBbs::accept(&mut conns, &[]).await;
+    relay.cc = false;
+    let mut peer = relay.accept(&adapter).await;
+    // Inbound: refused at the adapter, each address named.
+    let m = hub_cc_message("cc-1", vec![address("bbs", "will/scout").unwrap()], "early");
+    let bytes = m.encode_to_vec();
+    peer.transfer_to("t1", "bbs", hub_envelope(&bytes)).await;
+    let r = peer.result().await;
+    assert_eq!(
+        (r.disposition, r.error_code.as_str(), r.refused.len()),
+        (
+            mp::TransferDisposition::Rejected as i32,
+            "cc_unsupported",
+            1
+        )
+    );
+    // Outbound: a BBS that did not list cc.v1 may not send cc.
+    let out = mp::Message {
+        id: Some(mp::MessageRef {
+            namespace: "bbs".into(),
+            message_id: "out-1".into(),
+        }),
+        sender: address("bbs", "will/scout"),
+        recipient: address("hub", "ada"),
+        cc: vec![address("lab", "kim").unwrap()],
+        ..hub_message("x", "x", "out")
+    };
+    tx.send(Ok(pb::BbsFrame {
+        payload: Some(pb::bbs_frame::Payload::Outgoing(pb::MessageOffer {
+            handoff_id: "o1".into(),
+            message: Some(mp::EncodedMessage {
+                format_major: 1,
+                message_bytes: out.encode_to_vec(),
+            }),
+            destination: String::new(),
+        })),
+    }))
+    .await
+    .unwrap();
+    let r = next_send_result(&mut rx).await;
+    assert_eq!(
+        (r.handoff_id.as_str(), r.reason.as_str()),
+        ("o1", "cc_unsupported")
+    );
+
+    // BBS upgrades: its new hello lists cc.v1, and the relay stream starts
+    // again with a hello that does too.
+    drop((rx, tx));
+    let (mut rx, tx) = FakeBbs::accept(&mut conns, &["cc.v1"]).await;
+    ended(peer).await;
+    relay.cc = true;
+    let mut peer = relay.accept(&adapter).await;
+    let m = hub_cc_message("cc-2", vec![address("bbs", "will/scout").unwrap()], "now");
+    peer.transfer_to("t2", "bbs", hub_envelope(&m.encode_to_vec()))
+        .await;
+    let offer = next_import(&mut rx).await;
+    assert_eq!(offer.destination, "bbs");
+    tx.send(Ok(pb::BbsFrame {
+        payload: Some(pb::bbs_frame::Payload::IncomingResult(pb::HandoffResult {
+            handoff_id: offer.handoff_id,
+            disposition: pb::HandoffDisposition::Received as i32,
+            ..Default::default()
+        })),
+    }))
+    .await
+    .unwrap();
+    let r = peer.result().await;
+    assert_eq!(
+        (r.handoff_id.as_str(), r.disposition),
+        ("t2", mp::TransferDisposition::Received as i32)
+    );
+
+    // And back: a BBS without cc.v1 withdraws it from the relay hello.
+    drop((rx, tx));
+    let _bbs = FakeBbs::accept(&mut conns, &[]).await;
+    ended(peer).await;
+    relay.cc = false;
+    let peer = relay.accept(&adapter).await;
+    assert!(!peer.cc());
     adapter.stop().await.unwrap();
 }

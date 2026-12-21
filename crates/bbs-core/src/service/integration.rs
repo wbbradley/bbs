@@ -169,6 +169,7 @@ pub fn hello(conn: &Connection, integration: &str) -> Result<pb::BbsHello> {
             crate::find::CAPABILITY.to_string(),
             NAMESPACES_CAPABILITY.to_string(),
             crate::groupread::CAPABILITY.to_string(),
+            crate::cc::CAPABILITY.to_string(),
         ],
     })
 }
@@ -316,10 +317,12 @@ pub struct Claim {
 
 /// Claim `integration`'s oldest pending handoff: mark it attempted, and
 /// commit, before the caller sends it. Work whose deadline passed is
-/// rejected as expired instead; work held while publication is off stays
-/// pending. Returns the outbox row and the offer to send, and how many rows
-/// it rejected on the way (each mailed its sender a notice).
-pub fn claim(conn: &mut Connection, integration: &str) -> Result<Claim> {
+/// rejected as expired instead, and so is a message with cc when the
+/// adapter's hello lacks cc.v1 (`cc`), as `cc_unsupported` (D138); work
+/// held while publication is off stays pending. Returns the outbox row and
+/// the offer to send, and how many rows it rejected on the way (each mailed
+/// its sender a notice).
+pub fn claim(conn: &mut Connection, integration: &str, cc: bool) -> Result<Claim> {
     with_ctx(conn, &NO_CALLER, |ctx| {
         let mut claim = Claim::default();
         if store::publishes(ctx.conn, integration)? != Some(true) {
@@ -346,9 +349,28 @@ pub fn claim(conn: &mut Connection, integration: &str) -> Result<Claim> {
                 }
                 continue;
             };
+            let message = mp::Message::decode(bytes.as_slice()).unwrap_or_default();
+            if !cc && !message.cc.is_empty() {
+                if refuse_unsupported(ctx, work.id, &message, &work.destination)? {
+                    claim.failed += 1;
+                }
+                continue;
+            }
             if !store::set_outbox_state(ctx.conn, work.id, &["pending"], "attempted", None)? {
                 continue;
             }
+            // Empty for the recipient's own namespace, as Transfer.destination.
+            let recipient_namespace = message
+                .recipient
+                .as_ref()
+                .and_then(|r| r.entity.as_ref())
+                .map(|e| e.namespace.as_str())
+                .unwrap_or_default();
+            let destination = if work.destination == recipient_namespace {
+                String::new()
+            } else {
+                work.destination
+            };
             claim.handoff = Some((
                 work.id,
                 pb::MessageOffer {
@@ -357,6 +379,7 @@ pub fn claim(conn: &mut Connection, integration: &str) -> Result<Claim> {
                         format_major: 1,
                         message_bytes: bytes,
                     }),
+                    destination,
                 },
             ));
             return Ok(claim);
@@ -364,6 +387,29 @@ pub fn claim(conn: &mut Connection, integration: &str) -> Result<Claim> {
         Ok(claim)
     })
 }
+
+/// Refuse pending outbox row `outbox`, for `message` with cc to namespace
+/// `destination`, as `cc_unsupported`: its adapter lacks cc.v1, so the
+/// handoff is never sent. Its addresses there are recorded as refused, and
+/// the sender gets a notice. Returns whether the row moved.
+pub(super) fn refuse_unsupported(
+    ctx: &Ctx,
+    outbox: i64,
+    message: &mp::Message,
+    destination: &str,
+) -> Result<bool> {
+    let detail = "the integration's adapter does not support cc (cc.v1)";
+    let refused = crate::cc::refusals(
+        &crate::cc::named(message, destination),
+        CC_UNSUPPORTED,
+        detail,
+    );
+    store::set_outbox_refused(ctx.conn, outbox, &refused)?;
+    fail(ctx, outbox, &["pending"], CC_UNSUPPORTED, detail)
+}
+
+/// D138: a message with cc refused toward a peer without cc.v1.
+pub const CC_UNSUPPORTED: &str = "cc_unsupported";
 
 /// A claimed handoff the transport took: `sent`. It never replaces a result
 /// the adapter already reported, nor an `unknown`.
@@ -425,8 +471,44 @@ fn failure_text(reason: &str) -> &'static str {
         "sender_not_permitted" => "the recipient does not accept messages from you",
         "frame_too_large" => "it was too large",
         "unsupported_content" => "its content is not supported",
+        CC_UNSUPPORTED => "the integration does not support cc yet",
+        "cc_group" => "a group cannot be cc'd",
         _ => "it was refused",
     }
+}
+
+/// Who an outbox row's handoff was for: the recipient for its own
+/// namespace's row, else each address the message names in the row's
+/// destination (D138), as `id:` references.
+fn row_addresses(failed: &store::Failed) -> String {
+    if failed.destination == failed.recipient_namespace {
+        return failed.recipient.clone();
+    }
+    let message = failed
+        .encoded
+        .as_deref()
+        .and_then(|b| mp::Message::decode(b).ok())
+        .unwrap_or_default();
+    let named: Vec<String> = crate::cc::named(&message, &failed.destination)
+        .iter()
+        .filter_map(shown_address)
+        .collect();
+    if named.is_empty() {
+        format!("namespace {}", failed.destination)
+    } else {
+        named.join(", ")
+    }
+}
+
+/// An address as BBS shows a remote one: `id:ENTITY@NAMESPACE`.
+pub fn shown_address(a: &mp::AddressRef) -> Option<String> {
+    let e = a.entity.as_ref()?;
+    Some(entity::remote_display(
+        &e.namespace,
+        &e.entity_id,
+        &a.address_id,
+        a.run_id.as_deref().unwrap_or(""),
+    ))
 }
 
 /// Move outbox row `id` from one of `from` to `rejected`, with `reason` and
@@ -444,7 +526,7 @@ fn fail(ctx: &Ctx, id: i64, from: &[&str], reason: &str, detail: &str) -> Result
     let failed = store::failed(ctx.conn, id)?;
     let body = format!(
         "Not delivered: your message to {} (sent {}) was not delivered: {}.",
-        failed.recipient,
+        row_addresses(&failed),
         failed.created_at,
         failure_text(reason)
     );
@@ -470,7 +552,8 @@ fn uncertain(ctx: &Ctx, id: i64, from: &[&str], detail: &str) -> Result<bool> {
     let body = format!(
         "Delivery uncertain: your message to {} (sent {}) may not have arrived. BBS will \
          not send it again.",
-        failed.recipient, failed.created_at
+        row_addresses(&failed),
+        failed.created_at
     );
     store::insert_notice(ctx.conn, &failed, &db::new_message_id(), &body, &ctx.now_s)?;
     tracing::info!(
@@ -523,6 +606,21 @@ pub fn record_result(
     }
     check_text("outgoing_result reason", &result.reason, MAX_CODE_BYTES)?;
     check_text("outgoing_result detail", &result.detail, MAX_DETAIL_BYTES)?;
+    // D138: the addresses refused, at most the recipient and its cc.
+    if result.refused.len() > crate::cc::MAX + 1 {
+        return Err(invalid(format!(
+            "outgoing_result refuses {} addresses; at most {}",
+            result.refused.len(),
+            crate::cc::MAX + 1
+        )));
+    }
+    for r in &result.refused {
+        if !r.address.as_ref().is_some_and(crate::cc::valid_address) {
+            return Err(invalid("outgoing_result refuses an incomplete address"));
+        }
+        check_text("a refusal's reason", &r.reason, MAX_CODE_BYTES)?;
+        check_text("a refusal's detail", &r.detail, MAX_DETAIL_BYTES)?;
+    }
     let (state, detail) = match pb::HandoffDisposition::try_from(result.disposition) {
         Ok(pb::HandoffDisposition::Received) => ("received", None),
         Ok(pb::HandoffDisposition::AlreadyKnown) => ("received", Some("already_known")),
@@ -530,7 +628,7 @@ pub fn record_result(
         _ => return Err(invalid("outgoing_result has no disposition")),
     };
     with_ctx(conn, &NO_CALLER, |ctx| {
-        let Some((id, _)) = store::outbox_handoff(ctx.conn, integration, &result.handoff_id)?
+        let Some((id, current)) = store::outbox_handoff(ctx.conn, integration, &result.handoff_id)?
         else {
             tracing::warn!(
                 integration,
@@ -540,6 +638,10 @@ pub fn record_result(
             return Ok(false);
         };
         let from = &["attempted", "sent", "unknown"];
+        // The first result stands, refusals included.
+        if !result.refused.is_empty() && from.contains(&current.as_str()) {
+            store::set_outbox_refused(ctx.conn, id, &result.refused)?;
+        }
         if state == "rejected" {
             let reason = if result.reason.is_empty() {
                 "rejected"
@@ -613,11 +715,20 @@ fn route(ctx: &Ctx, namespace: &str, what: &str) -> Result<String> {
     }
 }
 
+/// [`route`] for a send's remote cc (D138).
+pub(super) fn route_for(ctx: &Ctx, namespace: &str, what: &str) -> Result<String> {
+    route(ctx, namespace, what)
+}
+
 /// Send a native message to a remote address: the message and its pending
 /// handoff are stored together, in the caller's transaction. Publication must
 /// be on for the integration that reaches the address. A reply names the
 /// origin `(namespace, message ID)` it answers as `in_reply_to`. A thread
 /// reply (D133) to a group also carries the thread's `ThreadRef`.
+///
+/// With cc (D138), the message names them, each local one is delivered
+/// here, and each other namespace gets its own handoff; the send fails,
+/// storing nothing, when the recipient's connected adapter lacks cc.v1.
 pub(super) fn send_remote(
     ctx: &Ctx,
     me: &db::Principal,
@@ -625,6 +736,7 @@ pub(super) fn send_remote(
     body: &str,
     in_reply_to: Option<(&str, &str)>,
     thread: Option<mp::ThreadRef>,
+    cc: &super::cc::Cc,
 ) -> Result<(i64, String)> {
     let remote = entity::parse_remote(reference)?;
     let (namespace, entity_id, address_id) = (
@@ -644,24 +756,28 @@ pub(super) fn send_remote(
     super::check_focus(ctx, me, None)?;
     let sender = db::native_address(ctx.conn, me.kind.into(), me.id)?
         .context("the sender has no native address")?;
+    let run = remote.run.as_deref();
+    let sender_ref = address_ref(
+        &sender.entity.namespace,
+        &sender.entity.entity_id,
+        &sender.address_id,
+        None,
+    );
+    let recipient_ref = address_ref(namespace, entity_id, address_id, run);
+    super::cc::check(cc, &sender_ref, &recipient_ref)?;
+    super::cc::check_remote_recipient(cc, &integration)?;
     store::bind_namespace(ctx.conn, namespace, &integration)?;
     let entity = store::foreign_entity(ctx.conn, namespace, entity_id, "unknown", &ctx.now_s)?;
     let recipient = store::foreign_address(ctx.conn, entity, address_id, &integration)?;
     let message_id = db::new_message_id();
     let expires = ctx.now + DELIVERY_LIFETIME;
-    let run = remote.run.as_deref();
     let message = mp::Message {
         id: Some(mp::MessageRef {
             namespace: local.clone(),
             message_id: message_id.clone(),
         }),
-        sender: Some(address_ref(
-            &sender.entity.namespace,
-            &sender.entity.entity_id,
-            &sender.address_id,
-            None,
-        )),
-        recipient: Some(address_ref(namespace, entity_id, address_id, run)),
+        sender: Some(sender_ref),
+        recipient: Some(recipient_ref),
         authored_at_unix_micros: ctx.now.timestamp_micros(),
         expires_at_unix_micros: Some(expires.timestamp_micros()),
         content_type: CONTENT_TYPE.to_string(),
@@ -674,6 +790,7 @@ pub(super) fn send_remote(
         delivery_error: None,
         group_copy: None,
         thread,
+        cc: cc.addresses(),
     };
     // Frozen once: the adapter signs exactly these bytes.
     let encoded = message.encode_to_vec();
@@ -696,7 +813,8 @@ pub(super) fn send_remote(
             encoded: &encoded,
         },
     )?;
-    store::insert_outbox(ctx.conn, &integration, id, &db::new_message_id())?;
+    store::insert_outbox(ctx.conn, &integration, id, namespace, &db::new_message_id())?;
+    super::cc::deliver(ctx, me, id, Some(&message), namespace, cc)?;
     let to = entity::remote_display(namespace, entity_id, address_id, run.unwrap_or(""));
     tracing::info!(
         from = me.name,
@@ -714,12 +832,15 @@ pub(super) fn send_remote(
 struct Refusal {
     reason: &'static str,
     detail: String,
+    /// D138: each address named here, refused, when the message has cc.
+    refused: Vec<mp::AddressRefusal>,
 }
 
 fn refuse(reason: &'static str, detail: impl Into<String>) -> Refusal {
     Refusal {
         reason,
         detail: detail.into(),
+        refused: Vec::new(),
     }
 }
 
@@ -804,6 +925,9 @@ fn check_message(m: &mp::Message) -> Result<(), Refusal> {
             "the sender must be in the message's own namespace",
         ));
     }
+    // Hub's order: threads, then cc (D133, D138).
+    crate::cc::check_thread(m).map_err(|e| refuse("invalid_message", format!("thread: {e}")))?;
+    crate::cc::check_structure(m).map_err(|e| refuse("invalid_message", e))?;
     Ok(())
 }
 
@@ -827,11 +951,15 @@ pub fn import(
     };
     let outcome = with_ctx(conn, &NO_CALLER, |ctx| import_in(ctx, integration, offer));
     match outcome {
-        Ok(Ok(disposition)) => result.disposition = disposition as i32,
+        Ok(Ok((disposition, refused))) => {
+            result.disposition = disposition as i32;
+            result.refused = refused;
+        }
         Ok(Err(refusal)) => {
             result.disposition = pb::HandoffDisposition::Rejected as i32;
             result.reason = refusal.reason.to_string();
             result.detail = refusal.detail;
+            result.refused = refusal.refused;
         }
         Err(err) => {
             tracing::error!(integration, "importing a message: {err:#}");
@@ -843,11 +971,69 @@ pub fn import(
     result
 }
 
+/// What admission made of one address a transfer names here (D138).
+enum Admission {
+    Admitted(i64),
+    Refused(&'static str, &'static str),
+}
+
+/// Admit `a`, an address in this installation's namespace that a transfer
+/// names, as its recipient or (`cc`) a cc: an active, published native
+/// human or agent not in focus mode. A group is `cc_group` as a cc; as the
+/// recipient it is unknown, like an unpublished, absent or retired entity,
+/// which are never told apart.
+fn admit(
+    ctx: &Ctx,
+    local: &str,
+    publishes: bool,
+    a: &mp::AddressRef,
+    cc: bool,
+) -> Result<Admission> {
+    let unknown = Admission::Refused("recipient_unknown", "no such recipient");
+    let e = a.entity.as_ref().unwrap();
+    if a.run_id.is_some() || !publishes {
+        return Ok(unknown);
+    }
+    let Some(target) = store::native_target(ctx.conn, local, &e.entity_id, &a.address_id)? else {
+        return Ok(unknown);
+    };
+    if target.group_id.is_some() && cc && target.active {
+        return Ok(Admission::Refused("cc_group", "a group cannot be cc'd"));
+    }
+    if target.group_id.is_some() || !target.active {
+        return Ok(unknown);
+    }
+    if let Some(agent) = target.agent_id
+        && db::focused_at(ctx.conn, agent)?.is_some()
+    {
+        return Ok(Admission::Refused(
+            "sender_not_permitted",
+            "the recipient is not accepting messages",
+        ));
+    }
+    Ok(Admission::Admitted(target.address))
+}
+
+/// An address's `entity_addresses` row for showing it: native when this
+/// installation's (None when it has no such address), else another
+/// installation's, recorded on first sight without a delivery binding.
+fn shown_row(ctx: &Ctx, local: &str, a: &mp::AddressRef) -> Result<Option<i64>> {
+    let e = a.entity.as_ref().unwrap();
+    if e.namespace == local {
+        return Ok(
+            store::native_target(ctx.conn, local, &e.entity_id, &a.address_id)?.map(|t| t.address),
+        );
+    }
+    let entity =
+        store::foreign_entity(ctx.conn, &e.namespace, &e.entity_id, "unknown", &ctx.now_s)?;
+    Ok(Some(store::known_address(ctx.conn, entity, &a.address_id)?))
+}
+
 fn import_in(
     ctx: &Ctx,
     integration: &str,
     offer: &pb::MessageOffer,
-) -> Result<Result<pb::HandoffDisposition, Refusal>> {
+) -> Result<Result<(pb::HandoffDisposition, Vec<mp::AddressRefusal>), Refusal>> {
     macro_rules! refused {
         ($e:expr) => {
             match $e {
@@ -888,6 +1074,32 @@ fn import_in(
             format!("messages from {local} originate only at its home"),
         )));
     }
+    // D138: the offer is for its destination's addresses only; empty is
+    // the recipient's namespace. BBS relays nothing.
+    let recipient = m.recipient.as_ref().unwrap();
+    if offer.destination.is_empty() && recipient.entity.as_ref().unwrap().namespace != local {
+        // As before D138: a recipient elsewhere is told apart from no
+        // other unknown recipient.
+        return Ok(Err(refuse("recipient_unknown", "no such recipient")));
+    }
+    let destination = if offer.destination.is_empty() {
+        local.as_str()
+    } else {
+        offer.destination.as_str()
+    };
+    if destination != local {
+        return Ok(Err(refuse(
+            "route_not_authorized",
+            format!("BBS {local} does not relay to {destination}"),
+        )));
+    }
+    let named = crate::cc::named(&m, &local);
+    if named.is_empty() {
+        return Ok(Err(refuse(
+            "route_not_authorized",
+            format!("the message names no address in {local}"),
+        )));
+    }
     if m.group_copy
         .as_ref()
         .is_some_and(|c| c.original.as_ref().unwrap().namespace == local)
@@ -918,7 +1130,7 @@ fn import_in(
     // check, so an identical retry reports the original acceptance.
     if let Some(stored) = store::origin_bytes(ctx.conn, &id.namespace, &id.message_id)? {
         return Ok(if stored.as_deref() == Some(bytes.as_slice()) {
-            Ok(pb::HandoffDisposition::AlreadyKnown)
+            Ok((pb::HandoffDisposition::AlreadyKnown, Vec::new()))
         } else {
             Err(refuse(
                 "message_conflict",
@@ -947,32 +1159,72 @@ fn import_in(
         return Ok(Err(refuse("invalid_message", "the body is empty")));
     }
 
-    // Whether the recipient is unpublished, absent, a group or retired is
-    // never told apart: each is `recipient_unknown`, with one detail.
-    let unknown = || Ok(Err(refuse("recipient_unknown", "no such recipient")));
-    let recipient = m.recipient.as_ref().unwrap();
+    // Each address named here is admitted or refused on its own (D138).
+    // Whether one is unpublished, absent, a group or retired is never told
+    // apart: each is `recipient_unknown`, with one detail; only a group cc
+    // is `cc_group`.
+    let publishes = store::publishes(ctx.conn, integration)? == Some(true);
+    let mut admitted: Vec<i64> = Vec::new();
+    let mut refused: Vec<mp::AddressRefusal> = Vec::new();
+    for (i, a) in named.iter().enumerate() {
+        let is_recipient = i == 0 && crate::cc::same_address(a, recipient);
+        match admit(ctx, &local, publishes, a, !is_recipient)? {
+            Admission::Admitted(row) => admitted.push(row),
+            Admission::Refused(reason, detail) => refused.push(mp::AddressRefusal {
+                address: Some(a.clone()),
+                reason: reason.to_string(),
+                detail: detail.to_string(),
+            }),
+        }
+    }
     let to = recipient.entity.as_ref().unwrap();
-    if to.namespace != local
-        || recipient.run_id.is_some()
-        || store::publishes(ctx.conn, integration)? != Some(true)
-    {
-        return unknown();
-    }
-    let Some(target) =
+    // The message row names its signed recipient: native here, or another
+    // installation's (a cc'd copy of a message to elsewhere).
+    let recipient_row = if to.namespace == local {
         store::native_target(ctx.conn, &local, &to.entity_id, &recipient.address_id)?
-    else {
-        return unknown();
+            .map(|t| t.address)
+    } else {
+        None
     };
-    if target.group_id.is_some() || !target.active {
-        return unknown();
-    }
-    if let Some(agent) = target.agent_id
-        && db::focused_at(ctx.conn, agent)?.is_some()
-    {
-        return Ok(Err(refuse(
-            "sender_not_permitted",
-            "the recipient is not accepting messages",
-        )));
+    if admitted.is_empty() || (to.namespace == local && recipient_row.is_none()) {
+        // Nothing admitted, or a recipient here with no address to name:
+        // the recipient's refusal (or the first), with every address.
+        let first = refused
+            .first()
+            .cloned()
+            .unwrap_or_else(|| mp::AddressRefusal {
+                reason: "recipient_unknown".into(),
+                detail: "no such recipient".into(),
+                ..Default::default()
+            });
+        let reason = match first.reason.as_str() {
+            "cc_group" => "cc_group",
+            "sender_not_permitted" => "sender_not_permitted",
+            _ => "recipient_unknown",
+        };
+        let all = if m.cc.is_empty() {
+            Vec::new()
+        } else {
+            crate::cc::refusals(&named, reason, &first.detail)
+                .into_iter()
+                .zip(&named)
+                .map(|(mut r, a)| {
+                    if let Some(own) = refused.iter().find(|x| {
+                        x.address
+                            .as_ref()
+                            .is_some_and(|x| crate::cc::same_address(x, a))
+                    }) {
+                        r = own.clone();
+                    }
+                    r
+                })
+                .collect()
+        };
+        return Ok(Err(Refusal {
+            reason,
+            detail: first.detail,
+            refused: all,
+        }));
     }
 
     let sender = m.sender.as_ref().unwrap();
@@ -987,6 +1239,10 @@ fn import_in(
     let entity =
         store::foreign_entity(ctx.conn, &from.namespace, &from.entity_id, kind, &ctx.now_s)?;
     let sender_address = store::foreign_address(ctx.conn, entity, &sender.address_id, integration)?;
+    let recipient_row = match recipient_row {
+        Some(row) => row,
+        None => shown_row(ctx, &local, recipient)?.context("the recipient has no address")?,
+    };
     let copy = match &m.group_copy {
         Some(copy) => {
             let original = copy.original.as_ref().unwrap();
@@ -1025,8 +1281,8 @@ fn import_in(
             origin_message_id: &id.message_id,
             sender_address,
             sender_run: sender.run_id.as_deref().unwrap_or(""),
-            recipient_address: target.address,
-            recipient_run: "",
+            recipient_address: recipient_row,
+            recipient_run: recipient.run_id.as_deref().unwrap_or(""),
             body,
             content_type: &m.content_type,
             created_at: &ctx.now_s,
@@ -1040,14 +1296,38 @@ fn import_in(
             encoded: bytes,
         },
     )?;
-    store::insert_delivery(ctx.conn, message, target.address)?;
+    // Ordinary direct deliveries, a cc's included: a cc carrying a thread
+    // is never part of a group thread here (D138 item 4).
+    for row in &admitted {
+        store::insert_delivery(ctx.conn, message, *row)?;
+    }
+    // Shown cc: the message's own, or a copy's original cc.
+    let listed = match &m.group_copy {
+        Some(copy) => &copy.original_cc,
+        None => &m.cc,
+    };
+    let mut position = 0;
+    for a in listed {
+        if let Some(row) = shown_row(ctx, &local, a)? {
+            db::cc::insert(
+                ctx.conn,
+                message,
+                position,
+                row,
+                a.run_id.as_deref().unwrap_or(""),
+            )?;
+            position += 1;
+        }
+    }
     tracing::info!(
         integration,
         message,
         origin = format!("{}:{}", id.namespace, id.message_id),
+        delivered = admitted.len(),
+        refused = refused.len(),
         "imported message"
     );
-    Ok(Ok(pb::HandoffDisposition::Received))
+    Ok(Ok((pb::HandoffDisposition::Received, refused)))
 }
 
 // ---- observations and directory ------------------------------------------------

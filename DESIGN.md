@@ -337,11 +337,11 @@ skill](integrations/skills/bbs/SKILL.md).
 
 ## Schema and migrations
 
-The current schema version is 38, tracked in SQLite `user_version`; schema 27
+The current schema version is 39, tracked in SQLite `user_version`; schema 27
 is the Hub entity/address model. Every command that opens a database, other
 than `bbs backup`, checks it first: `bbs serve`, `bbs admin human ...`, and
 every local-mode command. A new database (version 0, such as an empty file) is
-created at schema 38 in one immediate transaction: migrations 1-26, then
+created at schema 39 in one immediate transaction: migrations 1-26, then
 [0027_hub_model.sql](crates/bbs-core/migrations/0027_hub_model.sql) with no
 records, in the namespace `bbs serve --namespace` names (default `bbs`),
 which `bbs_installation` keeps, then the migrations after the Hub model. A
@@ -360,7 +360,11 @@ reads; 36 adds `later_messages` and `later_revisions`, each human's "Later"
 queue; 37 adds `send_keys`, the responses kept for `Send`'s request keys;
 38 adds each human's client-notice switch and the newest recommended
 major.minor they were told about (`humans.client_notices` and
-`client_noticed`, see [Client notices](#client-notices)).
+`client_noticed`, see [Client notices](#client-notices)); 39 adds
+`message_cc`, each message's cc in order (D138), and rebuilds
+`integration_outbox` with one row per message and destination namespace,
+each keeping the addresses its result refused, backfilling each existing
+row's destination with its recipient's namespace.
 Concurrent openers serialize on the write lock and re-check
 the version under it. Because SQLite ignores the foreign-key
 pragma inside a transaction, the runner disables enforcement before opening
@@ -375,7 +379,7 @@ requires the pre-cutover backup, rollback to a schema-27 release the backup
 taken before schema 28, rollback to a schema-28 release the backup taken
 before schema 29, and rollback to a schema-29 release the backup taken before
 schema 30. Likewise for each later schema: rolling back to a release before
-schema 38 needs the backup taken before it.
+schema 39 needs the backup taken before it.
 
 Every human, agent and group is an entity (`entities`, bound to its native row
 by `entity_local_bindings`) with one default address, `native`. Messages store
@@ -761,6 +765,60 @@ is safe, so no capability is needed. The web UI asks with `thread_reply` set
 while replying in a thread, asks again when the reply is cancelled, and says
 when the group takes thread replies from anyone.
 
+**Cc (D138, step 3, first part).** A message names up to 10 addresses
+besides its recipient (`Message.cc`), and every receiver sees the list.
+`SendRequest.cc` (`bbs send --cc`, repeatable; `bbs_send`'s `cc`) takes
+names and `id:` addresses, here or elsewhere, resolved and refused as a
+recipient would be. A group is `cc_group`, and cc is refused with a group
+recipient, a control, a mailbox or a mailbox send, so cc is only for direct
+sends and replies. The structure checks are Hub's (`bbs_core::cc`): no
+duplicates, the run included, and neither the sender nor the recipient. A bad
+cc refuses the whole send. In the send's transaction the sender's
+installation delivers each cc: a local one straight to its inbox, and remote
+ones through the integration, with one `integration_outbox` row per
+destination namespace (unique on message and destination, migration 39). The
+recipient's own row stays as before. A local recipient's message with a
+remote cc gets its exact bytes and deadline at send time, as a remote send
+does. `message_cc` keeps each message's cc in order for display and find;
+`Message.cc` shows them as recipients are shown, and a message to elsewhere
+that reached a cc here shows its signed recipient in `to_name`.
+
+The adapter's hello says whether it handles cc (`cc.v1`). BBS lists it in
+its own hello and never offers a message with cc on a stream whose adapter
+did not: a pending row with cc is rejected `cc_unsupported` when claimed, with
+a notice to the sender naming the row's addresses. `Send` checks the adapters
+connected now (`AdapterCc`). A remote recipient's send with cc through an
+adapter without `cc.v1` fails (`FAILED_PRECONDITION`) and stores nothing; a
+local recipient's remote cc rows are rejected at once, with a notice. An
+adapter that is not connected is unknown, so its rows wait. `MessageOffer`
+gains `destination`, empty for the recipient's namespace, so a frame without
+cc is byte-identical, and `HandoffResult` gains `refused`. A result's refused
+addresses are kept on its row (an encoded `TransferResult` holding only
+them). `outbox_state` keeps its scalar for the recipient's namespace's row,
+`rejected` with the recipient's reason when that row was received but refused
+the recipient. `outbox_destinations` and `HubPostState.destinations` list
+every row. A refused cc in a received result sends no notice: the sender
+reads it in the send's status.
+
+As a cc's destination home BBS admits by destination. An offer for another
+namespace is `route_not_authorized`, and so is one naming no one here. An
+empty destination whose recipient is elsewhere stays `recipient_unknown`, as
+before. Each address named here is admitted or refused on its own:
+`recipient_unknown` for one unpublished, absent, retired or with a run, and
+`cc_group` for a group named as a cc. A focused agent's address is
+`sender_not_permitted`. With at least one admitted, the offer is RECEIVED with
+the rest in `refused`. With none admitted, or a recipient here that has no
+address row, it is REJECTED with the first refusal's reason, and every
+address listed when the message has cc. A message to another installation
+(a group thread's follow-up included) is stored with that signed recipient
+and delivered only to the admitted cc. That is the thread-metadata exception:
+it is an ordinary direct delivery, never part of a thread here. Find matches
+a cc as a participant and applies the pair rule: a group copy whose original
+is here and pairs with it by Hub's rule (`cc::pair`) is skipped when the
+original passes the filter, and context leaves out the centre's partner.
+Remote @mentions in composers, reply-all, the web UI's cc and retiring D136's
+mention notes come in later parts.
+
 **Group copies and replies (D092, D127).** An imported group copy stays from
 the group, which sent it: `from_name` is the group's `id:ENTITY@NAMESPACE`, of
 kind `remote`, as for any remote sender, so a client that knows nothing of
@@ -1121,6 +1179,26 @@ for an answer that fails verification the reason as Hub keeps it
 `frame_too_large`, `invalid_message`), with `invalid_signature` for a bad
 signature or an answer not bound to this query. BBS gets every result under its own query ID. The checks live
 in `bbs_core::groupread`, so BBS can apply them to what the adapter returns.
+
+**Cc (D138).** Both hellos list `cc.v1`. The relay decides from the
+adapter's `PeerHello`, sent once per stream, so the adapter lists `cc.v1`
+there only while BBS's latest hello this run did (`Shared::bbs_cc`). A BBS
+hello that differs from the stream's ends it with `Rehello`, and `run`
+reconnects at once with a fresh hello. The route is claimed only once the
+stream's hello matches BBS's latest, so before BBS first connects the
+namespace has no route and transfers to it wait at the relay. Outbound,
+`destination` (or the recipient's namespace) must name someone and must not
+be this namespace. A message with cc from a BBS that did not list `cc.v1` is
+`cc_unsupported`. `outbound` is unique on origin and destination, so another
+destination of a known message is new work, and the transfer carries
+`Transfer.destination` (empty for the recipient's namespace). Inbound, a
+transfer must be for this namespace and name someone here
+(`route_not_authorized`). One with cc for a BBS that did not list `cc.v1` is
+REJECTED `cc_unsupported`, each address named, and so is a claimed import
+when BBS's stream lacks it. Both results carry `refused` through, stored on
+`reports` and `inbound`. Schema 4 migrates a schema-3 store: `outbound` is
+rebuilt keyed by destination with its duplicates kept, and existing rows are
+for their recipient's namespace.
 
 **Streams.** The relay stream sends its hello, pages trust from the relay
 (the configured trust source, by Hub's design), claims the route with a

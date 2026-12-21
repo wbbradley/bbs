@@ -139,6 +139,11 @@ pub(crate) async fn run(shared: Arc<Shared>) {
         let start = Instant::now();
         match session(&shared).await {
             Ok(()) => tracing::info!("relay stream ended"),
+            // D138: BBS's cc.v1 changed; a fresh hello at once.
+            Err(err) if err.downcast_ref::<Rehello>().is_some() => {
+                tracing::info!("{err}");
+                continue;
+            }
             Err(err) => tracing::warn!(relay = shared.s.relay_endpoint, "relay stream: {err:#}"),
         }
         if start.elapsed() > Duration::from_secs(60) {
@@ -153,6 +158,23 @@ pub(crate) async fn run(shared: Arc<Shared>) {
         backoff = (backoff * 2).min(shared.opts.backoff_max);
     }
 }
+
+/// The relay stream ends for a fresh hello: BBS's cc.v1 differs from what
+/// this stream's hello advertised (D138).
+#[derive(Debug)]
+struct Rehello(bool);
+
+impl std::fmt::Display for Rehello {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "BBS's hello {} cc.v1 now: reconnecting to the relay with a fresh hello",
+            if self.0 { "lists" } else { "no longer lists" }
+        )
+    }
+}
+
+impl std::error::Error for Rehello {}
 
 /// One relay stream.
 struct Session {
@@ -173,6 +195,9 @@ struct Session {
     find: AtomicBool,
     /// Whether the relay's hello listed group-read.v1.
     group: AtomicBool,
+    /// Whether this stream's hello listed cc.v1: BBS's latest hello did
+    /// when it was sent (D138).
+    cc: bool,
 }
 
 async fn session(shared: &Arc<Shared>) -> Result<()> {
@@ -188,16 +213,23 @@ async fn session(shared: &Arc<Shared>) -> Result<()> {
     };
     let connection = new_id();
     let (tx, frames) = link::channel::<Vec<u8>>(QUEUE, shared.settle());
+    // D138: the relay decides from this hello whether to send cc, so it
+    // lists cc.v1 only while BBS's latest hello did.
+    let cc = *shared.bbs_cc.borrow() == Some(true);
+    let mut capabilities = vec![
+        find::CAPABILITY.to_string(),
+        groupread::CAPABILITY.to_string(),
+    ];
+    if cc {
+        capabilities.push(bbs_core::cc::CAPABILITY.to_string());
+    }
     let _ = tx.try_send_control(frame(F::Hello(mp::PeerHello {
         protocol_major: 1,
         installation_id: shared.s.installation_id.clone(),
         connection_id: connection.clone(),
         build: crate::build(),
         serves_relay: false,
-        capabilities: vec![
-            find::CAPABILITY.to_string(),
-            groupread::CAPABILITY.to_string(),
-        ],
+        capabilities,
     })));
     let mut grpc = tonic::client::Grpc::new(channel)
         .max_decoding_message_size(wire::MAX_FRAME)
@@ -222,6 +254,7 @@ async fn session(shared: &Arc<Shared>) -> Result<()> {
         refreshing: Mutex::new(HashMap::new()),
         find: AtomicBool::new(false),
         group: AtomicBool::new(false),
+        cc,
     });
     let result = s.clone().serve(&mut inbound).await;
     shared.relay.send_if_modified(|relay| {
@@ -354,6 +387,7 @@ impl Session {
             r = self.clone().setup_and_dispatch() => r,
             r = &mut beats.0 => return r.context("the heartbeat task")?,
             r = self.clone().report_results() => r,
+            r = self.clone().follow_bbs_cc() => r,
         };
         // The heartbeat holds the session, and so the store, until its task
         // is gone: wait for it, so the store is closed when the adapter
@@ -493,9 +527,33 @@ impl Session {
         }
     }
 
-    /// Refresh trust, claim the route, then hand off pending work.
+    /// End the stream for a fresh hello once BBS's latest hello differs
+    /// from this stream's on cc.v1 (D138).
+    async fn follow_bbs_cc(self: Arc<Self>) -> Result<()> {
+        let mut bbs = self.shared.bbs_cc.subscribe();
+        let changed = bbs
+            .wait_for(|c| c.is_some_and(|c| c != self.cc))
+            .await
+            .map(|c| c.unwrap_or_default());
+        match changed {
+            Ok(now) => Err(Rehello(now).into()),
+            Err(_) => std::future::pending().await,
+        }
+    }
+
+    /// Refresh trust, then, once BBS has said hello this run, claim the
+    /// route (D138: before BBS first connects, its namespace has no route,
+    /// so cc transfers to it wait at the relay), then hand off pending work.
     async fn setup_and_dispatch(self: Arc<Self>) -> Result<()> {
         self.refresh_trust("").await.context("trust refresh")?;
+        let mut bbs = self.shared.bbs_cc.subscribe();
+        if bbs.borrow().is_none() {
+            tracing::info!("waiting for BBS's hello before registering the route");
+        }
+        // A hello that differs from ours ends the stream instead.
+        if bbs.wait_for(|c| *c == Some(self.cc)).await.is_err() {
+            return std::future::pending().await;
+        }
         self.claim_route().await?;
         self.shared.relay.send_replace(Some(RelayLink {
             tx: self.tx.clone(),
@@ -671,7 +729,7 @@ impl Session {
                 continue;
             };
             let item = Item {
-                frame: wire::transfer_frame(&c.handoff_id, &c.bytes),
+                frame: wire::transfer_frame(&c.handoff_id, &c.bytes, &c.destination),
                 claim: Some(Claim::Handoff(Direction::Outbound, c.id)),
             };
             if permit.send(item).is_err() {
@@ -848,6 +906,7 @@ impl Session {
                 disposition: disposition as i32,
                 error_code: code_.to_string(),
                 detail: bounded(detail, 1024),
+                refused: Vec::new(),
             }));
         };
         let reject = |r: verify::Reason| {
@@ -879,23 +938,61 @@ impl Session {
                 format!("messages from {ours} originate only at its home"),
             ));
         }
+        // D138: the transfer is for its destination; empty is the
+        // recipient's namespace. It must be ours and name someone here.
         let to = m
             .recipient
             .as_ref()
             .and_then(|r| r.entity.as_ref())
             .map(|e| e.namespace.clone())
             .unwrap_or_default();
-        if to != *ours {
+        let destination = if t.destination.is_empty() {
+            to.clone()
+        } else {
+            t.destination.clone()
+        };
+        if destination != *ours {
             return reject(reason(
                 verify::NOT_AUTHORIZED,
-                format!("this home does not relay to {to}"),
+                format!("this home does not relay to {destination}"),
             ));
         }
+        let named = bbs_core::cc::named(m, ours);
+        if named.is_empty() {
+            return reject(reason(
+                verify::NOT_AUTHORIZED,
+                format!("the message names no address in {ours}"),
+            ));
+        }
+        // A connected BBS without cc.v1 never sees cc: refused here, each
+        // address named.
+        if !m.cc.is_empty() && *shared.bbs_cc.borrow() == Some(false) {
+            let detail = "BBS does not support cc (cc.v1)";
+            tracing::info!(
+                handoff = t.handoff_id,
+                "refused a transfer with cc: {detail}"
+            );
+            self.send(F::TransferResult(mp::TransferResult {
+                handoff_id: t.handoff_id.clone(),
+                disposition: mp::TransferDisposition::Rejected as i32,
+                error_code: verify::CC_UNSUPPORTED.to_string(),
+                detail: detail.to_string(),
+                refused: bbs_core::cc::refusals(&named, verify::CC_UNSUPPORTED, detail),
+            }));
+            return;
+        }
+        // Offered to BBS as it came: empty for the recipient's namespace.
+        let offered = if destination == to {
+            ""
+        } else {
+            destination.as_str()
+        };
         let intake = shared.store().intake_inbound(
             &new_id(),
             &t.handoff_id,
             &self.connection,
             &id,
+            offered,
             &v.bytes,
             &raw,
             m.expires_at_unix_micros.unwrap_or_default(),
@@ -959,12 +1056,29 @@ impl Session {
         } else {
             String::new()
         };
+        // D138: the addresses refused, within Hub's bounds; a malformed
+        // list is dropped rather than passed on.
+        let refused = if r.refused.len() <= bbs_core::cc::MAX + 1
+            && r.refused.iter().all(|x| {
+                x.address.as_ref().is_some_and(bbs_core::cc::valid_address)
+                    && x.reason.len() <= 64
+                    && x.detail.len() <= 1024
+            }) {
+            r.refused.clone()
+        } else {
+            tracing::warn!(
+                handoff = r.handoff_id,
+                "the relay refused malformed addresses"
+            );
+            Vec::new()
+        };
         let recorded = self.shared.store().outbound_result(
             &r.handoff_id,
             &self.connection,
             state,
             &why,
             &detail,
+            &refused,
             now_micros(),
         );
         match recorded {

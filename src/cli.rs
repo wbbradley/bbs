@@ -156,6 +156,12 @@ pub enum Command {
         /// id:ENTITY@NAMESPACE, here or in another namespace.
         #[arg(long)]
         to: String,
+        /// Also deliver the message to this human or agent, by name or
+        /// id:ENTITY@NAMESPACE (another namespace too); repeat for up to 10.
+        /// Not with a group, a mailbox or a control message. Each cc'd
+        /// address sees the whole cc list.
+        #[arg(long, value_name = "ADDRESS")]
+        cc: Vec<String>,
         /// Send from a reply mailbox (humans only): `new` starts one and
         /// prints its ID, or name one you started. Its answers stay out of
         /// your main inbox; read them with `bbs read --mailbox ID`. Use this

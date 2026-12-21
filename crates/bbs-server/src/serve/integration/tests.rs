@@ -135,6 +135,7 @@ impl Rig {
                 ..Default::default()
             },
             proto::SendRequest {
+                cc: Vec::new(),
                 to: to.into(),
                 body: body.into(),
                 control: None,
@@ -295,7 +296,7 @@ impl Rig {
         assert_eq!(hello.namespace, "bbs");
         assert_eq!(
             hello.capabilities,
-            ["find.v1", "namespaces.v1", "group-read.v1"]
+            ["find.v1", "namespaces.v1", "group-read.v1", "cc.v1"]
         );
         let Out::Published(catalog) = adapter.next().await.unwrap() else {
             panic!("expected the catalog");
@@ -344,7 +345,19 @@ impl Adapter {
     }
 
     async fn offer(&mut self, handoff: &str, bytes: Vec<u8>) -> pb::HandoffResult {
+        self.offer_to(handoff, "", bytes).await
+    }
+
+    /// Offer a copy for `destination` (D138; empty is the recipient's
+    /// namespace).
+    async fn offer_to(
+        &mut self,
+        handoff: &str,
+        destination: &str,
+        bytes: Vec<u8>,
+    ) -> pb::HandoffResult {
         self.send(In::Incoming(pb::MessageOffer {
+            destination: destination.into(),
             handoff_id: handoff.into(),
             message: Some(mp::EncodedMessage {
                 format_major: 1,
@@ -623,6 +636,7 @@ async fn outbound_sends_are_claimed_once_and_record_results() {
         .await;
     adapter
         .send(In::OutgoingResult(pb::HandoffResult {
+            refused: Vec::new(),
             handoff_id: offer2.handoff_id.clone(),
             disposition: pb::HandoffDisposition::Rejected as i32,
             reason: "recipient_unknown".into(),
@@ -743,7 +757,7 @@ async fn a_claim_interrupted_before_its_send_is_never_replayed() {
     let lost = rig.send("id:ada@hub", "lost").unwrap().id.unwrap();
     // The server claims the handoff (committed as attempted), then stops
     // before putting it on the stream.
-    let (outbox, _) = integration::claim(&mut rig.conn(), "hub")
+    let (outbox, _) = integration::claim(&mut rig.conn(), "hub", true)
         .unwrap()
         .handoff
         .unwrap();
@@ -912,6 +926,7 @@ async fn imports_reach_the_inbox_with_the_foreign_sender_shown() {
     // A group copy: from the group, keeping what was sent and by whom.
     let mut copy = message("c1", "team", "will", "to the team");
     copy.group_copy = Some(mp::GroupCopy {
+        original_cc: Vec::new(),
         original: Some(mp::MessageRef {
             namespace: "hub".into(),
             message_id: "orig".into(),
@@ -960,6 +975,7 @@ async fn imports_reach_the_inbox_with_the_foreign_sender_shown() {
     let mut native = copy.clone();
     native.id.as_mut().unwrap().message_id = "c4".into();
     native.group_copy = Some(mp::GroupCopy {
+        original_cc: Vec::new(),
         original: Some(mp::MessageRef {
             namespace: "bbs".into(),
             message_id: "orig".into(),
@@ -1164,6 +1180,7 @@ async fn malformed_and_oversize_offers_are_refused() {
     let (mut adapter, _) = rig.connect().await;
     adapter
         .send(In::Incoming(pb::MessageOffer {
+            destination: String::new(),
             handoff_id: "huge".into(),
             message: Some(mp::EncodedMessage {
                 format_major: 1,
@@ -1822,6 +1839,7 @@ async fn each_namespace_belongs_to_the_first_integration_to_use_it() {
     // own, even when the copy comes from `hub`'s own namespace.
     let mut copy = message("c1", "team", "will/scout", "copied");
     copy.group_copy = Some(mp::GroupCopy {
+        original_cc: Vec::new(),
         original: Some(mp::MessageRef {
             namespace: "acme".into(),
             message_id: "orig".into(),
@@ -2475,6 +2493,7 @@ fn group_copy(
 ) -> mp::Message {
     let mut m = message(id, group, to, &format!("copy {id}"));
     m.group_copy = Some(mp::GroupCopy {
+        original_cc: Vec::new(),
         original: Some(mp::MessageRef {
             namespace: original.0.into(),
             message_id: original.1.into(),
@@ -2930,6 +2949,7 @@ impl Rig {
                 ..Default::default()
             },
             proto::SendRequest {
+                cc: Vec::new(),
                 to: to.into(),
                 body: body.into(),
                 control: None,
@@ -5473,4 +5493,468 @@ async fn hub_group_posts_go_as_the_person_or_their_agent() {
         got,
         [(r.message_id, "pending"), (from_will.message_id, "pending")]
     );
+}
+
+// ---- D138: cc -------------------------------------------------------------
+
+fn cc_hello(id: &str) -> pb::AdapterHello {
+    pb::AdapterHello {
+        capabilities: vec!["cc.v1".into()],
+        ..hello(id)
+    }
+}
+
+fn cc_request(to: &str, cc: &[&str], body: &str) -> proto::SendRequest {
+    proto::SendRequest {
+        cc: cc.iter().map(|c| c.to_string()).collect(),
+        to: to.into(),
+        body: body.into(),
+        control: None,
+        reply_to: None,
+        not_to_owner: false,
+        mailbox: None,
+        new_mailbox: false,
+        request_key: None,
+    }
+}
+
+impl Rig {
+    /// Send as agent `scout`, with cc, no adapter's support known.
+    fn send_cc(&self, to: &str, cc: &[&str], body: &str) -> anyhow::Result<i64> {
+        let out = service::send(&mut self.conn(), &agent(self), cc_request(to, cc, body));
+        self.state.changed();
+        Ok(out?.id.unwrap())
+    }
+
+    /// Connect as `hub`, listing cc.v1.
+    async fn connect_cc(&self) -> Adapter {
+        let adapter = self
+            .connect_with(&self.token, cc_hello("hub"))
+            .await
+            .unwrap();
+        Self::greeted(adapter, "hub").await.0
+    }
+
+    fn destinations(&self, message: i64) -> Vec<(String, String)> {
+        db::integration::outbox_destinations(&self.conn(), message)
+            .unwrap()
+            .into_iter()
+            .map(|d| (d.namespace, d.state))
+            .collect()
+    }
+
+    /// Read as human `will`.
+    fn read_will(&self) -> Vec<proto::Message> {
+        service::read(&mut self.conn(), &human(), proto::ReadRequest::default())
+            .unwrap()
+            .messages
+    }
+}
+
+impl Adapter {
+    /// Wait until BBS has read every frame sent before this.
+    async fn sync(&mut self, nonce: u64) {
+        self.send(In::Ping(pb::Ping { nonce })).await;
+        let Out::Pong(pong) = self.next().await.unwrap() else {
+            panic!("expected pong");
+        };
+        assert_eq!(pong.nonce, nonce);
+    }
+}
+
+fn address_run(namespace: &str, entity: &str, run: &str) -> mp::AddressRef {
+    mp::AddressRef {
+        run_id: Some(run.into()),
+        ..address(namespace, entity).unwrap()
+    }
+}
+
+fn refusal(a: Option<mp::AddressRef>, reason: &str) -> (Option<mp::AddressRef>, String) {
+    (a, reason.to_string())
+}
+
+fn refusals(result: &pb::HandoffResult) -> Vec<(Option<mp::AddressRef>, String)> {
+    result
+        .refused
+        .iter()
+        .map(|r| (r.address.clone(), r.reason.clone()))
+        .collect()
+}
+
+/// One message with cc leaves once per destination namespace, each
+/// handoff with its own state and refusals; the scalar state is the
+/// recipient's destination's, and a local cc has it at once.
+#[tokio::test]
+async fn a_cc_leaves_once_per_destination_with_its_own_state() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    let id = rig
+        .send_cc(
+            "id:ada@hub",
+            &["will", "id:kim@lab", "id:lee@lab"],
+            "hello all",
+        )
+        .unwrap();
+    let mail = rig.read_will();
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    assert_eq!(mail[0].body, "hello all");
+    assert_eq!(mail[0].to_name.as_deref(), Some("id:ada@hub"));
+    assert_eq!(mail[0].cc, ["will", "id:kim@lab", "id:lee@lab"]);
+    assert_eq!(
+        rig.destinations(id),
+        [
+            ("hub".to_string(), "pending".to_string()),
+            ("lab".to_string(), "pending".to_string())
+        ]
+    );
+    assert_eq!(rig.outbox(id), ("pending".into(), None));
+
+    let mut adapter = rig.connect_cc().await;
+    let mut offers = HashMap::new();
+    for _ in 0..2 {
+        let (offer, m) = adapter.outgoing().await;
+        assert_eq!(m.cc.len(), 3, "{m:?}");
+        assert_eq!(m.recipient, address("hub", "ada"));
+        offers.insert(offer.destination.clone(), offer);
+    }
+    // The recipient's namespace is the empty destination: the frame of a
+    // message without cc is unchanged.
+    let (to_hub, to_lab) = (&offers[""], &offers["lab"]);
+    assert_eq!(to_hub.message, to_lab.message);
+    assert_ne!(to_hub.handoff_id, to_lab.handoff_id);
+    assert!(
+        rig.until(WAIT, || rig
+            .destinations(id)
+            .iter()
+            .all(|(_, state)| state == "sent"))
+            .await
+    );
+
+    adapter
+        .send(In::OutgoingResult(pb::HandoffResult {
+            handoff_id: to_hub.handoff_id.clone(),
+            disposition: pb::HandoffDisposition::Received as i32,
+            ..Default::default()
+        }))
+        .await;
+    adapter
+        .send(In::OutgoingResult(pb::HandoffResult {
+            handoff_id: to_lab.handoff_id.clone(),
+            disposition: pb::HandoffDisposition::Received as i32,
+            refused: vec![mp::AddressRefusal {
+                address: address("lab", "lee"),
+                reason: "recipient_unknown".into(),
+                detail: "no such recipient".into(),
+            }],
+            ..Default::default()
+        }))
+        .await;
+    adapter.sync(1).await;
+    assert_eq!(rig.outbox(id), ("received".into(), None));
+    let d = db::integration::outbox_destinations(&rig.conn(), id).unwrap();
+    assert_eq!(
+        d.iter()
+            .map(|d| (d.namespace.as_str(), d.state.as_str(), d.refused.len()))
+            .collect::<Vec<_>>(),
+        [("hub", "received", 0), ("lab", "received", 1)]
+    );
+    assert_eq!(d[1].refused[0].address, address("lab", "lee"));
+
+    // Two destination rows in different states, and a recipient refused
+    // while its namespace admitted a cc: the scalar is the recipient's.
+    let id = rig
+        .send_cc("id:ada@hub", &["id:bob@hub", "id:kim@lab"], "again")
+        .unwrap();
+    let mut offers = HashMap::new();
+    for _ in 0..2 {
+        let (offer, _) = adapter.outgoing().await;
+        offers.insert(offer.destination.clone(), offer);
+    }
+    assert!(
+        rig.until(WAIT, || rig
+            .destinations(id)
+            .iter()
+            .all(|(_, state)| state == "sent"))
+            .await
+    );
+    adapter
+        .send(In::OutgoingResult(pb::HandoffResult {
+            handoff_id: offers[""].handoff_id.clone(),
+            disposition: pb::HandoffDisposition::Received as i32,
+            refused: vec![mp::AddressRefusal {
+                address: address("hub", "ada"),
+                reason: "recipient_closed".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }))
+        .await;
+    adapter.sync(2).await;
+    assert_eq!(
+        rig.outbox(id),
+        ("rejected".into(), Some("recipient_closed".into()))
+    );
+    assert_eq!(
+        rig.destinations(id),
+        [
+            ("hub".to_string(), "received".to_string()),
+            ("lab".to_string(), "sent".to_string())
+        ]
+    );
+}
+
+/// An adapter without cc.v1 is never offered a message with cc: work
+/// queued before it connected is refused `cc_unsupported` with a notice,
+/// a local recipient's remote cc is refused at once, and a remote
+/// recipient's send with cc fails and stores nothing.
+#[tokio::test]
+async fn an_adapter_without_cc_is_never_offered_cc() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    let queued = rig.send_cc("will", &["id:kim@lab"], "queued").unwrap();
+    let plain = rig.send("id:ada@hub", "plain").unwrap().id.unwrap();
+    assert_eq!(
+        rig.destinations(queued),
+        [("lab".to_string(), "pending".to_string())]
+    );
+    // The recipient is local: no scalar.
+    assert_eq!(
+        db::integration::outbox_state(&rig.conn(), queued).unwrap(),
+        None
+    );
+    let (mut adapter, _) = rig.connect().await;
+    let (_, m) = adapter.outgoing().await;
+    assert_eq!(m.body, b"plain");
+    rig.settle(plain, "sent").await;
+    assert!(
+        rig.until(WAIT, || rig.destinations(queued)
+            == [("lab".to_string(), "rejected".to_string())])
+            .await
+    );
+    let notice = notice_body(&rig, queued).expect("a notice");
+    assert!(notice.contains("to id:kim@lab"), "{notice}");
+    assert!(
+        notice.contains("the integration does not support cc yet"),
+        "{notice}"
+    );
+
+    // Through the RPC, which knows the connected adapter lacks cc.v1.
+    let mut b = client(&rig, agent(&rig)).await;
+    let before = rig.count("SELECT count(*) FROM messages");
+    let err = b
+        .send(cc_request("id:ada@hub", &["will"], "refused"))
+        .await
+        .unwrap_err();
+    assert_eq!(code_of(&err), tonic::Code::FailedPrecondition, "{err:#}");
+    assert!(err.to_string().contains("cc_unsupported"), "{err:#}");
+    assert_eq!(rig.count("SELECT count(*) FROM messages"), before);
+    let local = b
+        .send(cc_request("will", &["id:kim@lab"], "local"))
+        .await
+        .unwrap()
+        .id
+        .unwrap();
+    assert_eq!(
+        rig.destinations(local),
+        [("lab".to_string(), "rejected".to_string())]
+    );
+    assert!(notice_body(&rig, local).is_some());
+    adapter.quiet().await;
+}
+
+/// A local send's cc is refused as its recipient would be, and the whole
+/// send with it.
+#[tokio::test]
+async fn a_bad_local_cc_refuses_the_send() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    service::group_register(
+        &mut rig.conn(),
+        &human(),
+        proto::GroupRegisterRequest {
+            group: "team".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let before = rig.count("SELECT count(*) FROM messages");
+    for (cc, why) in [
+        ("@team", "cc_group"),
+        ("team", "cc_group"),
+        ("nobody", "no such agent or human"),
+        ("will#m1", "mailbox"),
+        ("scout", "equals the sender or recipient"),
+        ("id:ada@hub", "equals the sender or recipient"),
+    ] {
+        let err = rig.send_cc("id:ada@hub", &[cc], "hi").unwrap_err();
+        assert!(err.to_string().contains(why), "{cc}: {err:#}");
+    }
+    let err = rig.send_cc("@team", &["will"], "hi").unwrap_err();
+    assert!(err.to_string().contains("cc"), "{err:#}");
+    let eleven: Vec<String> = (0..11).map(|i| format!("id:a{i}@hub")).collect();
+    let eleven: Vec<&str> = eleven.iter().map(String::as_str).collect();
+    let err = rig.send_cc("will", &eleven, "hi").unwrap_err();
+    assert!(err.to_string().contains("at most 10"), "{err:#}");
+    assert_eq!(rig.count("SELECT count(*) FROM messages"), before);
+    assert_eq!(rig.count("SELECT count(*) FROM integration_outbox"), 0);
+}
+
+/// BBS as a cc's destination home: each address named here is admitted
+/// or refused on its own; a message to elsewhere, even a group thread's
+/// follow-up, is delivered to its admitted cc.
+#[tokio::test]
+async fn a_cc_home_admits_each_address_on_its_own() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    service::group_register(
+        &mut rig.conn(),
+        &human(),
+        proto::GroupRegisterRequest {
+            group: "team".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut adapter = rig.connect_cc().await;
+    let mut m = message("c1", "bob", "x", "to ada, cc us");
+    m.recipient = address("hub", "ada");
+    m.cc = vec![
+        address("bbs", "will/scout").unwrap(),
+        address("bbs", "nobody").unwrap(),
+        address("bbs", "team").unwrap(),
+        address_run("bbs", "will", "r1"),
+        address("hub", "cy").unwrap(),
+    ];
+    // Not for BBS's namespace: as before D138 for the recipient's, and
+    // never relayed for another.
+    rejected(
+        &adapter.offer("c0", m.encode_to_vec()).await,
+        "recipient_unknown",
+    );
+    rejected(
+        &adapter.offer_to("c0", "lab", m.encode_to_vec()).await,
+        "route_not_authorized",
+    );
+    let result = adapter.offer_to("c1", "bbs", m.encode_to_vec()).await;
+    received(&result);
+    assert_eq!(
+        refusals(&result),
+        [
+            refusal(address("bbs", "nobody"), "recipient_unknown"),
+            refusal(address("bbs", "team"), "cc_group"),
+            refusal(Some(address_run("bbs", "will", "r1")), "recipient_unknown"),
+        ]
+    );
+    let mail = rig.read();
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    assert_eq!(mail[0].body, "to ada, cc us");
+    assert_eq!(mail[0].to_name.as_deref(), Some("id:ada@hub"));
+    assert!(
+        mail[0].cc.contains(&"id:cy@hub".to_string()),
+        "{:?}",
+        mail[0].cc
+    );
+    // Only scout was delivered.
+    assert!(rig.read_will().is_empty());
+    // The same message again for this destination is already known.
+    let again = adapter.offer_to("c2", "bbs", m.encode_to_vec()).await;
+    assert_eq!(
+        again.disposition,
+        pb::HandoffDisposition::AlreadyKnown as i32,
+        "{again:?}"
+    );
+
+    // Nothing admitted: rejected, with each address's refusal.
+    let mut none = message("c3", "bob", "x", "nobody here");
+    none.recipient = address("hub", "ada");
+    none.cc = vec![
+        address("bbs", "team").unwrap(),
+        address("bbs", "nobody").unwrap(),
+    ];
+    let result = adapter.offer_to("c3", "bbs", none.encode_to_vec()).await;
+    rejected(&result, "cc_group");
+    assert_eq!(
+        refusals(&result),
+        [
+            refusal(address("bbs", "team"), "cc_group"),
+            refusal(address("bbs", "nobody"), "recipient_unknown"),
+        ]
+    );
+    // Naming no one here: not ours.
+    let mut elsewhere = message("c4", "bob", "x", "not for us");
+    elsewhere.recipient = address("hub", "ada");
+    elsewhere.cc = vec![address("hub", "cy").unwrap()];
+    rejected(
+        &adapter
+            .offer_to("c4", "bbs", elsewhere.encode_to_vec())
+            .await,
+        "route_not_authorized",
+    );
+
+    // A follow-up in another home's group thread reaches its cc here: the
+    // thread metadata is admitted on a cc delivery (D138 item 4).
+    let mut follow_up = message("c5", "bob", "x", "in the thread");
+    follow_up.recipient = address("hub", "crew");
+    follow_up.thread = Some(mp::ThreadRef {
+        group: Some(mp::EntityRef {
+            namespace: "hub".into(),
+            entity_id: "crew".into(),
+        }),
+        root: message_ref("hub", "root1"),
+    });
+    follow_up.cc = vec![address("bbs", "will").unwrap()];
+    let result = adapter
+        .offer_to("c5", "bbs", follow_up.encode_to_vec())
+        .await;
+    received(&result);
+    assert!(result.refused.is_empty(), "{result:?}");
+    let mail = rig.read_will();
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    assert_eq!(mail[0].body, "in the thread");
+    assert_eq!(mail[0].to_name.as_deref(), Some("id:crew@hub"));
+}
+
+/// Find (D138): a cc'd original and its group copy, here both, are one
+/// record, the original with its cc; a copy that fails the pair rule is a
+/// record of its own.
+#[tokio::test]
+async fn find_shows_a_paired_original_and_copy_once() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    rig.find_on(true);
+    let mut adapter = rig.connect_cc().await;
+    let cc = vec![address("bbs", "will/scout").unwrap()];
+    for (id, copy_cc) in [("g1", cc.clone()), ("g2", Vec::new())] {
+        let mut original = message(id, "bob", "x", &format!("pair {id}"));
+        original.recipient = address("hub", "crew");
+        original.cc = cc.clone();
+        received(&adapter.offer_to(id, "bbs", original.encode_to_vec()).await);
+        let copy_id = format!("{id}c");
+        let mut copy = group_copy(
+            &copy_id,
+            "crew",
+            "will/scout",
+            ("hub", id),
+            address("hub", "bob"),
+        );
+        copy.body = original.body.clone();
+        copy.group_copy.as_mut().unwrap().original_cc = copy_cc;
+        received(&adapter.offer(&copy_id, copy.encode_to_vec()).await);
+    }
+    let r = find(&mut adapter, find_query(&["pair"])).await;
+    assert_eq!(r.error_code, "", "{r:?}");
+    let records: Vec<_> = r.hits.iter().map(|h| h.record.clone().unwrap()).collect();
+    let of = |id: &str| {
+        records
+            .iter()
+            .filter(|r| r.excerpt.as_ref().unwrap().text == format!("pair {id}"))
+            .count()
+    };
+    assert_eq!((of("g1"), of("g2")), (1, 2), "{records:?}");
+    let g1 = records
+        .iter()
+        .find(|r| r.excerpt.as_ref().unwrap().text == "pair g1")
+        .unwrap();
+    assert!(g1.via.is_none(), "the original, not the copy: {g1:?}");
+    assert_eq!(g1.cc.len(), 1, "{g1:?}");
 }

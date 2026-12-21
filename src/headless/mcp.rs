@@ -270,7 +270,10 @@ impl Tools {
             let owner = me
                 .owner
                 .context("automatic owner delivery has no registered owner")?;
-            if to.trim().eq_ignore_ascii_case(&owner) {
+            if std::iter::once(to.as_str())
+                .chain(cc_arg(args)?.iter().map(String::as_str))
+                .any(|a| a.trim().eq_ignore_ascii_case(&owner))
+            {
                 bail!(
                     "Nothing was sent. In turns {owner}'s own message started, your ordinary replies are delivered to {owner} automatically. In other turns, use bbs_blocker_put for anything {owner} must decide or know."
                 );
@@ -280,6 +283,7 @@ impl Tools {
             "bbs_send" => {
                 let r = b
                     .send(proto::SendRequest {
+                        cc: cc_arg(args)?,
                         to: arg("to")?,
                         body: arg("body")?,
                         control: None,
@@ -470,6 +474,22 @@ impl Tools {
     }
 }
 
+/// bbs_send's optional `cc`: an array of strings.
+fn cc_arg(args: &Value) -> Result<Vec<String>> {
+    match &args["cc"] {
+        Value::Null => Ok(Vec::new()),
+        Value::Array(list) => list
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .context(r#""cc" lists a value that is not a string"#)
+            })
+            .collect(),
+        _ => bail!(r#""cc" is not an array of strings"#),
+    }
+}
+
 /// A message id given as a number or a numeric string.
 fn message_id(v: &Value) -> Result<i64> {
     v.as_i64()
@@ -487,6 +507,12 @@ pub fn tool_list() -> Value {
             "inputSchema": object(json!({
                 "to": string("Agent or human name, @group, a human's reply mailbox NAME#MAILBOX already in use (as a message from it shows its sender), or a canonical address id:ENTITY@NAMESPACE: an agent or human here (bbs_agents lists agents' addresses) or an entity in another namespace (see bbs_directory)"),
                 "body": string("Message text (at most 64 KiB)"),
+                "cc": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 10,
+                    "description": "Also deliver the message to these humans or agents, by name or id:ENTITY@NAMESPACE (another namespace too). Not with a group, a mailbox or a control message. Everyone it reaches sees the whole cc list."
+                },
             }), &["to", "body"]),
         },
         {

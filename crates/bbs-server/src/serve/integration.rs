@@ -103,6 +103,9 @@ pub(super) struct Link {
     /// Whether the adapter's hello lists namespaces.v1: without it, no
     /// enrolled list will come.
     namespaces: bool,
+    /// Whether the adapter's hello lists cc.v1 (D138): a message with cc is
+    /// never offered to one without it.
+    cc: bool,
     /// The namespaces the adapter last listed as enrolled with its relay
     /// (namespaces.v1), sorted. None deliberately covers both a list never
     /// sent and one dropped (over_limit or rejected): either way the
@@ -177,6 +180,18 @@ pub(super) fn enrolled(state: &State) -> bbs_core::service::find::Enrolled {
         }
     }
     out
+}
+
+/// Whether each connected integration's adapter supports cc (D138), for a
+/// send: one not connected is left out, so its cc work waits as pending.
+pub(super) fn adapter_cc(state: &State) -> bbs_core::service::cc::AdapterCc {
+    state
+        .integrations
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .map(|(id, link)| (id.clone(), link.cc))
+        .collect()
 }
 
 /// Ask `integration`'s adapter a remote directory query, and wait up to
@@ -784,6 +799,7 @@ impl Integration {
         find: bool,
         group: bool,
         namespaces: bool,
+        cc: bool,
     ) -> Arc<Link> {
         let mine = Arc::new(Link {
             superseded: watch::Sender::new(false),
@@ -792,6 +808,7 @@ impl Integration {
             find,
             group,
             namespaces,
+            cc,
             enrolled: Mutex::new(None),
         });
         let mut sessions = self
@@ -916,13 +933,18 @@ impl IntegrationRpc for Integration {
             .capabilities
             .iter()
             .any(|c| c == bbs_core::groupread::CAPABILITY);
-        let link = self.supersede(&id, &tx, find, group, namespaces);
+        let cc = hello
+            .capabilities
+            .iter()
+            .any(|c| c == bbs_core::cc::CAPABILITY);
+        let link = self.supersede(&id, &tx, find, group, namespaces, cc);
         tracing::info!(
             integration = id,
             build = hello.build,
             find,
             group,
             namespaces,
+            cc,
             ?peer,
             "integration connected"
         );
@@ -1366,8 +1388,9 @@ impl Session {
             };
             let id = self.id.clone();
             let queue = self.queue.clone();
+            let cc = self.link.cc;
             let (queued, open, failed) = call(&self.state, move |conn| {
-                let claim = integration::claim(conn, &id)?;
+                let claim = integration::claim(conn, &id, cc)?;
                 let Some((outbox, offer)) = claim.handoff else {
                     return Ok((false, true, claim.failed));
                 };

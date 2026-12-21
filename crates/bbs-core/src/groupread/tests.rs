@@ -42,6 +42,7 @@ fn history_q(group: mp::EntityRef, page_size: u32) -> Query {
         group: Some(group),
         page_size,
         page_token: vec![],
+        message: None,
     })
 }
 

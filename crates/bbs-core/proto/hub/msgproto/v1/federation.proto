@@ -43,6 +43,9 @@ message Heartbeat { uint64 nonce = 1; }
 message Transfer {
   string handoff_id = 1; // Stable local attempt ID, not message identity.
   SignedEnvelope envelope = 2;
+  // The namespace this transfer is for (D138). Empty: the recipient's.
+  // Outside the signature; relays route by it.
+  string destination = 3;
 }
 enum TransferDisposition {
   TRANSFER_DISPOSITION_UNSPECIFIED = 0;
@@ -55,6 +58,8 @@ message TransferResult {
   TransferDisposition disposition = 2;
   string error_code = 3;
   string detail = 4;
+  // RECEIVED with some addresses refused: each refused one (D138). Hop-local.
+  repeated AddressRefusal refused = 5;
 }
 message FederatedDirectoryQuery {
   SignedRecord query = 1; // Payload: DirectoryQuery.

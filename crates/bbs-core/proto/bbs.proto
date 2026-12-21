@@ -650,6 +650,13 @@ message SendRequest {
   // key returns that response, with `replayed` set, and sends nothing; the
   // same key with a different request is refused.
   optional string request_key = 8;
+  // cc.v1 (D138): other addresses that receive this same message, at most
+  // 10: a native human or agent by name, or `id:ENTITY@NAMESPACE` (local or
+  // remote). Never a group (cc_group), the sender or the recipient. Only
+  // with a direct send by name or id:, or a reply. Clients send it with
+  // bbs-required-capabilities: cc.v1, so an older server refuses rather
+  // than drop it.
+  repeated string cc = 9;
 }
 message SendResponse {
   string to = 1;                   // canonical recipient: "Juliana" or "@acme"
@@ -912,6 +919,11 @@ message Message {
   // it is delivered to. Clients write the human as `NAME#MAILBOX`.
   optional string from_mailbox = 19;
   optional string to_mailbox = 20;
+  // cc.v1 (D138): the other addresses this same message was sent to, in
+  // order: a native human or agent by name, anything else as
+  // `id:ENTITY@NAMESPACE`. On a group copy, the original's cc. A reader
+  // named here sees the message's own recipient in to_name.
+  repeated string cc = 21;
 }
 
 message WaitRequest {
@@ -1420,8 +1432,21 @@ message HubPostState {
   int64 message_id = 1;
   // pending until the adapter takes it (attempted shows as pending), then
   // sent; received, rejected, expired or unknown as the handoff records.
+  // D138: the handoff to the recipient's namespace; rejected, with the
+  // recipient's reason, when that handoff's result refused the recipient.
   string state = 2;
   string detail = 3;
+  // D138: every destination namespace's handoff, the recipient's first.
+  repeated HubDestinationState destinations = 4;
+}
+
+// One destination namespace's handoff of a message with cc (D138).
+message HubDestinationState {
+  string namespace = 1;
+  string state = 2;   // as HubPostState.state
+  string detail = 3;
+  // The addresses its result refused, each as `id:ENTITY@NAMESPACE: reason`.
+  repeated string refused = 4;
 }
 
 message HubPostStatesResponse {

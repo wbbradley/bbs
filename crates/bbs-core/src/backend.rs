@@ -45,6 +45,8 @@ pub const BLOCKER_CHOICES: &str = "blocker-choices.v1";
 pub const BLOCKER_GOALS: &str = "blocker-goals.v1";
 pub const AGENT_NOTES: &str = "agent-notes.v1";
 pub const SEND_REQUEST_KEY: &str = "send-request-key.v1";
+/// D138: a send with cc; an older server would drop the cc.
+pub const CC: &str = "cc.v1";
 /// Mentions on a Hub group thread reply (D136).
 pub const HUB_GROUP_MENTIONS: &str = "hub-group-mentions.v1";
 /// Replicating the caller's whole personal history with `FeedRequest.sync`.
@@ -565,10 +567,14 @@ impl Backend {
         // A keyed send also needs the server to keep the key, or a retry
         // would send again: an older server refuses it rather than ignore it.
         let keyed = req.request_key.is_some();
+        let cc = !req.cc.is_empty();
         let caps = |base: &[&'static str]| -> Vec<&'static str> {
             let mut caps = base.to_vec();
             if keyed {
                 caps.push(SEND_REQUEST_KEY);
+            }
+            if cc {
+                caps.push(CC);
             }
             caps
         };
@@ -587,8 +593,11 @@ impl Backend {
             Backend::Remote(r) if req.new_mailbox || req.mailbox.is_some() => {
                 rpc!(r, send, req, &caps(&[MAILBOXES])).map_err(|e| missing_rpc(e, MAILBOXES))
             }
-            Backend::Remote(r) if req.reply_to.is_some() => {
+            Backend::Remote(r) if req.reply_to.is_some() && !cc => {
                 rpc!(r, send, req, &caps(&[])).map_err(replies_unsupported)
+            }
+            Backend::Remote(r) if cc => {
+                rpc!(r, send, req, &caps(&[])).map_err(|e| missing_rpc(e, CC))
             }
             Backend::Remote(r) => rpc!(r, send, req, &caps(&[])),
         }

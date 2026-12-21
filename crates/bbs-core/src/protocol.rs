@@ -58,6 +58,7 @@ pub const CAPABILITIES: &[&str] = &[
     "group-read.v1",
     "hub-group-mentions.v1",
     "client-notices.v1",
+    "cc.v1",
 ];
 /// The most bytes of capability names a ServerInfo may list, together.
 const MAX_CAPABILITY_BYTES: usize = 8192;

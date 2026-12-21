@@ -10,6 +10,7 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
 pub mod blockers;
+pub mod cc;
 mod hub_model;
 pub mod integration;
 pub mod later;
@@ -68,6 +69,7 @@ const POST_HUB_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0036_later_messages.sql"),
     include_str!("../migrations/0037_send_keys.sql"),
     include_str!("../migrations/0038_client_notices.sql"),
+    include_str!("../migrations/0039_cc.sql"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +231,11 @@ pub struct MessageView {
     pub from_mailbox: Option<String>,
     /// Feed only: the native human recipient's reply mailbox.
     pub to_mailbox: Option<String>,
+    /// D138: the message's cc (a copy's original cc), shown in order.
+    pub cc: Vec<String>,
+    /// A message with cc: its recipient, shown, so a cc's reader sees who
+    /// it was sent to.
+    pub recipient: Option<String>,
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -2125,6 +2132,8 @@ fn message_view(r: &rusqlite::Row) -> rusqlite::Result<MessageView> {
         in_reply_to: None,
         from_mailbox: None,
         to_mailbox: None,
+        cc: Vec::new(),
+        recipient: None,
     };
     copy_view(view, r, 11)
 }
@@ -2342,10 +2351,11 @@ pub fn take_unread(
 ) -> Result<Vec<MessageView>> {
     let sql = take_unread_sql(me.kind);
     let limit = limit.map_or(i64::MAX, i64::from);
-    let msgs: Vec<MessageView> = conn
+    let mut msgs: Vec<MessageView> = conn
         .prepare(&sql)?
         .query_map(params![me.kind.as_str(), me.id, run, limit], message_view)?
         .collect::<Result<_, _>>()?;
+    cc::fill(conn, &mut msgs)?;
     let mut archive = conn.prepare(&format!(
         "UPDATE deliveries SET archived_at = ?1
          WHERE message_id = ?2 AND recipient_address_id = {} AND recipient_run_id = ?4",
@@ -2391,13 +2401,14 @@ pub fn archived_since(
         inbox_select(me.kind)
     );
     let limit = limit.map_or(i64::MAX, i64::from);
-    let msgs = conn
+    let mut msgs: Vec<MessageView> = conn
         .prepare(&sql)?
         .query_map(
             params![me.kind.as_str(), me.id, run, since, limit],
             message_view,
         )?
         .collect::<Result<_, _>>()?;
+    cc::fill(conn, &mut msgs)?;
     Ok(msgs)
 }
 
@@ -2923,6 +2934,7 @@ pub(crate) fn feed_views(conn: &Connection, ids: Vec<i64>) -> Result<Vec<Message
          LEFT JOIN humans owner ON owner.id = sender.human_id
          LEFT JOIN bbs_groups g ON g.id = m.to_group_id
          LEFT JOIN deliveries d ON m.to_group_id IS NULL AND d.message_id = m.id
+           AND d.recipient_address_id = m.recipient_address_id
            AND d.recipient_run_id = m.recipient_run_id
          LEFT JOIN entity_addresses ra ON ra.id = d.recipient_address_id
          LEFT JOIN entity_local_bindings rb ON rb.entity_id = ra.entity_id
@@ -2971,10 +2983,14 @@ pub(crate) fn feed_views(conn: &Connection, ids: Vec<i64>) -> Result<Vec<Message
                 in_reply_to: None,
                 from_mailbox: None,
                 to_mailbox: r.get(18)?,
+                cc: Vec::new(),
+                recipient: None,
             };
             copy_view(view, r, 11)
         })?
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut rows = rows;
+    cc::fill(conn, &mut rows)?;
     Ok(rows)
 }
 
@@ -3321,8 +3337,11 @@ mod tests {
     }
 
     /// The operator's cutover of a legacy (schema 26) test board.
+    /// Cut over to the Hub model, then apply every later migration, as
+    /// the next open does.
     fn cut_over(conn: &mut Connection) {
         migrate_to_hub_model(conn, "will").unwrap();
+        migrate(conn).unwrap();
     }
 
     #[test]

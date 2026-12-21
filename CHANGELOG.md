@@ -14,6 +14,25 @@ under the new package version and its publication date.
   that agent's "Later" queue instead of sending it, and the hint under the box
   lists it beside "Enter sends". These keys used to send there; on a server
   without `later-queue.v1` they still do. `/answer` and `/context` still run.
+- Cc (D138, first BBS part). `bbs send --cc ADDRESS` (repeatable, up to 10),
+  the MCP `bbs_send` `cc` array and `SendRequest.cc` deliver one message to
+  more humans and agents, here or in other namespaces, and every receiver
+  sees the whole list (`cc` in `bbs read`, history, find and the MCP tools).
+  A group can't be cc'd (`cc_group`), and a bad cc refuses the whole send.
+  Over Hub, one message leaves once per destination namespace. Each handoff
+  has its own state and refused addresses, shown in `HubPostState.destinations`,
+  while the scalar state stays the recipient's. BBS also accepts cc'd
+  messages for its own agents and humans, admitting or refusing each address.
+  BBS and the adapter list `cc.v1`. A message with cc is never offered to an
+  adapter without it, and the adapter re-hellos to the relay when BBS's
+  support changes. `MessageOffer.destination` and `HandoffResult.refused` are
+  new in integration.proto. Vendored Hub protos and vectors are now at Hub
+  4f34e4d. Remote @mentions needing the directory, reply-all, the web UI's
+  cc field and retiring D136's mention notes come in a later part.
+  Migration 0039 adds `message_cc` and rebuilds `integration_outbox` with a
+  destination. **Schema 39**: rolling back needs the backup taken before it.
+  The adapter's store migrates from schema 3 to 4. BBS and its adapter may
+  be upgraded in either order.
 
 ## 0.55.0 - 2026-12-19
 

@@ -11,12 +11,12 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, params_from_iter};
+use rusqlite::{Connection, params_from_iter};
 
 use super::find::{Enrolled, RELAY_UNAVAILABLE};
 use super::integration::{InvalidRequest, Reach, reach};
 use super::{Caller, Ctx, with_ctx};
-use crate::db;
+use crate::db::{self, integration as store};
 use crate::entity::EntityKind;
 use crate::groupread::{self, InfoPages};
 use crate::hub_proto::msgproto_v1 as mp;
@@ -531,6 +531,7 @@ pub fn history_plan(
             group: Some(g),
             page_size: req.page_size,
             page_token: token(&req.page_token)?,
+            message: None,
         }))
     })
 }
@@ -769,8 +770,15 @@ pub fn post(
             .as_ref()
             .map(|m| (m.namespace.as_str(), m.message_id.as_str()));
         let reference = format!("{}@{}", g.entity_id, g.namespace);
-        let (id, _) =
-            super::integration::send_remote(ctx, &sender, &reference, &req.body, parent, thread)?;
+        let (id, _) = super::integration::send_remote(
+            ctx,
+            &sender,
+            &reference,
+            &req.body,
+            parent,
+            thread,
+            &Default::default(),
+        )?;
         let root = req.thread_root.trim();
         let mut names = Vec::new();
         for (agent, name) in mentioned {
@@ -991,25 +999,42 @@ pub fn post_states(
         }
         let mut states = Vec::new();
         let marks = vec!["?"; senders.len()].join(",");
-        let sql = format!(
-            "SELECT o.state, o.detail FROM integration_outbox o
-             JOIN messages m ON m.id = o.message_id
-             WHERE o.message_id = ? AND m.sender_address_id IN ({marks})"
-        );
-        let mut stmt = ctx.conn.prepare(&sql)?;
+        let sql =
+            format!("SELECT 1 FROM messages m WHERE m.id = ? AND m.sender_address_id IN ({marks})");
+        let mut mine = ctx.conn.prepare(&sql)?;
         for id in &req.message_ids {
             let mut args = vec![*id];
             args.extend(&senders);
-            let row: Option<(String, Option<String>)> = stmt
-                .query_row(params_from_iter(args), |r| Ok((r.get(0)?, r.get(1)?)))
-                .optional()?;
-            if let Some((state, detail)) = row {
-                states.push(proto::HubPostState {
-                    message_id: *id,
-                    state: shown_state(&state),
-                    detail: detail.unwrap_or_default(),
-                });
+            if !mine.exists(params_from_iter(args))? {
+                continue;
             }
+            // D138: the scalar is the recipient's destination; every
+            // destination is listed beside it.
+            let Some((state, detail)) = store::outbox_state(ctx.conn, *id)? else {
+                continue;
+            };
+            let destinations = store::outbox_destinations(ctx.conn, *id)?
+                .into_iter()
+                .map(|d| proto::HubDestinationState {
+                    namespace: d.namespace,
+                    state: shown_state(&d.state),
+                    detail: d.detail.unwrap_or_default(),
+                    refused: d
+                        .refused
+                        .iter()
+                        .filter_map(|r| {
+                            let a = super::integration::shown_address(r.address.as_ref()?)?;
+                            Some(format!("{a}: {}", r.reason))
+                        })
+                        .collect(),
+                })
+                .collect();
+            states.push(proto::HubPostState {
+                message_id: *id,
+                state: shown_state(&state),
+                detail: detail.unwrap_or_default(),
+                destinations,
+            });
         }
         Ok(proto::HubPostStatesResponse { states })
     })

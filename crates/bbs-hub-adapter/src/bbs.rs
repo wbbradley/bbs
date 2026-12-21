@@ -148,6 +148,7 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
             find::CAPABILITY.to_string(),
             NAMESPACES.to_string(),
             groupread::CAPABILITY.to_string(),
+            bbs_core::cc::CAPABILITY.to_string(),
         ],
     })));
     let mut client = IntegrationClient::new(channel)
@@ -181,16 +182,27 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
             .capabilities
             .iter()
             .any(|c| c == groupread::CAPABILITY);
+        let cc = hello
+            .capabilities
+            .iter()
+            .any(|c| c == bbs_core::cc::CAPABILITY);
         tracing::info!(
             namespace = hello.namespace,
             build = hello.build,
             find = finds,
             group_read = groups,
+            cc,
             "BBS connected"
         );
         shared
             .bbs_find
             .store(finds, std::sync::atomic::Ordering::Release);
+        // D138: the relay stream follows this, re-helloing on a change.
+        shared.bbs_cc.send_if_modified(|c| {
+            let changed = *c != Some(cc);
+            *c = Some(cc);
+            changed
+        });
         shared.bbs.send_replace(Some(tx.clone()));
         reoffer(shared);
         shared.bbs_kick.notify_one();
@@ -570,6 +582,7 @@ fn rejected(handoff_id: &str, r: Reason) -> pb::HandoffResult {
         disposition: pb::HandoffDisposition::Rejected as i32,
         reason: r.code.to_string(),
         detail: bounded(&r.detail, 1024),
+        refused: Vec::new(),
     }
 }
 
@@ -617,18 +630,45 @@ fn on_outgoing(shared: &Shared, offer: &pb::MessageOffer) -> Option<pb::HandoffR
             ),
         ));
     }
+    // D138: a message with cc only from a BBS that listed cc.v1, which
+    // knows to make one offer per destination.
+    if !m.cc.is_empty() && *shared.bbs_cc.borrow() != Some(true) {
+        return Some(rejected(
+            id,
+            reason(
+                verify::CC_UNSUPPORTED,
+                "BBS's hello did not list cc.v1, so it cannot send cc",
+            ),
+        ));
+    }
     let to = m
         .recipient
         .as_ref()
         .and_then(|r| r.entity.as_ref())
         .map(|e| e.namespace.clone())
         .unwrap_or_default();
-    if to == *ours {
+    // The namespace this offer is for: empty is the recipient's. A local
+    // recipient's message leaves BBS only for a remote cc's namespace.
+    let destination = if offer.destination.is_empty() {
+        to.clone()
+    } else {
+        offer.destination.clone()
+    };
+    if destination == *ours {
         return Some(rejected(
             id,
             reason(
                 verify::INVALID_MESSAGE,
-                format!("the recipient is in this installation's namespace {ours}"),
+                format!("the destination is this installation's namespace {ours}"),
+            ),
+        ));
+    }
+    if !verify::valid_namespace(&destination) || bbs_core::cc::named(&m, &destination).is_empty() {
+        return Some(rejected(
+            id,
+            reason(
+                verify::INVALID_MESSAGE,
+                format!("the message names no address in {destination}"),
             ),
         ));
     }
@@ -640,12 +680,19 @@ fn on_outgoing(shared: &Shared, offer: &pb::MessageOffer) -> Option<pb::HandoffR
             reason(verify::EXPIRED, "the delivery deadline has passed"),
         ));
     }
-    let intake = shared
-        .store()
-        .intake_outbound(id, &new_id(), &origin, &to, bytes, expires, now);
+    let intake = shared.store().intake_outbound(
+        id,
+        &new_id(),
+        &origin,
+        &to,
+        &destination,
+        bytes,
+        expires,
+        now,
+    );
     match intake {
         Ok(Intake::New) => {
-            tracing::info!(handoff = id, to, "took a remote send");
+            tracing::info!(handoff = id, to, destination, "took a remote send");
             None
         }
         // The same handoff offered again: its result, if it has one, is
@@ -659,6 +706,7 @@ fn on_outgoing(shared: &Shared, offer: &pb::MessageOffer) -> Option<pb::HandoffR
                 reason: prior.reason,
                 detail: prior.detail,
                 duplicate: false,
+                refused: Vec::new(),
             })
         }),
         // A handoff ID BBS used before, for another message: no result can
@@ -678,6 +726,7 @@ fn on_outgoing(shared: &Shared, offer: &pb::MessageOffer) -> Option<pb::HandoffR
             disposition: pb::HandoffDisposition::Rejected as i32,
             reason: code(&prior.reason),
             detail: bounded(&prior.detail, 1024),
+            refused: Vec::new(),
         }),
         Ok(Intake::Duplicate(prior)) if prior.settled() => Some(pb::HandoffResult {
             handoff_id: id.clone(),
@@ -726,9 +775,15 @@ fn owe(shared: &Shared, r: pb::HandoffResult) -> Option<pb::HandoffResult> {
     } else {
         ("rejected", r.reason.as_str())
     };
-    let owed = shared
-        .store()
-        .owe_report(&r.handoff_id, state, why, &r.detail, None, now_micros());
+    let owed = shared.store().owe_report(
+        &r.handoff_id,
+        state,
+        why,
+        &r.detail,
+        &r.refused,
+        None,
+        now_micros(),
+    );
     match owed {
         Ok(()) => {
             shared.report_kick.notify_one();
@@ -797,9 +852,23 @@ fn on_incoming_result(shared: &Shared, r: &pb::HandoffResult) {
     } else {
         String::new()
     };
-    let recorded = shared
-        .store()
-        .inbound_result(&r.handoff_id, state, &why, &detail, now_micros());
+    // D138: the addresses BBS refused, within Hub's bounds; a malformed
+    // list is dropped rather than passed on.
+    let refused = if r.refused.len() <= bbs_core::cc::MAX + 1
+        && r.refused.iter().all(|x| {
+            x.address.as_ref().is_some_and(bbs_core::cc::valid_address)
+                && x.reason.len() <= 64
+                && x.detail.len() <= 1024
+        }) {
+        r.refused.clone()
+    } else {
+        tracing::warn!(handoff = r.handoff_id, "BBS refused malformed addresses");
+        Vec::new()
+    };
+    let recorded =
+        shared
+            .store()
+            .inbound_result(&r.handoff_id, state, &why, &detail, &refused, now_micros());
     match recorded {
         Ok(Some(_)) => {
             tracing::info!(
@@ -816,6 +885,39 @@ fn on_incoming_result(shared: &Shared, r: &pb::HandoffResult) {
         ),
         Err(err) => tracing::error!("recording an import result: {err:#}"),
     }
+}
+
+/// Answer claimed import `c` as REJECTED `cc_unsupported` when its message
+/// has cc, for a BBS whose hello lacks cc.v1. Returns whether it did.
+fn refuse_cc(shared: &Shared, c: &crate::store::Claimed) -> Result<bool> {
+    let m: mp::Message = match verify::decode(&c.bytes, wire::MAX_MESSAGE) {
+        Ok(m) => m,
+        Err(_) => return Ok(false),
+    };
+    if m.cc.is_empty() {
+        return Ok(false);
+    }
+    let ours = &shared.s.namespace;
+    let detail = "BBS does not support cc (cc.v1)";
+    let refused = bbs_core::cc::refusals(
+        &bbs_core::cc::named(&m, ours),
+        verify::CC_UNSUPPORTED,
+        detail,
+    );
+    shared.store().inbound_result(
+        &c.handoff_id,
+        "rejected",
+        verify::CC_UNSUPPORTED,
+        detail,
+        &refused,
+        now_micros(),
+    )?;
+    tracing::info!(
+        handoff = c.handoff_id,
+        "refused an import with cc: BBS lacks cc.v1"
+    );
+    shared.relay_report_kick.notify_one();
+    Ok(true)
 }
 
 /// Offer pending imports to BBS: wait for room (up to [`QUEUE`] queued),
@@ -836,6 +938,12 @@ async fn dispatch(shared: &Arc<Shared>, tx: &link::Sender<pb::AdapterFrame>) -> 
             }
             continue;
         };
+        // D138: a BBS without cc.v1 is never offered a message with cc;
+        // the transfer is answered cc_unsupported instead.
+        if *shared.bbs_cc.borrow() != Some(true) && refuse_cc(shared, &c)? {
+            drop(permit);
+            continue;
+        }
         let item = Item {
             frame: frame(Out::Incoming(pb::MessageOffer {
                 handoff_id: c.handoff_id.clone(),
@@ -843,6 +951,7 @@ async fn dispatch(shared: &Arc<Shared>, tx: &link::Sender<pb::AdapterFrame>) -> 
                     format_major: 1,
                     message_bytes: c.bytes,
                 }),
+                destination: c.destination,
             })),
             claim: Some(Claim::Handoff(Direction::Inbound, c.id)),
         };
@@ -916,6 +1025,7 @@ mod tests {
 
     fn offer(handoff: &str, bytes: Vec<u8>) -> pb::MessageOffer {
         pb::MessageOffer {
+            destination: String::new(),
             handoff_id: handoff.into(),
             message: Some(mp::EncodedMessage {
                 format_major: 1,
@@ -1010,7 +1120,15 @@ mod tests {
                 .unwrap();
             assert!(
                 store
-                    .outbound_result(&c.handoff_id, "conn-1", "received", "", "", now_micros())
+                    .outbound_result(
+                        &c.handoff_id,
+                        "conn-1",
+                        "received",
+                        "",
+                        "",
+                        &[],
+                        now_micros()
+                    )
                     .unwrap()
             );
             let owed = store.unreported(0, now_micros(), 10).unwrap();
@@ -1177,6 +1295,7 @@ mod tests {
                             namespace: "hub".into(),
                             message_id: format!("m{n}"),
                         },
+                        "",
                         b"m",
                         b"e",
                         now_micros() + 60_000_000,
@@ -1277,6 +1396,7 @@ mod tests {
                         namespace: "hub".into(),
                         message_id: "m1".into(),
                     },
+                    "",
                     b"m",
                     b"e",
                     now_micros() + 60_000_000,
@@ -1455,6 +1575,7 @@ mod tests {
             reason: "x".repeat(100),
             detail: "é".repeat(1000),
             duplicate: false,
+            refused: Vec::new(),
         };
         let r = crate::adapter::handoff_result(&o);
         assert_eq!(r.reason, "rejected");
