@@ -8,15 +8,11 @@ under the new package version and its publication date.
 
 ## Unreleased
 
-## 0.55.1 - 2026-12-21
+## 0.56.0 - 2026-12-21
 
 ### Added
 
-- Web: ⌘-Enter (Ctrl-Enter) in an agent's conversation box saves the text to
-  that agent's "Later" queue instead of sending it, and the hint under the box
-  lists it beside "Enter sends". These keys used to send there; on a server
-  without `later-queue.v1` they still do. `/answer` and `/context` still run.
-- Cc (D138, first BBS part). `bbs send --cc ADDRESS` (repeatable, up to 10),
+- Cc (D138). `bbs send --cc ADDRESS` (repeatable, up to 10),
   the MCP `bbs_send` `cc` array and `SendRequest.cc` deliver one message to
   more humans and agents, here or in other namespaces, and every receiver
   sees the whole list (`cc` in `bbs read`, history, find and the MCP tools).
@@ -26,10 +22,10 @@ under the new package version and its publication date.
   while the scalar state stays the recipient's. BBS also accepts cc'd
   messages for its own agents and humans, admitting or refusing each address.
   BBS and the adapter list `cc.v1`. A message with cc is never offered to an
-  adapter without it, and the adapter re-hellos to the relay when BBS's
-  support changes. `MessageOffer.destination` and `HandoffResult.refused` are
-  new in integration.proto. Vendored Hub protos and vectors are now at Hub
-  4f34e4d.
+  adapter or relay without it, so cc to another home needs Hub v0.11.0.
+  `MessageOffer.destination` and `HandoffResult.refused` are new in
+  integration.proto. Vendored Hub protos and vectors are now at Hub v0.11.0
+  (be786d5).
   Migration 0039 adds `message_cc` and rebuilds `integration_outbox` with a
   destination. **Schema 39**: rolling back needs the backup taken before it.
   The adapter's store migrates from schema 3 to 4. BBS and its adapter may
@@ -65,6 +61,15 @@ under the new package version and its publication date.
   `hub-group-mentions.v1` capability. Cc the people instead. An older client
   refuses to post with mentions to this server, which no longer lists the
   capability.
+
+## 0.55.1 - 2026-12-21
+
+### Added
+
+- Web: ⌘-Enter (Ctrl-Enter) in an agent's conversation box saves the text to
+  that agent's "Later" queue instead of sending it, and the hint under the box
+  lists it beside "Enter sends". These keys used to send there; on a server
+  without `later-queue.v1` they still do. `/answer` and `/context` still run.
 
 ## 0.55.0 - 2026-12-19
 
