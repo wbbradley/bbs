@@ -57,12 +57,70 @@ pub fn refusals(addrs: &[mp::AddressRef], reason: &str, detail: &str) -> Vec<mp:
         .collect()
 }
 
+/// The longest refusal detail kept, as Hub's `cc.MaxRefusalDetail`.
+pub const MAX_REFUSAL_DETAIL: usize = 256;
+
+/// The refusals a hop's result may carry for `m` in `destination` (empty
+/// for the recipient's namespace), each checked on its own: an address
+/// that is incomplete, not named there, or listed again is left out; a
+/// reason that is not a code (1-64 of `[a-z0-9_]`) reads `rejected`; a
+/// detail loses control characters and is cut to [`MAX_REFUSAL_DETAIL`]
+/// bytes. At most the recipient and [`MAX`] cc are kept.
+pub fn kept_refusals(
+    m: &mp::Message,
+    destination: &str,
+    refused: &[mp::AddressRefusal],
+) -> Vec<mp::AddressRefusal> {
+    let destination = if destination.is_empty() {
+        m.recipient
+            .as_ref()
+            .and_then(|r| r.entity.as_ref())
+            .map_or("", |e| e.namespace.as_str())
+    } else {
+        destination
+    };
+    let named = named(m, destination);
+    let mut out: Vec<mp::AddressRefusal> = Vec::new();
+    for r in refused.iter().take(MAX + 1) {
+        let Some(a) = r.address.as_ref().filter(|a| valid_address(a)) else {
+            continue;
+        };
+        if !named.iter().any(|n| same_address(n, a))
+            || out
+                .iter()
+                .any(|k| k.address.as_ref().is_some_and(|k| same_address(k, a)))
+        {
+            continue;
+        }
+        let code = (1..=64).contains(&r.reason.len())
+            && r.reason
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        let mut detail = String::new();
+        for c in r.detail.chars().filter(|c| !c.is_control()) {
+            if detail.len() + c.len_utf8() > MAX_REFUSAL_DETAIL {
+                break;
+            }
+            detail.push(c);
+        }
+        out.push(mp::AddressRefusal {
+            address: Some(a.clone()),
+            reason: if code {
+                r.reason.clone()
+            } else {
+                "rejected".into()
+            },
+            detail,
+        });
+    }
+    out
+}
+
 /// A complete address: valid namespace, entity, address and run IDs.
 pub fn valid_address(a: &mp::AddressRef) -> bool {
-    a.entity
-        .as_ref()
-        .is_some_and(|e| validate_namespace(&e.namespace).is_ok() && valid_wire_entity_id(&e.entity_id))
-        && valid_id(&a.address_id)
+    a.entity.as_ref().is_some_and(|e| {
+        validate_namespace(&e.namespace).is_ok() && valid_wire_entity_id(&e.entity_id)
+    }) && valid_id(&a.address_id)
         && a.run_id.as_deref().is_none_or(valid_id)
 }
 
@@ -145,10 +203,9 @@ pub fn check_thread(m: &mp::Message) -> Result<(), String> {
     let Some(t) = &m.thread else {
         return Ok(());
     };
-    let group_ok = t
-        .group
-        .as_ref()
-        .is_some_and(|g| validate_namespace(&g.namespace).is_ok() && valid_wire_entity_id(&g.entity_id));
+    let group_ok = t.group.as_ref().is_some_and(|g| {
+        validate_namespace(&g.namespace).is_ok() && valid_wire_entity_id(&g.entity_id)
+    });
     if t.group.is_none() || t.root.is_none() {
         return Err("thread group and root are required".into());
     }
@@ -277,6 +334,50 @@ mod tests {
         let mut copy = message(vec![addr("x", "b", None)]);
         copy.group_copy = Some(mp::GroupCopy::default());
         assert!(err(copy).contains("original_cc"));
+    }
+
+    #[test]
+    fn refusals_are_kept_one_by_one() {
+        let m = message(vec![addr("hub", "bo", None), addr("x", "b", None)]);
+        let r = |a: mp::AddressRef, reason: &str, detail: &str| mp::AddressRefusal {
+            address: Some(a),
+            reason: reason.into(),
+            detail: detail.into(),
+        };
+        let kept = kept_refusals(
+            &m,
+            "",
+            &[
+                r(
+                    addr("hub", "ann", None),
+                    "recipient_unknown",
+                    "no\u{1b}[31m one",
+                ),
+                r(addr("x", "b", None), "recipient_unknown", ""),
+                r(addr("hub", "zed", None), "recipient_unknown", ""),
+                r(addr("hub", "ann", None), "cc_group", ""),
+                r(addr("hub", "bo", None), "Bad Reason", &"é".repeat(200)),
+            ],
+        );
+        assert_eq!(
+            kept.iter()
+                .map(|k| (
+                    k.address
+                        .as_ref()
+                        .unwrap()
+                        .entity
+                        .as_ref()
+                        .unwrap()
+                        .entity_id
+                        .as_str(),
+                    k.reason.as_str(),
+                ))
+                .collect::<Vec<_>>(),
+            [("ann", "recipient_unknown"), ("bo", "rejected")]
+        );
+        assert_eq!(kept[0].detail, "no[31m one");
+        assert!(kept[1].detail.len() <= MAX_REFUSAL_DETAIL);
+        assert_eq!(kept_refusals(&m, "x", &kept), []);
     }
 
     #[test]

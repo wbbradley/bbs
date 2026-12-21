@@ -5659,6 +5659,16 @@ async fn a_cc_leaves_once_per_destination_with_its_own_state() {
         [("hub", "received", 0), ("lab", "received", 1)]
     );
     assert_eq!(d[1].refused[0].address, address("lab", "lee"));
+    // The sender hears which address was refused.
+    let mail = rig.read();
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    assert!(
+        mail[0]
+            .body
+            .ends_with("did not reach id:lee@lab: the recipient is unknown."),
+        "{}",
+        mail[0].body
+    );
 
     // Two destination rows in different states, and a recipient refused
     // while its namespace admitted a cc: the scalar is the recipient's.

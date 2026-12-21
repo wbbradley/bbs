@@ -477,13 +477,10 @@ fn failure_text(reason: &str) -> &'static str {
     }
 }
 
-/// Who an outbox row's handoff was for: the recipient for its own
-/// namespace's row, else each address the message names in the row's
-/// destination (D138), as `id:` references.
+/// Who an outbox row's handoff was for: each address the message names in
+/// the row's destination (D138), as `id:` references; the recipient when
+/// its bytes are not at hand.
 fn row_addresses(failed: &store::Failed) -> String {
-    if failed.destination == failed.recipient_namespace {
-        return failed.recipient.clone();
-    }
     let message = failed
         .encoded
         .as_deref()
@@ -493,7 +490,9 @@ fn row_addresses(failed: &store::Failed) -> String {
         .iter()
         .filter_map(shown_address)
         .collect();
-    if named.is_empty() {
+    if named.is_empty() && failed.destination == failed.recipient_namespace {
+        failed.recipient.clone()
+    } else if named.is_empty() {
         format!("namespace {}", failed.destination)
     } else {
         named.join(", ")
@@ -606,21 +605,6 @@ pub fn record_result(
     }
     check_text("outgoing_result reason", &result.reason, MAX_CODE_BYTES)?;
     check_text("outgoing_result detail", &result.detail, MAX_DETAIL_BYTES)?;
-    // D138: the addresses refused, at most the recipient and its cc.
-    if result.refused.len() > crate::cc::MAX + 1 {
-        return Err(invalid(format!(
-            "outgoing_result refuses {} addresses; at most {}",
-            result.refused.len(),
-            crate::cc::MAX + 1
-        )));
-    }
-    for r in &result.refused {
-        if !r.address.as_ref().is_some_and(crate::cc::valid_address) {
-            return Err(invalid("outgoing_result refuses an incomplete address"));
-        }
-        check_text("a refusal's reason", &r.reason, MAX_CODE_BYTES)?;
-        check_text("a refusal's detail", &r.detail, MAX_DETAIL_BYTES)?;
-    }
     let (state, detail) = match pb::HandoffDisposition::try_from(result.disposition) {
         Ok(pb::HandoffDisposition::Received) => ("received", None),
         Ok(pb::HandoffDisposition::AlreadyKnown) => ("received", Some("already_known")),
@@ -638,9 +622,22 @@ pub fn record_result(
             return Ok(false);
         };
         let from = &["attempted", "sent", "unknown"];
-        // The first result stands, refusals included.
-        if !result.refused.is_empty() && from.contains(&current.as_str()) {
-            store::set_outbox_refused(ctx.conn, id, &result.refused)?;
+        // D138: the addresses refused, each checked against what the
+        // message names in this row's destination. The first result
+        // stands, refusals included.
+        let refused = if result.refused.is_empty() || !from.contains(&current.as_str()) {
+            Vec::new()
+        } else {
+            let failed = store::failed(ctx.conn, id)?;
+            let m = failed
+                .encoded
+                .as_deref()
+                .and_then(|b| mp::Message::decode(b).ok())
+                .unwrap_or_default();
+            crate::cc::kept_refusals(&m, &failed.destination, &result.refused)
+        };
+        if !refused.is_empty() {
+            store::set_outbox_refused(ctx.conn, id, &refused)?;
         }
         if state == "rejected" {
             let reason = if result.reason.is_empty() {
@@ -650,8 +647,37 @@ pub fn record_result(
             };
             return fail(ctx, id, from, reason, &result.detail);
         }
-        store::set_outbox_state(ctx.conn, id, from, state, detail)
+        let moved = store::set_outbox_state(ctx.conn, id, from, state, detail)?;
+        if moved && !refused.is_empty() {
+            refused_notice(ctx, id, &refused)?;
+        }
+        Ok(moved)
     })
+}
+
+/// Tell the sender of outbox row `id`, which was received, which of its
+/// addresses were refused: a delivery notice in its own inbox (D138).
+fn refused_notice(ctx: &Ctx, id: i64, refused: &[mp::AddressRefusal]) -> Result<()> {
+    let failed = store::failed(ctx.conn, id)?;
+    let each: Vec<String> = refused
+        .iter()
+        .filter_map(|r| {
+            let to = shown_address(r.address.as_ref()?)?;
+            Some(format!("{to}: {}", failure_text(&r.reason)))
+        })
+        .collect();
+    let body = format!(
+        "Not delivered: your message (sent {}) did not reach {}.",
+        failed.created_at,
+        each.join("; ")
+    );
+    store::insert_notice(ctx.conn, &failed, &db::new_message_id(), &body, &ctx.now_s)?;
+    tracing::info!(
+        message = failed.message,
+        refused = refused.len(),
+        "remote send partly refused"
+    );
+    Ok(())
 }
 
 /// How another installation's namespace is reached, or why it is not.

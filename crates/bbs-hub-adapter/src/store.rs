@@ -210,6 +210,20 @@ BEGIN SELECT RAISE(ABORT, 'an import never changes once settled, and is re-offer
 /// Why a handoff with cc was never sent (D138).
 const RELAY_CC_UNSUPPORTED: &str = "the relay does not support cc (cc.v1)";
 
+/// `refused` as kept for a handoff of `message` (its bytes) to
+/// `destination` (D138; see [`bbs_core::cc::kept_refusals`]).
+fn kept_refusals(
+    message: &[u8],
+    destination: &str,
+    refused: &[mp::AddressRefusal],
+) -> Vec<mp::AddressRefusal> {
+    if refused.is_empty() {
+        return Vec::new();
+    }
+    let m = mp::Message::decode(message).unwrap_or_default();
+    bbs_core::cc::kept_refusals(&m, destination, refused)
+}
+
 /// The refusals for a message with cc toward a hop without cc.v1: each
 /// address it names in `destination`. None when it has no cc.
 fn cc_refusals(message: &[u8], destination: &str) -> Option<Vec<mp::AddressRefusal>> {
@@ -1228,6 +1242,20 @@ impl Store {
         now: i64,
     ) -> Result<bool> {
         let tx = self.conn.unchecked_transaction()?;
+        // D138: each refusal checked against what the message names in the
+        // handoff's destination.
+        let row: Option<(Vec<u8>, String)> = tx
+            .query_row(
+                "SELECT message, destination FROM outbound
+                 WHERE handoff_id = ?1 AND connection_id = ?2
+                     AND state IN ('attempted', 'sent', 'unknown')",
+                params![handoff_id, connection],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let refused = row.map_or_else(Vec::new, |(message, destination)| {
+            kept_refusals(&message, &destination, refused)
+        });
         let id: Option<i64> = tx
             .query_row(
                 "UPDATE outbound SET state = ?3, reason = NULLIF(?4, ''), detail = NULLIF(?5, ''),
@@ -1242,7 +1270,7 @@ impl Store {
                     reason,
                     detail,
                     now,
-                    encode_refused(refused)
+                    encode_refused(&refused)
                 ],
                 |r| r.get(0),
             )
@@ -1266,6 +1294,18 @@ impl Store {
         refused: &[mp::AddressRefusal],
         now: i64,
     ) -> Result<Option<Outcome>> {
+        let row: Option<(Vec<u8>, String)> = self
+            .conn
+            .query_row(
+                "SELECT message, destination FROM inbound
+                 WHERE handoff_id = ?1 AND state IN ('attempted', 'sent', 'unknown')",
+                [handoff_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let refused = row.map_or_else(Vec::new, |(message, destination)| {
+            kept_refusals(&message, &destination, refused)
+        });
         let changed = self.conn.execute(
             "UPDATE inbound SET state = ?2, reason = NULLIF(?3, ''), detail = NULLIF(?4, ''),
                  updated_at = ?5, refused = ?6
@@ -1276,7 +1316,7 @@ impl Store {
                 reason,
                 detail,
                 now,
-                encode_refused(refused)
+                encode_refused(&refused)
             ],
         )?;
         if changed == 0 {

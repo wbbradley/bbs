@@ -1010,29 +1010,13 @@ impl Session {
         } else {
             String::new()
         };
-        // D138: the addresses refused, within Hub's bounds; a malformed
-        // list is dropped rather than passed on.
-        let refused = if r.refused.len() <= bbs_core::cc::MAX + 1
-            && r.refused.iter().all(|x| {
-                x.address.as_ref().is_some_and(bbs_core::cc::valid_address)
-                    && x.reason.len() <= 64
-                    && x.detail.len() <= 1024
-            }) {
-            r.refused.clone()
-        } else {
-            tracing::warn!(
-                handoff = r.handoff_id,
-                "the relay refused malformed addresses"
-            );
-            Vec::new()
-        };
         let recorded = self.shared.store().outbound_result(
             &r.handoff_id,
             &self.connection,
             state,
             &why,
             &detail,
-            &refused,
+            &r.refused,
             now_micros(),
         );
         match recorded {

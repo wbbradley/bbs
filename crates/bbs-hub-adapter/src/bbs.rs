@@ -851,23 +851,14 @@ fn on_incoming_result(shared: &Shared, r: &pb::HandoffResult) {
     } else {
         String::new()
     };
-    // D138: the addresses BBS refused, within Hub's bounds; a malformed
-    // list is dropped rather than passed on.
-    let refused = if r.refused.len() <= bbs_core::cc::MAX + 1
-        && r.refused.iter().all(|x| {
-            x.address.as_ref().is_some_and(bbs_core::cc::valid_address)
-                && x.reason.len() <= 64
-                && x.detail.len() <= 1024
-        }) {
-        r.refused.clone()
-    } else {
-        tracing::warn!(handoff = r.handoff_id, "BBS refused malformed addresses");
-        Vec::new()
-    };
-    let recorded =
-        shared
-            .store()
-            .inbound_result(&r.handoff_id, state, &why, &detail, &refused, now_micros());
+    let recorded = shared.store().inbound_result(
+        &r.handoff_id,
+        state,
+        &why,
+        &detail,
+        &r.refused,
+        now_micros(),
+    );
     match recorded {
         Ok(Some(_)) => {
             tracing::info!(
