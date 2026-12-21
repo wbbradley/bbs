@@ -476,13 +476,13 @@ fn version_reports_identity_without_side_effects() {
             );
             assert_eq!(report["protocol"]["epoch"], 3);
             assert!(report["protocol"]["capabilities"].as_array().unwrap().len() >= 4);
-            assert_eq!(report["schema_version"], 39);
+            assert_eq!(report["schema_version"], 40);
             assert_eq!(report["config_format"], 4);
             assert!(!report["target"].as_str().unwrap().is_empty());
         } else {
             assert!(stdout.starts_with(&format!("bbs {} (", env!("CARGO_PKG_VERSION"))));
             assert!(stdout.contains("\nprotocol bbs.v2, epoch 3: "), "{stdout}");
-            assert!(stdout.contains("\nschema 39, "), "{stdout}");
+            assert!(stdout.contains("\nschema 40, "), "{stdout}");
         }
     }
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
@@ -2016,6 +2016,65 @@ fn joining_notifies_the_group(mode: Mode) {
     );
     assert_eq!(bbs.read(&["--token", &ta, "read"]), "");
     assert_eq!(bbs.read(&["read"]), "");
+}
+
+/// `read --wait --skip-notices` archives membership notices without
+/// returning them, but still wakes for a notice that a group lost its last
+/// writer.
+fn read_wait_skips_membership_notices(mode: Mode) {
+    let bbs = Bbs::with_mode("skip-notices", mode);
+    bbs.ok(&["group", "register", "g"]);
+    let (a, ta) = bbs.register();
+    let (b, tb) = bbs.register();
+    let (c, tc) = bbs.register();
+    bbs.ok(&["--token", &ta, "group", "join", "g"]);
+    bbs.ok(&["--token", &tc, "group", "join", "g"]);
+    bbs.grant_write("g", &c);
+    bbs.ok(&["--token", &ta, "read"]);
+
+    bbs.ok(&["--token", &tb, "group", "join", "g"]);
+    bbs.ok(&["--token", &tb, "send", "--to", &a, "real mail"]);
+    let wait = [
+        "--token",
+        ta.as_str(),
+        "read",
+        "--wait",
+        "--skip-notices",
+        "--json",
+    ];
+    let take = |args: &[&str]| -> Vec<serde_json::Value> {
+        let out = exited(bbs.spawn(args), Duration::from_secs(20)).expect("read --wait woke");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+    let got = take(&wait);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0]["body"], "real mail");
+    assert_eq!(got[0]["notice"], false);
+    // The skipped notice was archived, and archived reads show it.
+    assert_eq!(bbs.read(&["--token", &ta, "read"]), "");
+    let archived = take(&["--token", &ta, "read", "--archived", "--json"]);
+    let joined = format!("Agent {b:?} joined group @g.");
+    let notice = archived.iter().find(|m| m["body"] == joined.as_str());
+    assert_eq!(notice.expect("archived notice")["notice"], true);
+
+    // C was the only writer: its leaving needs attention, so it wakes.
+    bbs.ok(&["--token", &tc, "group", "leave", "g"]);
+    let got = take(&wait);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(
+        got[0]["body"],
+        format!("Agent {c:?} left group @g. @g now has no agent writers.")
+    );
+    assert_eq!(got[0]["notice"], false);
 }
 
 fn leaving_or_removal_notifies_the_group(mode: Mode) {
@@ -5916,6 +5975,7 @@ both_modes!(
     group_archive_rolls_back_notice_on_failure,
     groups_carry_human_written_descriptions,
     joining_notifies_the_group,
+    read_wait_skips_membership_notices,
     leaving_or_removal_notifies_the_group,
     humans_add_agents_to_groups,
     humans_grant_and_revoke_group_writers,

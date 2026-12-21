@@ -70,6 +70,7 @@ const POST_HUB_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0037_send_keys.sql"),
     include_str!("../migrations/0038_client_notices.sql"),
     include_str!("../migrations/0039_cc.sql"),
+    include_str!("../migrations/0040_message_notices.sql"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,6 +223,8 @@ pub struct MessageView {
     pub original_from: Option<String>,
     /// A group copy the group itself sent: there is no original sender.
     pub group_notice: bool,
+    /// Inbox only: a membership notice (skip-notices.v1).
+    pub notice: bool,
     /// With `original_from`: it is in another namespace than the group.
     pub reported: bool,
     /// The message this one answers: its ID here, or its origin
@@ -1617,6 +1620,12 @@ fn insert_delivery_run(
     Ok(())
 }
 
+/// Mark message `id` as a membership notice.
+pub fn set_message_notice(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute("UPDATE messages SET notice = 1 WHERE id = ?1", [id])?;
+    Ok(())
+}
+
 /// Mark message `id` as an automatic owner reply.
 pub fn set_message_auto_reply(conn: &Connection, id: i64) -> Result<()> {
     conn.execute("UPDATE messages SET auto_reply = 1 WHERE id = ?1", [id])?;
@@ -2092,7 +2101,7 @@ fn inbox_select(kind: Kind) -> String {
     format!(
         "SELECT m.id, m.created_at, {SENDER_KIND}, {},
                 g.name, m.body, owner.name, reader_owner.name, m.control, m.timer_id, m.auto_reply,
-                {}
+                {}, m.notice
          FROM deliveries d
          JOIN messages m ON m.id = d.message_id
          {SENDER_JOINS}
@@ -2133,6 +2142,7 @@ fn message_view(r: &rusqlite::Row) -> rusqlite::Result<MessageView> {
         auto_reply: r.get::<_, Option<i64>>(10)?.is_some_and(|v| v != 0),
         original_from: None,
         group_notice: false,
+        notice: r.get(18)?,
         reported: false,
         in_reply_to: None,
         from_mailbox: None,
@@ -2986,6 +2996,7 @@ pub(crate) fn feed_views(conn: &Connection, ids: Vec<i64>) -> Result<Vec<Message
                 auto_reply: r.get::<_, Option<i64>>(10)?.is_some_and(|v| v != 0),
                 original_from: None,
                 group_notice: false,
+                notice: false,
                 reported: false,
                 in_reply_to: None,
                 from_mailbox: None,

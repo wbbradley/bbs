@@ -742,12 +742,18 @@ impl State {
         }
     }
 
-    /// Wait for unread mail, then stream it as `Read` would take it.
+    /// Wait for unread mail, then stream it as `Read` would take it. With
+    /// `skip_notices`, notices are taken (archived) but neither returned nor
+    /// waited for.
     async fn wait(
         self: &Arc<Self>,
         caller: Arc<Caller>,
         me: proto::Principal,
-        (limit, mailbox): (Option<u32>, Option<String>),
+        proto::WaitRequest {
+            limit,
+            mailbox,
+            skip_notices,
+        }: proto::WaitRequest,
         tx: &mpsc::Sender<Result<proto::Message, Status>>,
     ) -> Result<(), Status> {
         let key = (me.kind, me.id, mailbox.clone().unwrap_or_default());
@@ -776,9 +782,16 @@ impl State {
                 mailbox: mailbox.clone(),
                 ..Default::default()
             };
-            let msgs = self.call(move |conn| service::read(conn, &c, req)).await?;
+            let mut msgs = self.call(move |conn| service::read(conn, &c, req)).await?;
             if !msgs.messages.is_empty() {
                 self.changed();
+                if skip_notices {
+                    msgs.messages.retain(|m| !m.is_notice());
+                    if msgs.messages.is_empty() {
+                        // More mail may wait past the limit.
+                        continue;
+                    }
+                }
                 for m in msgs.messages {
                     if tx.send(Ok(m)).await.is_err() {
                         break;
@@ -1494,9 +1507,9 @@ impl Bbs for Server {
             let peer = req.remote_addr().map(|addr| addr.ip());
             let caller = caller(&req, self.0.require_human_token);
             self.0.enforce_auth_rate(peer, &caller).await?;
-            let proto::WaitRequest { limit, mailbox } = req.into_inner();
+            let req = req.into_inner();
             let c = caller.clone();
-            let m = mailbox.clone();
+            let m = req.mailbox.clone();
             let claim = async {
                 let (me, address) = self
                     .0
@@ -1514,7 +1527,7 @@ impl Bbs for Server {
                     })
                     .await?;
                 // Claim before returning, so a second waiter fails immediately.
-                let slot = Slot::claim(&self.0, &me, mailbox.as_deref(), address)?;
+                let slot = Slot::claim(&self.0, &me, req.mailbox.as_deref(), address)?;
                 Ok::<_, Status>((me, slot))
             };
             let (me, slot) = match claim.await {
@@ -1540,7 +1553,7 @@ impl Bbs for Server {
                         let _ = terminal.send(status);
                     },
                     _ = async {
-                        if let Err(status) = state.wait(caller.clone(), me, (limit, mailbox), &tx).await {
+                        if let Err(status) = state.wait(caller.clone(), me, req, &tx).await {
                             state.record_auth_failure(peer, &status);
                             state.warn_failed("wait_for_mail", &caller, &status).await;
                             let _ = tx.send(Err(status)).await;
@@ -3257,7 +3270,9 @@ mod tests {
             let state = state.clone();
             tokio::spawn(async move {
                 let _slot = slot;
-                state.wait(Arc::new(ana), me, (None, None), &tx).await
+                state
+                    .wait(Arc::new(ana), me, proto::WaitRequest::default(), &tx)
+                    .await
             })
         };
         let bo = Arc::new(bo);
@@ -3300,6 +3315,81 @@ mod tests {
         assert_eq!(got.body, "hello");
         waiter.await.unwrap().unwrap();
         assert!(state.waiters.lock().unwrap().is_empty());
+    }
+
+    /// A server without skip-notices.v1 refuses a wait that asks to skip
+    /// notices, before claiming the inbox.
+    #[tokio::test]
+    async fn skipping_notices_needs_the_capability() {
+        use crate::backend::{Backend, Remote, SKIP_NOTICES};
+        let mut conn = Connection::open_in_memory().unwrap();
+        db::migrate(&mut conn).unwrap();
+        let will = Caller {
+            human: Some("will".into()),
+            ..Default::default()
+        };
+        service::ensure_human(
+            &mut conn,
+            proto::EnsureHumanRequest {
+                name: "will".into(),
+            },
+        )
+        .unwrap();
+        let token = service::register(
+            &mut conn,
+            &will,
+            proto::RegisterRequest {
+                name: Some("Ana".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .token;
+        let state = Arc::new(State {
+            conn: Mutex::new(conn),
+            reader: Mutex::new(None),
+            notify: watch::Sender::new(0),
+            activity: watch::Sender::new(0),
+            waiters: Mutex::new(HashSet::new()),
+            mail: Default::default(),
+            credentials: Default::default(),
+            shutdown: watch::Sender::new(false),
+            require_human_token: false,
+            protocol: Policy::default().without(SKIP_NOTICES),
+            auth_failures: Mutex::new(HashMap::new()),
+            timer_limits: TimerLimits::default(),
+            clock: Arc::new(Utc::now),
+            integrations: Default::default(),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let server = tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(BbsServer::new(Server(state.clone())))
+                .serve_with_incoming(TcpListenerStream::new(listener)),
+        );
+        let ana = Caller {
+            token: Some(token),
+            ..Default::default()
+        };
+        let mut backend = Backend::Remote(Remote::connect(&address, ana).await.unwrap());
+        let error = backend
+            .wait_for_mail(proto::WaitRequest {
+                skip_notices: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<Status>().unwrap().code(),
+            tonic::Code::FailedPrecondition
+        );
+        assert!(
+            format!("{error:#}").contains("required capability skip-notices.v1 is unavailable"),
+            "{error:#}"
+        );
+        assert!(state.waiters.lock().unwrap().is_empty());
+        server.abort();
     }
 
     #[tokio::test]
@@ -3358,6 +3448,7 @@ mod tests {
                     proto::WaitRequest {
                         limit: None,
                         mailbox: None,
+                        skip_notices: false,
                     }
                 ))
                 .await

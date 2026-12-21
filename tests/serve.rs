@@ -266,6 +266,7 @@ async fn incompatible_requests_do_not_touch_state_or_claim_stream_slots() {
             proto::WaitRequest {
                 limit: None,
                 mailbox: None,
+                skip_notices: false,
             }
         ))
         .await
@@ -306,6 +307,7 @@ async fn incompatible_requests_do_not_touch_state_or_claim_stream_slots() {
             proto::WaitRequest {
                 limit: None,
                 mailbox: None,
+                skip_notices: false,
             },
         ))
         .await
@@ -324,6 +326,7 @@ async fn incompatible_requests_do_not_touch_state_or_claim_stream_slots() {
             proto::WaitRequest {
                 limit: None,
                 mailbox: None,
+                skip_notices: false,
             },
         ))
         .await
@@ -554,6 +557,7 @@ async fn serve_round_trip_and_wait_for_mail() {
             proto::WaitRequest {
                 limit: None,
                 mailbox: None,
+                skip_notices: false,
             },
         ))
         .await
@@ -565,6 +569,7 @@ async fn serve_round_trip_and_wait_for_mail() {
             proto::WaitRequest {
                 limit: None,
                 mailbox: None,
+                skip_notices: false,
             },
         ))
         .await
@@ -622,6 +627,7 @@ async fn serve_round_trip_and_wait_for_mail() {
             proto::WaitRequest {
                 limit: None,
                 mailbox: None,
+                skip_notices: false,
             },
         ))
         .await
@@ -640,6 +646,7 @@ async fn waiter_slot_is_released_on_disconnect_and_retirement_ends_wait() {
             proto::WaitRequest {
                 limit: None,
                 mailbox: None,
+                skip_notices: false,
             },
         ))
         .await
@@ -654,6 +661,7 @@ async fn waiter_slot_is_released_on_disconnect_and_retirement_ends_wait() {
             proto::WaitRequest {
                 limit: None,
                 mailbox: None,
+                skip_notices: false,
             },
         ))
         .await
@@ -1588,6 +1596,7 @@ async fn termination_closes_mail_and_feed_streams() {
                 proto::WaitRequest {
                     limit: None,
                     mailbox: None,
+                    skip_notices: false,
                 },
             ))
             .await
@@ -1900,6 +1909,7 @@ async fn live_rotation_and_revocation_end_idle_streams() {
             proto::WaitRequest {
                 limit: None,
                 mailbox: None,
+                skip_notices: false,
             },
         ))
         .await
@@ -2159,6 +2169,7 @@ async fn rotation_is_owner_only_and_unbinds_sessions() {
             proto::WaitRequest {
                 limit: None,
                 mailbox: None,
+                skip_notices: false,
             },
         ))
         .await

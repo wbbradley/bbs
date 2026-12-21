@@ -166,6 +166,7 @@ pub struct MailWait {
     caller: Caller,
     limit: Option<u32>,
     mailbox: Option<String>,
+    skip_notices: bool,
     backend: Option<Backend>,
     policy: Policy,
     down: bool,
@@ -186,6 +187,7 @@ impl MailWait {
             caller,
             limit,
             mailbox,
+            skip_notices: false,
             backend: None,
             policy: Policy::new(false),
             down: false,
@@ -197,6 +199,12 @@ impl MailWait {
     /// fatal, and "already running" from the first attempt.
     pub fn persistent(mut self) -> Self {
         self.policy.persistent = true;
+        self
+    }
+
+    /// Take notices without returning or waking for them (skip-notices.v1).
+    pub fn skip_notices(mut self, skip: bool) -> Self {
+        self.skip_notices = skip;
         self
     }
 
@@ -221,7 +229,11 @@ impl MailWait {
                 }
                 let backend = self.backend.as_mut().expect("opened above");
                 backend
-                    .wait_for_mail(self.limit, self.mailbox.clone())
+                    .wait_for_mail(proto::WaitRequest {
+                        limit: self.limit,
+                        mailbox: self.mailbox.clone(),
+                        skip_notices: self.skip_notices,
+                    })
                     .await
             };
             let error = match attempt.await {
