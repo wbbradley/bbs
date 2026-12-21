@@ -25,7 +25,9 @@ const BACKLOG: u32 = 200;
 /// Activity records kept; the oldest go first.
 pub(crate) const MAX_RECORDS: usize = 5000;
 
-/// One row of a timeline.
+/// One row of a timeline. Most rows are messages, so they are kept inline
+/// rather than boxed.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
     Message {

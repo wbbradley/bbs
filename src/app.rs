@@ -390,11 +390,36 @@ async fn dispatch(backend: &mut Backend, command: Command) -> Result<String> {
         Command::Reply {
             message_id,
             mailbox,
+            all,
+            without,
+            cc,
             body,
         } => {
+            let body = read_body(body)?;
+            if all || !cc.is_empty() {
+                let options = ReplyOptions {
+                    all,
+                    without,
+                    cc,
+                    not_to_owner: false,
+                };
+                return match reply_planned(backend, message_id, body, options).await? {
+                    Replied::Sent(done) => Ok(format!("{done}\n")),
+                    Replied::Offered(plan) => anyhow::bail!(
+                        "{}.\nbbs: nothing was sent. To send a plain reply to {} instead, run:\n  \
+                         bbs reply {message_id}{} BODY",
+                        plan.offer,
+                        plan.to,
+                        plan.cc
+                            .iter()
+                            .map(|c| format!(" --cc {c}"))
+                            .collect::<String>()
+                    ),
+                };
+            }
             let req = proto::SendRequest {
                 mailbox,
-                ..reply_request(message_id, read_body(body)?)
+                ..reply_request(message_id, body)
             };
             let r = backend.send(req).await?;
             match r.mailbox {
@@ -489,10 +514,12 @@ async fn dispatch(backend: &mut Backend, command: Command) -> Result<String> {
                     group,
                     page_size,
                     page_token,
+                    message,
                 } => hg::format_history(
                     &backend
                         .hub_group_history(hg::history_request(&json!({
                             "group": group, "page_size": page_size, "page_token": page_token,
+                            "message": message,
                         }))?)
                         .await?,
                 ),
@@ -502,7 +529,7 @@ async fn dispatch(backend: &mut Backend, command: Command) -> Result<String> {
                     sender,
                     thread_root,
                     in_reply_to,
-                    mentions,
+                    cc,
                 } => {
                     let body = read_body(Some(body))?;
                     hg::format_post(
@@ -510,7 +537,7 @@ async fn dispatch(backend: &mut Backend, command: Command) -> Result<String> {
                             .hub_group_post(hg::post_request(&json!({
                                 "group": group, "body": body, "sender": sender,
                                 "thread_root": thread_root, "in_reply_to": in_reply_to,
-                                "mentions": mentions,
+                                "cc": cc,
                             }))?)
                             .await?,
                     )
@@ -838,6 +865,13 @@ struct MessageJson<'a> {
     /// Who else the message was sent to (D138), as `to` shows them.
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     cc: &'a [String],
+    /// The thread the message names (D133): its group, `id:ENTITY@NAMESPACE`,
+    /// and root, `NAMESPACE:ID`. Only a group copy is in it; anything else
+    /// claims it (D138).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thread_group: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thread_root: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -999,12 +1033,104 @@ pub(crate) fn reply_request(id: i64, body: String) -> proto::SendRequest {
     }
 }
 
+/// A reply's choices beyond its text (D138).
+pub(crate) struct ReplyOptions {
+    /// Reply-all: the original recipient and cc as well as the sender.
+    pub all: bool,
+    /// Trims reply-all's list, by entity.
+    pub without: Vec<String>,
+    /// Added to the reply, and with `all` to reply-all's list.
+    pub cc: Vec<String>,
+    /// As [`proto::SendRequest::not_to_owner`], for a plain reply.
+    pub not_to_owner: bool,
+}
+
+/// How a planned reply turned out.
+pub(crate) enum Replied {
+    /// Sent: what was done, in a sentence.
+    Sent(String),
+    /// Not sent: a reply-all that can't be sent as asked, with why
+    /// (`offer`) and the plain reply offered instead.
+    Offered(proto::PlanReplyResponse),
+}
+
+/// Reply to message `id` with cc or to all (D138): the server plans it
+/// (PlanReply), then it is sent as planned. A cc who never received the
+/// message gets a short quote of it ahead of `body`; a reply-all in a Hub
+/// group is a follow-up in its thread, posted as the caller. Nothing is sent
+/// when the plan offers the plain reply instead.
+pub(crate) async fn reply_planned(
+    backend: &mut Backend,
+    id: i64,
+    body: String,
+    o: ReplyOptions,
+) -> Result<Replied> {
+    let plan = backend
+        .plan_reply(proto::PlanReplyRequest {
+            message_id: id,
+            all: o.all,
+            without: o.without,
+            cc: o.cc,
+        })
+        .await?;
+    if !plan.offer.is_empty() {
+        return Ok(Replied::Offered(plan));
+    }
+    let cc_note = match plan.cc.is_empty() {
+        true => String::new(),
+        false => format!(" cc {}", plan.cc.join(", ")),
+    };
+    if let Some(group) = plan.group {
+        let shown = format!("{}@{}", group.entity_id, group.namespace);
+        let root = plan.thread_root.clone();
+        let r = backend
+            .hub_group_post(proto::HubGroupPostRequest {
+                group: Some(group),
+                sender: String::new(),
+                body,
+                thread_root: plan.thread_root,
+                in_reply_to: plan.in_reply_to,
+                cc: plan.cc,
+            })
+            .await?;
+        return Ok(Replied::Sent(format!(
+            "Replied to all in thread {root} of {shown}{cc_note} (message {}, {}).",
+            r.message_id, r.state
+        )));
+    }
+    let req = proto::SendRequest {
+        cc: plan.cc,
+        not_to_owner: o.not_to_owner,
+        ..reply_request(id, format!("{}{body}", plan.quote))
+    };
+    let r = backend.send(req).await?;
+    Ok(Replied::Sent(format!("Replied to {}{cc_note}.", r.to)))
+}
+
 /// ` (reply to REF)` for a message that answers another, else nothing.
 pub(crate) fn reply_marker(m: &proto::Message) -> String {
     m.in_reply_to
         .as_deref()
         .map(|r| format!(" (reply to {r})"))
         .unwrap_or_default()
+}
+
+/// The thread a message names (D133), else nothing. A group copy is in the
+/// group's thread; anything else, such as a cc of a follow-up, only claims
+/// it (D138 item 4): the group may have refused it, so the thread as the
+/// group admitted it is read from the group's history.
+pub(crate) fn thread_marker(m: &proto::Message) -> String {
+    let (Some(group), Some(root)) = (&m.thread_group, &m.thread_root) else {
+        return String::new();
+    };
+    let group = group.strip_prefix("id:").unwrap_or(group);
+    if m.original_from.is_some() || m.group_notice == Some(true) {
+        format!(" (in thread {root} of {group})")
+    } else {
+        format!(
+            " (claims thread {root} of {group}, unverified: read it with `bbs hub-group thread {group} {root}`)"
+        )
+    }
 }
 
 /// ` cc A, B` for a message sent with cc (D138), else nothing.
@@ -1035,6 +1161,8 @@ pub(crate) fn format_messages(msgs: &[proto::Message], json: bool) -> Result<Str
             notice: m.group_notice == Some(true),
             in_reply_to: m.in_reply_to.as_deref(),
             cc: &m.cc,
+            thread_group: m.thread_group.as_deref(),
+            thread_root: m.thread_root.as_deref(),
         }));
     }
     let mut out = String::new();
@@ -1060,11 +1188,12 @@ pub(crate) fn format_messages(msgs: &[proto::Message], json: bool) -> Result<Str
             .unwrap_or_default();
         writeln!(
             out,
-            "[{}] from {from} to {to}{} (id {}){}{timer}:",
+            "[{}] from {from} to {to}{} (id {}){}{}{timer}:",
             display_time(&m.created_at),
             cc_marker(m),
             m.id,
             reply_marker(m),
+            thread_marker(m),
         )?;
         out.push_str(m.body.trim_end_matches('\n'));
         out.push('\n');
@@ -1302,7 +1431,7 @@ mod tests {
         let reply = Cli::parse_from(["bbs", "reply", "7", "-"]);
         assert!(matches!(
             reply.command,
-            Some(Command::Reply { message_id: 7, body: Some(ref b), mailbox: None }) if b == "-"
+            Some(Command::Reply { message_id: 7, body: Some(ref b), mailbox: None, .. }) if b == "-"
         ));
         let err = Cli::try_parse_from(["bbs", "reply", "DiCkgwvQ", "hi"]).unwrap_err();
         assert!(err.to_string().contains("(id N)"), "{err}");

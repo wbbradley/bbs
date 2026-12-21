@@ -13,6 +13,7 @@ mod input;
 mod log;
 mod mcp;
 mod outbox;
+mod pairs;
 mod rpc;
 mod run;
 mod settings;

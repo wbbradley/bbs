@@ -65,13 +65,3 @@ fn outcomes() {
     assert_eq!(error_outcome("queue_full"), O::Error);
     assert_eq!(error_outcome("not_found"), O::Error);
 }
-
-#[test]
-fn a_mention_note_quotes_at_most_8_kib_of_the_post() {
-    let body = "é".repeat(10 * 1024);
-    let note = mention_note("will", "ops@hub", "hub:abc", &body);
-    assert!(note.len() < 9 * 1024, "{}", note.len());
-    assert!(note.contains("read the thread for the rest"));
-    let short = mention_note("will", "ops@hub", "hub:abc", "look");
-    assert!(short.contains("\n\nlook\n\n") && !short.contains("cut here"));
-}

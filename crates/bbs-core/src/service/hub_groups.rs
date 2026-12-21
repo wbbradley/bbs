@@ -526,12 +526,19 @@ pub fn history_plan(
             groupread::MAX_PAGE_SIZE
         )));
     }
+    let message = match req.message.trim() {
+        "" => None,
+        m => Some(message_ref("message", m)?),
+    };
+    if message.is_some() && !req.page_token.is_empty() {
+        return Err(bad("a message lookup reads one record: send no page_token"));
+    }
     group_plan(conn, caller, enrolled, req.group.as_ref(), |g| {
         Ok(Query::History(mp::GroupHistoryQuery {
             group: Some(g),
             page_size: req.page_size,
             page_token: token(&req.page_token)?,
-            message: None,
+            message,
         }))
     })
 }
@@ -621,6 +628,19 @@ pub fn history_response(q: &mp::GroupQuery, r: mp::GroupResult) -> proto::HubGro
                     thread_root_namespace: root.namespace,
                     thread_root_id: root.message_id,
                     thread_unknown: rec.thread_unknown,
+                    cc: rec
+                        .cc
+                        .iter()
+                        .filter_map(|a| {
+                            let e = a.entity.as_ref()?;
+                            Some(crate::entity::remote_display(
+                                &e.namespace,
+                                &e.entity_id,
+                                &a.address_id,
+                                a.run_id.as_deref().unwrap_or(""),
+                            ))
+                        })
+                        .collect(),
                 }
             })
             .collect();
@@ -738,10 +758,14 @@ impl Senders {
 
 /// Post to a Hub group as the caller or one of the caller's own agents,
 /// over the ordinary remote send path. The group's home checks the grant.
+/// A post may carry cc (D138), delivered by this installation as the
+/// sender's home: a local cc of a thread reply gets it as a direct message
+/// that claims the thread. `adapters` is as for [`super::send_through`].
 pub fn post(
     conn: &mut Connection,
     caller: &Caller,
     req: proto::HubGroupPostRequest,
+    adapters: Option<&super::cc::AdapterCc>,
 ) -> Result<proto::HubGroupPostResponse> {
     with_ctx(conn, caller, |ctx| {
         let me = caller_of(ctx)?;
@@ -762,110 +786,26 @@ pub fn post(
             agent
         };
         let (thread, in_reply_to) = thread_of(&g, &req.thread_root, &req.in_reply_to)?;
-        if !req.mentions.is_empty() && thread.is_none() {
-            return Err(bad("mentions go with a thread reply: send thread_root"));
-        }
-        let mentioned = mentioned_agents(ctx, &sender, &req.mentions)?;
+        let resolved = super::cc::resolve(ctx, &req.cc)?;
+        let cc = super::cc::Cc {
+            list: &resolved,
+            adapters,
+        };
         let parent = in_reply_to
             .as_ref()
             .map(|m| (m.namespace.as_str(), m.message_id.as_str()));
         let reference = format!("{}@{}", g.entity_id, g.namespace);
         let (id, _) = super::integration::send_remote(
-            ctx,
-            &sender,
-            &reference,
-            &req.body,
-            parent,
-            thread,
-            &Default::default(),
+            ctx, &sender, &reference, &req.body, parent, thread, &cc,
         )?;
-        let root = req.thread_root.trim();
-        let mut names = Vec::new();
-        for (agent, name) in mentioned {
-            let note = mention_note(&sender.name, &reference, root, &req.body);
-            super::validate_body(&note)?;
-            super::send_direct(ctx, (&sender, ""), (agent, ""), &note, None)?;
-            names.push(name);
-        }
         let state = db::integration::outbox_state(ctx.conn, id)?
             .map(|(s, _)| shown_state(&s))
             .unwrap_or_else(|| "pending".into());
         Ok(proto::HubGroupPostResponse {
             message_id: id,
             state,
-            mentioned: names,
         })
     })
-}
-
-/// The most agents one post may mention (D136).
-pub const MAX_MENTIONS: usize = 10;
-
-/// A post's mentions (D136), each `NAME`, `NAME@OWNER` or `OWNER/NAME`, as
-/// live agents of this BBS with the names the sender's owner knows them by:
-/// bare for the same owner's agents, else `NAME@OWNER`. Duplicates and the
-/// sender itself are dropped; an unknown name refuses the post.
-fn mentioned_agents(
-    ctx: &Ctx,
-    sender: &db::Principal,
-    mentions: &[String],
-) -> Result<Vec<(db::Principal, String)>> {
-    if mentions.len() > MAX_MENTIONS {
-        return Err(bad(format!("at most {MAX_MENTIONS} mentions")));
-    }
-    let owner = match sender.kind {
-        db::Kind::Human => Some(sender.name.clone()),
-        _ => db::agent_owner_name(ctx.conn, sender.id)?,
-    };
-    let mut out: Vec<(db::Principal, String)> = Vec::new();
-    for m in mentions {
-        let m = m.trim().trim_start_matches('@');
-        let name = match m.split_once('/') {
-            Some((o, n)) if !m.contains('@') => format!("{n}@{o}"),
-            _ => m.to_string(),
-        };
-        let Some(agent) = db::live_agent_by_name(ctx.conn, &name)? else {
-            return Err(bad(format!("no live agent named {m} to mention")));
-        };
-        if (sender.kind == db::Kind::Agent && agent.id == sender.id)
-            || out.iter().any(|(a, _)| a.id == agent.id)
-        {
-            continue;
-        }
-        let shown = match db::agent_owner_name(ctx.conn, agent.id)? {
-            Some(o) if Some(&o) != owner.as_ref() => format!("{}@{o}", agent.name),
-            _ => agent.name.clone(),
-        };
-        out.push((agent, shown));
-    }
-    Ok(out)
-}
-
-/// The most of a post's body a mention note quotes; the thread has it all.
-const MENTION_QUOTE_BYTES: usize = 8 * 1024;
-
-/// What a mentioned agent is sent (D136): the post, its thread, and how to
-/// read and answer the thread.
-fn mention_note(sender: &str, group: &str, root: &str, body: &str) -> String {
-    let body = if body.len() <= MENTION_QUOTE_BYTES {
-        body.to_string()
-    } else {
-        let mut end = MENTION_QUOTE_BYTES;
-        while !body.is_char_boundary(end) {
-            end -= 1;
-        }
-        format!(
-            "{}…\n(cut here; read the thread for the rest)",
-            &body[..end]
-        )
-    };
-    format!(
-        "{sender} mentioned you in a thread of {group}:\n\n{body}\n\n\
-         Thread root: {root}. Read the whole thread: `bbs hub-group thread {group} {root}` \
-         (tool bbs_hub_group_thread). Answer in the thread: \
-         `bbs hub-group post {group} --thread-root {root} BODY` (tool bbs_hub_group_post \
-         with thread_root). An answer sent only to {sender} does not reach the thread."
-    )
 }
 
 /// A message reference written `NAMESPACE:ID`, as history records show it.

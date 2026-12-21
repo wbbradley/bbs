@@ -290,9 +290,129 @@ pub fn pair(o: &mp::Message, c: &mp::Message) -> bool {
         && c.thread == o.thread
 }
 
+/// What [`pair`] compares, in one form: for an original, its ID, recipient,
+/// body, content type, sender, cc and thread; for a complete group copy, the
+/// same as the copy claims them (its original, sender, body, content type,
+/// original sender, original cc and thread). An original and a copy pair
+/// exactly when their forms are equal, so a client can match the two by a
+/// digest of each, holding neither (D138 item 4). None for an incomplete
+/// copy, which pairs with nothing.
+pub fn pair_form(m: &mp::Message) -> Option<mp::Message> {
+    let form = |id, sender, recipient, cc| mp::Message {
+        id,
+        sender,
+        recipient,
+        content_type: m.content_type.clone(),
+        body: m.body.clone(),
+        cc,
+        thread: m.thread.clone(),
+        ..Default::default()
+    };
+    match &m.group_copy {
+        None => Some(form(
+            m.id.clone(),
+            m.sender.clone(),
+            m.recipient.clone(),
+            m.cc.clone(),
+        )),
+        Some(gc) if gc.original.is_some() => Some(form(
+            gc.original.clone(),
+            gc.original_sender.clone(),
+            m.sender.clone(),
+            gc.original_cc.clone(),
+        )),
+        Some(_) => None,
+    }
+}
+
+/// [`pair_form`]'s key and digest: the original's `NAMESPACE:ID` and the
+/// hex SHA-256 of the form's encoding.
+pub fn pair_digest(m: &mp::Message) -> Option<(String, String)> {
+    use prost::Message as _;
+    use sha2::Digest as _;
+    let form = pair_form(m)?;
+    let id = form.id.as_ref()?;
+    let key = format!("{}:{}", id.namespace, id.message_id);
+    let digest = sha2::Sha256::digest(form.encode_to_vec());
+    Some((key, data_encoding::HEXLOWER.encode(&digest)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn original() -> mp::Message {
+        mp::Message {
+            content_type: "text/plain".into(),
+            body: b"hello".to_vec(),
+            thread: Some(mp::ThreadRef {
+                group: addr("hub", "ops", None).entity,
+                root: Some(mp::MessageRef {
+                    namespace: "hub".into(),
+                    message_id: "r1".into(),
+                }),
+            }),
+            recipient: Some(addr("hub", "ops", None)),
+            ..message(vec![addr("bbs", "scout", None)])
+        }
+    }
+
+    fn copy_of(o: &mp::Message) -> mp::Message {
+        mp::Message {
+            id: Some(mp::MessageRef {
+                namespace: "hub".into(),
+                message_id: "c1".into(),
+            }),
+            sender: o.recipient.clone(),
+            recipient: Some(addr("bbs", "scout", None)),
+            content_type: o.content_type.clone(),
+            body: o.body.clone(),
+            thread: o.thread.clone(),
+            group_copy: Some(mp::GroupCopy {
+                original: o.id.clone(),
+                original_sender: o.sender.clone(),
+                original_cc: o.cc.clone(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// The digests agree exactly when the full pair rule does.
+    #[test]
+    fn pair_digests_follow_the_pair_rule() {
+        let o = original();
+        let same = |c: &mp::Message| {
+            let by_digest = pair_digest(&o) == pair_digest(c);
+            assert_eq!(by_digest, pair(&o, c), "{c:?}");
+            by_digest
+        };
+        assert!(same(&copy_of(&o)));
+        let changes: [fn(&mut mp::Message); 6] = [
+            |c| c.body = b"other".to_vec(),
+            |c| c.content_type = "text/markdown".into(),
+            |c| c.group_copy.as_mut().unwrap().original_sender = Some(addr("bbs", "ann", None)),
+            |c| c.group_copy.as_mut().unwrap().original_cc.clear(),
+            |c| c.thread = None,
+            |c| c.sender = Some(addr("hub", "dev", None)),
+        ];
+        for change in changes {
+            let mut c = copy_of(&o);
+            change(&mut c);
+            assert!(!same(&c));
+        }
+        // A run differs from its persistent address.
+        let mut c = copy_of(&o);
+        c.group_copy.as_mut().unwrap().original_sender = Some(addr("bbs", "will", Some("r1")));
+        assert!(!same(&c));
+        // A copy naming another original has another key.
+        let mut c = copy_of(&o);
+        c.group_copy.as_mut().unwrap().original = c.id.clone();
+        assert!(!same(&c));
+        // An incomplete copy pairs with nothing.
+        let mut c = copy_of(&o);
+        c.group_copy.as_mut().unwrap().original = None;
+        assert_eq!(pair_digest(&c), None);
+    }
 
     fn addr(ns: &str, id: &str, run: Option<&str>) -> mp::AddressRef {
         mp::AddressRef {

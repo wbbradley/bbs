@@ -4,9 +4,11 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
-use rusqlite::{Connection, params};
+use prost::Message as _;
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{MessageView, remote_display_sql};
+use crate::hub_proto::msgproto_v1 as mp;
 
 /// Record `address` (an `entity_addresses` row) and `run` as message
 /// `message_id`'s cc at `position`.
@@ -83,10 +85,14 @@ pub fn recipient_shown(conn: &Connection, id: i64) -> Result<String> {
 }
 
 /// Fill each view's cc and, for a message with cc, its recipient, so a cc
-/// reader sees who it was sent to rather than itself.
+/// reader sees who it was sent to rather than itself; and, from the exact
+/// common bytes where they are kept, its thread and pair digest.
 pub fn fill(conn: &Connection, views: &mut [MessageView]) -> Result<()> {
     let ids: Vec<i64> = views.iter().map(|v| v.id).collect();
     let mut cc = shown(conn, &ids)?;
+    let mut encoded = conn.prepare_cached(
+        "SELECT encoded_message FROM messages WHERE id = ?1 AND encoded_message IS NOT NULL",
+    )?;
     for v in views {
         if let Some(list) = cc.remove(&v.id) {
             v.cc = list;
@@ -94,8 +100,102 @@ pub fn fill(conn: &Connection, views: &mut [MessageView]) -> Result<()> {
                 v.recipient = Some(recipient_shown(conn, v.id)?);
             }
         }
+        let bytes: Option<Vec<u8>> = encoded.query_row([v.id], |r| r.get(0)).optional()?;
+        let Some(m) = bytes.and_then(|b| mp::Message::decode(b.as_slice()).ok()) else {
+            continue;
+        };
+        v.thread = m.thread.as_ref().and_then(|t| {
+            let (g, root) = (t.group.as_ref()?, t.root.as_ref()?);
+            Some((
+                format!("id:{}@{}", g.entity_id, g.namespace),
+                format!("{}:{}", root.namespace, root.message_id),
+            ))
+        });
+        v.pair = crate::cc::pair_digest(&m);
     }
     Ok(())
+}
+
+/// Message `id` in its exact common form: decoded from the bytes kept for
+/// it, or else built from its row and `message_cc`, as a native message
+/// has no bytes until it leaves. None when there is no such message.
+pub fn common(conn: &Connection, id: i64) -> Result<Option<mp::Message>> {
+    let row = conn
+        .query_row(
+            "SELECT m.encoded_message, m.origin_namespace, m.origin_message_id,
+                    se.namespace, se.entity_id, sa.address_id, m.sender_run_id,
+                    re.namespace, re.entity_id, ra.address_id, m.recipient_run_id,
+                    m.body, m.content_type, m.in_reply_to_namespace, m.in_reply_to_message_id
+             FROM messages m
+             JOIN entity_addresses sa ON sa.id = m.sender_address_id
+             JOIN entities se ON se.id = sa.entity_id
+             JOIN entity_addresses ra ON ra.id = m.recipient_address_id
+             JOIN entities re ON re.id = ra.entity_id
+             WHERE m.id = ?1",
+            [id],
+            |r| {
+                let address = |at: usize| -> rusqlite::Result<mp::AddressRef> {
+                    let run: String = r.get(at + 3)?;
+                    Ok(mp::AddressRef {
+                        entity: Some(mp::EntityRef {
+                            namespace: r.get(at)?,
+                            entity_id: r.get(at + 1)?,
+                        }),
+                        address_id: r.get(at + 2)?,
+                        run_id: (!run.is_empty()).then_some(run),
+                    })
+                };
+                let reply: (Option<String>, Option<String>) = (r.get(13)?, r.get(14)?);
+                Ok((
+                    r.get::<_, Option<Vec<u8>>>(0)?,
+                    mp::Message {
+                        id: Some(mp::MessageRef {
+                            namespace: r.get(1)?,
+                            message_id: r.get(2)?,
+                        }),
+                        sender: Some(address(3)?),
+                        recipient: Some(address(7)?),
+                        body: r.get::<_, String>(11)?.into_bytes(),
+                        content_type: r.get(12)?,
+                        in_reply_to: match reply {
+                            (Some(namespace), Some(message_id)) => Some(mp::MessageRef {
+                                namespace,
+                                message_id,
+                            }),
+                            _ => None,
+                        },
+                        ..Default::default()
+                    },
+                ))
+            },
+        )
+        .optional()?;
+    let Some((bytes, mut built)) = row else {
+        return Ok(None);
+    };
+    if let Some(m) = bytes.and_then(|b| mp::Message::decode(b.as_slice()).ok()) {
+        return Ok(Some(m));
+    }
+    built.cc = conn
+        .prepare_cached(
+            "SELECT e.namespace, e.entity_id, a.address_id, c.run_id FROM message_cc c
+             JOIN entity_addresses a ON a.id = c.address_id
+             JOIN entities e ON e.id = a.entity_id
+             WHERE c.message_id = ?1 ORDER BY c.position",
+        )?
+        .query_map([id], |r| {
+            let run: String = r.get(3)?;
+            Ok(mp::AddressRef {
+                entity: Some(mp::EntityRef {
+                    namespace: r.get(0)?,
+                    entity_id: r.get(1)?,
+                }),
+                address_id: r.get(2)?,
+                run_id: (!run.is_empty()).then_some(run),
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(Some(built))
 }
 
 /// One cc of a message as find names it: entity namespace and ID, display

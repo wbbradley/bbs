@@ -205,6 +205,13 @@ service Bbs {
   rpc HubGroupPost(HubGroupPostRequest) returns (HubGroupPostResponse);
   // The send states of the caller's own Hub group posts.
   rpc HubPostStates(HubPostStatesRequest) returns (HubPostStatesResponse);
+  // cc.v1 (D138): what a reply, or a reply-all, to a message delivered to
+  // the caller would send, without sending it: its recipient or thread, its
+  // cc and the quote it starts with. The client sends the plan with Send or
+  // HubGroupPost. A reply-all that can't be sent as asked offers the plain
+  // reply instead (`offer`); one naming more than 10 cc is INVALID_ARGUMENT,
+  // listing them.
+  rpc PlanReply(PlanReplyRequest) returns (PlanReplyResponse);
 }
 
 // As Hub's hub.v1.FindOutcome.
@@ -499,6 +506,9 @@ message AnswerBlockerRequest {
   string request_key = 3;
   // Option IDs of the exact current version; requires blocker-choices.v1.
   repeated string selected = 4;
+  // cc.v1 (D138): also deliver the answer mail to these humans or agents,
+  // as SendRequest.cc names them.
+  repeated string cc = 5;
 }
 
 message CancelBlockerRequest {
@@ -924,6 +934,22 @@ message Message {
   // `id:ENTITY@NAMESPACE`. On a group copy, the original's cc. A reader
   // named here sees the message's own recipient in to_name.
   repeated string cc = 21;
+  // cc.v1 (D133, D138): the thread the message names, from its exact
+  // common bytes: the group as `id:ENTITY@NAMESPACE` and the root as
+  // `NAMESPACE:ID`. A group copy is in the group's thread. Anything else
+  // (a cc of a follow-up) only claims it: the group may have refused the
+  // follow-up, so clients show it as a direct message that claims a thread
+  // and point to the group's history, never inside the thread.
+  optional string thread_group = 22;
+  optional string thread_root = 23;
+  // cc.v1 (D138 item 4): what pairs an original with a group copy of it,
+  // when this installation holds the exact common bytes: the original's
+  // `NAMESPACE:ID` (a copy's GroupCopy.original) and a hex digest of the
+  // fields the pair rule compares, as the original has them or as the copy
+  // claims them. An original and a copy with the same key and digest are
+  // one message: a client that took one for a turn takes none for the other.
+  optional string pair_key = 24;
+  optional string pair_digest = 25;
 }
 
 message WaitRequest {
@@ -1370,6 +1396,9 @@ message HubGroupHistoryRequest {
   HubEntity group = 1;
   uint32 page_size = 2;  // 0: 10, at most 50
   string page_token = 3;
+  // cc.v1 (D138): just this record, NAMESPACE:ID, or none when the group
+  // did not admit it: one bounded lookup rather than a scan.
+  string message = 4;
 }
 
 message HubHistoryRecord {
@@ -1391,6 +1420,9 @@ message HubHistoryRecord {
   // The group's home couldn't read this record's thread: show it flat,
   // with no reply-in-thread action, as a notice.
   bool thread_unknown = 12;
+  // D138: the other addresses the message was sent to, as
+  // `id:ENTITY@NAMESPACE[#RUN]`, in order.
+  repeated string cc = 13;
 }
 
 message HubGroupHistoryResponse {
@@ -1412,16 +1444,55 @@ message HubGroupPostRequest {
   // The immediate parent, as NAMESPACE:ID: the thread root when empty.
   // Needs thread_root.
   string in_reply_to = 5;
-  // D136: agents on this BBS to tell about a thread reply, each as NAME,
-  // NAME@OWNER or OWNER/NAME; at most 10. Each gets a direct message from
-  // the sender with the post and the thread's root. Needs thread_root.
-  repeated string mentions = 6;
+  // D136's mentions, retired with hub-group-mentions.v1: a mention is a cc.
+  reserved 6;
+  reserved "mentions";
+  // cc.v1 (D138): other addresses that receive this same post, as
+  // SendRequest.cc names them. A local cc of a thread reply gets it as a
+  // direct message that claims the thread.
+  repeated string cc = 7;
 }
 
 message HubGroupPostResponse {
   int64 message_id = 1;
   string state = 2;   // as HubPostState.state
-  repeated string mentioned = 3;  // D136: the agents told, as the BBS names them
+  reserved 3;
+  reserved "mentioned";
+}
+
+message PlanReplyRequest {
+  // The message to answer, which must have been delivered to the caller.
+  int64 message_id = 1;
+  // Reply-all: the original recipient and cc too, or for a message in a Hub
+  // group a thread follow-up under its root with the original sender and cc.
+  bool all = 2;
+  // Trim reply-all's list, each by entity: a name or `id:` address as cc
+  // takes it, or `ENTITY@NAMESPACE`.
+  repeated string without = 3;
+  // Added to the reply, and with all to reply-all's list, as SendRequest.cc
+  // names them.
+  repeated string cc = 4;
+}
+
+message PlanReplyResponse {
+  // A plain reply: send it with SendRequest.reply_to = message_id. Who it
+  // goes to, as SendResponse.to shows it.
+  string to = 1;
+  // The reply's cc, as SendRequest.cc and HubGroupPostRequest.cc take them.
+  repeated string cc = 2;
+  // A quote of the message to put ahead of the reply's text (D138 item 7),
+  // when a cc never received it; empty otherwise. The person may edit it.
+  string quote = 3;
+  // A thread follow-up: post it with HubGroupPost to this group, under
+  // thread_root, answering in_reply_to (both NAMESPACE:ID). Unset for a
+  // plain reply.
+  HubEntity group = 4;
+  string thread_root = 5;
+  string in_reply_to = 6;
+  // Set when a reply-all can't be sent as asked, because a check failed or
+  // could not be answered: why. The fields above are then the plain reply
+  // offered instead, which the client sends only if the person agrees.
+  string offer = 7;
 }
 
 message HubPostStatesRequest {

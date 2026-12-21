@@ -709,6 +709,8 @@ async fn rpc(
         "hub_group_history" => hub_group_history,
         "hub_group_post" => hub_group_post,
         "hub_post_states" => hub_post_states,
+        "remote_directory" => remote_directory,
+        "plan_reply" => plan_reply,
     };
     Ok(finish(&app, &id, result))
 }

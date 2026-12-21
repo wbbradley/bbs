@@ -446,6 +446,17 @@ pub fn answer_blocker(
     caller: &Caller,
     req: proto::AnswerBlockerRequest,
 ) -> Result<proto::BlockerMutationResponse> {
+    answer_blocker_through(conn, caller, req, None)
+}
+
+/// [`answer_blocker`], knowing whether each connected adapter supports cc,
+/// as [`super::send_through`] does: the answer mail may carry cc (D138).
+pub fn answer_blocker_through(
+    conn: &mut Connection,
+    caller: &Caller,
+    req: proto::AnswerBlockerRequest,
+    adapters: Option<&super::cc::AdapterCc>,
+) -> Result<proto::BlockerMutationResponse> {
     positive(req.id, "ID")?;
     if req.selected.is_empty() {
         text(&req.answer, "answer")?;
@@ -500,14 +511,32 @@ pub fn answer_blocker(
             row.id, actor.name, answer.text
         );
         super::validate_body(&body)?;
-        let message_id = db::insert_message(
-            ctx.conn,
-            &actor,
-            db::To::Direct(Kind::Agent, row.creator.id),
-            &body,
-            &ctx.now_s,
-        )?;
-        db::record_human_conversation(ctx.conn, row.creator.id, actor.id, &ctx.now_s)?;
+        let message_id = if req.cc.is_empty() {
+            let id = db::insert_message(
+                ctx.conn,
+                &actor,
+                db::To::Direct(Kind::Agent, row.creator.id),
+                &body,
+                &ctx.now_s,
+            )?;
+            db::record_human_conversation(ctx.conn, row.creator.id, actor.id, &ctx.now_s)?;
+            id
+        } else {
+            // D138: the answer mail with cc, as a direct send has them.
+            let resolved = super::cc::resolve(ctx, &req.cc)?;
+            let cc = super::cc::Cc {
+                list: &resolved,
+                adapters,
+            };
+            let creator = db::Principal {
+                kind: Kind::Agent,
+                id: row.creator.id,
+                name: row.creator.name.clone(),
+            };
+            super::send_direct_cc(ctx, (&actor, ""), (creator, ""), &body, None, &cc)?
+                .id
+                .context("a direct send has an id")?
+        };
         store::event(
             ctx.conn,
             row.id,
@@ -674,6 +703,7 @@ mod tests {
                 &mut self.conn,
                 &self.humans[human],
                 proto::AnswerBlockerRequest {
+                    cc: Vec::new(),
                     selected: Vec::new(),
                     id,
                     answer: "Approved; continue with option B.".into(),
@@ -1038,6 +1068,7 @@ mod tests {
             &mut b.conn,
             &b.humans[0],
             proto::AnswerBlockerRequest {
+                cc: Vec::new(),
                 id,
                 answer: answer.clone(),
                 request_key: "legacy-answer".into(),
@@ -1049,6 +1080,47 @@ mod tests {
             result.blocker.unwrap().outcome.unwrap().answer,
             Some(answer)
         );
+    }
+
+    /// D138: an answer may cc others, who get the same answer mail; a bad
+    /// cc refuses the answer, which stays open.
+    #[test]
+    fn an_answer_mail_carries_its_cc() {
+        let mut b = Board::memory();
+        let blocker = b.put(0, "ship it?", None, "cc");
+        let answer = |b: &mut Board, cc: &[&str], key: &str| {
+            answer_blocker(
+                &mut b.conn,
+                &b.humans[0].clone(),
+                proto::AnswerBlockerRequest {
+                    id: blocker.id,
+                    answer: "yes".into(),
+                    request_key: key.into(),
+                    selected: vec![],
+                    cc: cc.iter().map(|c| c.to_string()).collect(),
+                },
+            )
+        };
+        assert!(answer(&mut b, &["nobody"], "bad").is_err());
+        assert!(b.list().blockers[0].outcome.is_none(), "still open");
+        answer(&mut b, &["Zed"], "good").unwrap();
+        let read = |b: &mut Board, who: usize| {
+            service::read(
+                &mut b.conn,
+                &b.agents[who].clone(),
+                proto::ReadRequest::default(),
+            )
+            .unwrap()
+            .messages
+        };
+        let mateo = read(&mut b, 0);
+        let zed = read(&mut b, 1);
+        assert_eq!(mateo.len(), 1);
+        assert_eq!(zed.len(), 1);
+        assert_eq!(mateo[0].id, zed[0].id, "one message");
+        assert!(zed[0].body.contains("Answer:\nyes"), "{}", zed[0].body);
+        assert_eq!(zed[0].cc, ["Zed"]);
+        assert_eq!(zed[0].to_name.as_deref(), Some("Mateo"));
     }
 
     #[test]
@@ -1507,6 +1579,7 @@ mod tests {
                 &mut b.conn,
                 &b.agents[0],
                 proto::AnswerBlockerRequest {
+                    cc: Vec::new(),
                     selected: Vec::new(),
                     id: first.id,
                     answer: "Pretend to be human".into(),
@@ -2183,6 +2256,7 @@ mod tests {
                         &mut conn,
                         &caller,
                         proto::AnswerBlockerRequest {
+                            cc: Vec::new(),
                             selected: Vec::new(),
                             id: first.id,
                             answer: format!("Answer from {i}"),
@@ -2250,6 +2324,7 @@ mod tests {
             &mut b.conn,
             &b.humans[0],
             proto::AnswerBlockerRequest {
+                cc: Vec::new(),
                 id,
                 answer: note.into(),
                 request_key: key.into(),

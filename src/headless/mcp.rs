@@ -264,8 +264,11 @@ impl Tools {
         };
         let guard = self.auto_owner_reply;
         let b = self.backend().await?;
-        if name == "bbs_send" && guard {
-            let to = arg("to")?;
+        if (name == "bbs_send" || name == "bbs_reply") && guard {
+            let to = match name {
+                "bbs_send" => arg("to")?,
+                _ => String::new(),
+            };
             let me = b.whoami().await?;
             let owner = me
                 .owner
@@ -308,12 +311,39 @@ impl Tools {
             }
             "bbs_reply" => {
                 let id = message_id(&args["message_id"])?;
-                let mut req = crate::app::reply_request(id, arg("body")?);
-                // Like bbs_send's check above, but the server knows who the
-                // reply goes to.
-                req.not_to_owner = guard;
-                let r = b.send(req).await?;
-                format!("Replied to {}.", r.to)
+                let all = args["all"].as_bool().unwrap_or(false);
+                let (without, cc) = (strings_arg(args, "without")?, cc_arg(args)?);
+                if !without.is_empty() && !all {
+                    bail!("without trims a reply-all; set all");
+                }
+                if all || !cc.is_empty() {
+                    let options = crate::app::ReplyOptions {
+                        all,
+                        without,
+                        cc,
+                        not_to_owner: guard,
+                    };
+                    match crate::app::reply_planned(b, id, arg("body")?, options).await? {
+                        crate::app::Replied::Sent(done) => done,
+                        crate::app::Replied::Offered(plan) => bail!(
+                            "{}. Nothing was sent. To send the plain reply to {} instead, call \
+                             bbs_reply with message_id {id} without all{}",
+                            plan.offer,
+                            plan.to,
+                            match plan.cc.is_empty() {
+                                true => String::new(),
+                                false => format!(" and cc {:?}", plan.cc),
+                            }
+                        ),
+                    }
+                } else {
+                    let mut req = crate::app::reply_request(id, arg("body")?);
+                    // Like bbs_send's check above, but the server knows who the
+                    // reply goes to.
+                    req.not_to_owner = guard;
+                    let r = b.send(req).await?;
+                    format!("Replied to {}.", r.to)
+                }
             }
             "bbs_agents" => format_agents(
                 &b.list_agents(proto::ListAgentsRequest { all: false })
@@ -476,17 +506,22 @@ impl Tools {
 
 /// bbs_send's optional `cc`: an array of strings.
 fn cc_arg(args: &Value) -> Result<Vec<String>> {
-    match &args["cc"] {
+    strings_arg(args, "cc")
+}
+
+/// An array-of-strings argument; absent or null is empty.
+fn strings_arg(args: &Value, key: &str) -> Result<Vec<String>> {
+    match &args[key] {
         Value::Null => Ok(Vec::new()),
         Value::Array(list) => list
             .iter()
             .map(|v| {
                 v.as_str()
                     .map(str::to_string)
-                    .context(r#""cc" lists a value that is not a string"#)
+                    .with_context(|| format!("{key:?} lists a value that is not a string"))
             })
             .collect(),
-        _ => bail!(r#""cc" is not an array of strings"#),
+        _ => bail!("{key:?} is not an array of strings"),
     }
 }
 
@@ -517,10 +552,22 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "bbs_reply",
-            "description": "Reply to a message you received, by its id (shown as (id N) in mail headers and bbs_history). The reply goes to the message's exact sender, or for a copy from another installation's group (from X via GROUP) to its original sender X, not the group, and is marked as answering that message. A group notice has no sender to reply to.",
+            "description": "Reply to a message you received, by its id (shown as (id N) in mail headers and bbs_history). The reply goes to the message's exact sender, or for a copy from another installation's group (from X via GROUP) to its original sender X, not the group, and is marked as answering that message. A group notice has no sender to reply to. With all, it is a reply-all: the message's recipient and cc are cc'd too, and for a message in a Hub group (including one you were cc'd on that claims a thread) it is a follow-up in the group's thread with the original sender and cc as cc. If that can't be checked or you may not post there, nothing is sent and the error says how to send the plain reply. A reply naming a cc who never received the message starts with a short quote of it.",
             "inputSchema": object(json!({
                 "message_id": json!({ "type": "integer", "description": "The id of the message to reply to" }),
                 "body": string("Message text (at most 64 KiB)"),
+                "all": json!({ "type": "boolean", "description": "Reply to all: also the message's recipient and cc, or in a Hub group its thread" }),
+                "without": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "With all: leave these out of the cc, each a name, id:ENTITY@NAMESPACE or ENTITY@NAMESPACE. Reply-all names at most 10 cc; trim a longer list here."
+                },
+                "cc": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 10,
+                    "description": "Also deliver the reply to these humans or agents, by name or id:ENTITY@NAMESPACE; never a group"
+                },
             }), &["message_id", "body"]),
         },
         {
@@ -1034,5 +1081,47 @@ mod search_tests {
             reply(tools(), json!(from_will)).await,
             Ok("Replied to will.".to_string())
         );
+
+        // D138: reply-all names the other receivers; without trims it and
+        // needs all; a cc the owner names is refused as bbs_send's is.
+        let both = ada
+            .send(proto::SendRequest {
+                to: "Agent".into(),
+                body: "to you and will".into(),
+                cc: vec!["will".into()],
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .id
+            .unwrap();
+        let call = async |mut tools: Tools, args: Value| {
+            tools
+                .call("bbs_reply", &args)
+                .await
+                .map_err(|e| format!("{e:#}"))
+        };
+        assert_eq!(
+            call(
+                tools(),
+                json!({"message_id": both, "body": "re", "all": true})
+            )
+            .await,
+            Ok("Replied to ada cc id:will@bbs.".to_string())
+        );
+        let err = call(
+            tools(),
+            json!({"message_id": both, "body": "re", "without": ["will"]}),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("set all"), "{err}");
+        let err = call(
+            tools().auto_owner_reply(),
+            json!({"message_id": from_ada, "body": "re", "cc": ["will"]}),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.starts_with("Nothing was sent."), "{err}");
     }
 }

@@ -47,8 +47,6 @@ pub const AGENT_NOTES: &str = "agent-notes.v1";
 pub const SEND_REQUEST_KEY: &str = "send-request-key.v1";
 /// D138: a send with cc; an older server would drop the cc.
 pub const CC: &str = "cc.v1";
-/// Mentions on a Hub group thread reply (D136).
-pub const HUB_GROUP_MENTIONS: &str = "hub-group-mentions.v1";
 /// Replicating the caller's whole personal history with `FeedRequest.sync`.
 pub const FEED_SYNC: &str = "feed-sync.v1";
 pub const AGENT_FOCUS: &str = "agent-focus.v1";
@@ -535,6 +533,10 @@ impl Backend {
                 } else {
                     BLOCKER_CHOICES
                 };
+                if !req.cc.is_empty() {
+                    return rpc!(r, answer_blocker, req, &[capability, CC])
+                        .map_err(|e| missing_rpc(e, CC));
+                }
                 rpc!(r, answer_blocker, req, &[capability]).map_err(|e| missing_rpc(e, capability))
             }
         }
@@ -902,6 +904,19 @@ impl Backend {
         }
     }
 
+    /// What a reply or reply-all to a message would send (D138), without
+    /// sending it. A local board has no Hub integration, so a reply-all
+    /// whose group is elsewhere offers the plain reply.
+    pub async fn plan_reply(
+        &mut self,
+        req: proto::PlanReplyRequest,
+    ) -> Result<proto::PlanReplyResponse> {
+        match self {
+            Backend::Local(l) => service::replies::plan_here(&mut l.conn, &l.caller, &req),
+            Backend::Remote(r) => rpc!(r, plan_reply, req, &[CC]).map_err(|e| missing_rpc(e, CC)),
+        }
+    }
+
     pub async fn hub_group_post(
         &mut self,
         req: proto::HubGroupPostRequest,
@@ -909,11 +924,11 @@ impl Backend {
         match self {
             Backend::Local(_) => bail!(NO_HUB_GROUPS),
             Backend::Remote(r) => {
-                // An older server would drop the mentions and post anyway.
-                let (caps, missing): (&[&str], _) = if req.mentions.is_empty() {
+                // An older server would drop the cc and post anyway.
+                let (caps, missing): (&[&str], _) = if req.cc.is_empty() {
                     (&[HUB_GROUPS], HUB_GROUPS)
                 } else {
-                    (&[HUB_GROUPS, HUB_GROUP_MENTIONS], HUB_GROUP_MENTIONS)
+                    (&[HUB_GROUPS, CC], CC)
                 };
                 rpc!(r, hub_group_post, req, caps).map_err(|e| missing_rpc(e, missing))
             }
@@ -1598,11 +1613,11 @@ mod tests {
                 .await
                 .is_err()
         );
-        for mentions in [vec![], vec!["scout".to_string()]] {
+        for cc in [vec![], vec!["scout".to_string()]] {
             assert!(
                 backend
                     .hub_group_post(proto::HubGroupPostRequest {
-                        mentions,
+                        cc,
                         ..Default::default()
                     })
                     .await
@@ -1644,7 +1659,7 @@ mod tests {
             ("ListAgentNotes", Some("agent-notes.v1")),
             ("PutAgentNote", Some("agent-notes.v1")),
             ("HubGroupPost", Some("group-read.v1")),
-            ("HubGroupPost", Some("group-read.v1,hub-group-mentions.v1")),
+            ("HubGroupPost", Some("group-read.v1,cc.v1")),
         ];
         let observed = observations.lock().unwrap();
         assert_eq!(

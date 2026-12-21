@@ -180,14 +180,30 @@ pub enum Command {
     },
     /// Reply to a message you received, by the id `bbs read` shows. It goes to
     /// the message's exact sender, or for a copy from another installation's
-    /// group to its original sender, and is marked as answering it.
+    /// group to its original sender, and is marked as answering it. A reply
+    /// naming a cc who never received the message starts with a short quote
+    /// of it.
     Reply {
         /// The id of the message to reply to, the N in `(id N)`.
         #[arg(value_parser = parse_reply_id)]
         message_id: i64,
         /// Reply from this reply mailbox, to a message delivered there.
-        #[arg(long, value_name = "ID")]
+        #[arg(long, value_name = "ID", conflicts_with_all = ["all", "cc"])]
         mailbox: Option<String>,
+        /// Reply to all: the sender, with the message's recipient and cc as
+        /// cc. For a message in a Hub group, a follow-up in its thread with
+        /// the original sender and cc as cc, if you may post there;
+        /// otherwise nothing is sent and the plain reply is offered.
+        #[arg(long)]
+        all: bool,
+        /// With --all, leave this human, agent or ENTITY@NAMESPACE out of
+        /// the cc; repeat for more.
+        #[arg(long, value_name = "ADDRESS", requires = "all")]
+        without: Vec<String>,
+        /// Also deliver the reply to this human or agent, by name or
+        /// id:ENTITY@NAMESPACE; repeat for up to 10.
+        #[arg(long, value_name = "ADDRESS")]
+        cc: Vec<String>,
         /// Message body; read from stdin when omitted or "-".
         body: Option<String>,
     },
@@ -798,8 +814,12 @@ pub enum HubGroupCommand {
         /// Records (the home's default when omitted).
         #[arg(long)]
         page_size: Option<u32>,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "message")]
         page_token: Option<String>,
+        /// Just this record, NAMESPACE:ID, or none when the group did not
+        /// admit it: such as the root a message you were cc'd on claims.
+        #[arg(long, value_name = "NAMESPACE:ID")]
+        message: Option<String>,
     },
     /// Post to a group. A human may post as one of their agents with
     /// --sender; an agent posts as itself. The group's home checks the grant.
@@ -819,11 +839,11 @@ pub enum HubGroupCommand {
         /// Needs --thread-root.
         #[arg(long, requires = "thread_root")]
         in_reply_to: Option<String>,
-        /// Tell this agent of this BBS (NAME, NAME@OWNER or OWNER/NAME)
-        /// about the reply with a direct message; repeat for more, up to 10.
-        /// Needs --thread-root.
-        #[arg(long = "mention", value_name = "AGENT", requires = "thread_root")]
-        mentions: Vec<String>,
+        /// Also deliver the post to this human or agent, by name or
+        /// id:ENTITY@NAMESPACE (another namespace too), member or not;
+        /// repeat for up to 10. Never a group. Each sees the whole cc list.
+        #[arg(long, value_name = "ADDRESS")]
+        cc: Vec<String>,
     },
     /// One thread: its root record, then every reply oldest first. Pages the
     /// group's history (up to 500 records), so don't poll it.

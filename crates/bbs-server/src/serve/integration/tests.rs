@@ -5312,21 +5312,21 @@ async fn hub_group_thread_replies_check_the_directory_first() {
     );
 }
 
-/// D136: a thread reply may mention agents of this BBS. The post goes to the
-/// group as usual, and each mentioned agent gets a direct message from the
-/// sender with the post, the thread's root and how to read and answer it.
-/// A bad mention refuses the whole post, so nothing is sent.
+/// D138: a thread reply may name cc, which D136's mention notes became.
+/// One reply goes to the group, naming its cc; a local cc gets that same
+/// message as a direct message that claims the thread. A bad cc refuses
+/// the whole post, so nothing is sent.
 #[tokio::test]
-async fn hub_group_mentions_tell_each_agent_about_the_thread() {
+async fn a_hub_group_thread_reply_carries_its_cc() {
     let rig = Rig::new().await;
     rig.publish(true);
-    let (mut adapter, _) = rig.connect().await;
-    let reply = |mentions: &[&str], root: &str| {
+    let mut adapter = rig.connect_cc().await;
+    let reply = |cc: &[&str], root: &str| {
         will(proto::HubGroupPostRequest {
             group: Some(ops_ref()),
             body: "can you look at this?".into(),
             thread_root: root.into(),
-            mentions: mentions.iter().map(|m| m.to_string()).collect(),
+            cc: cc.iter().map(|m| m.to_string()).collect(),
             ..Default::default()
         })
     };
@@ -5360,53 +5360,61 @@ async fn hub_group_mentions_tell_each_agent_about_the_thread() {
         })
     };
 
-    // Mentions go only with a thread reply: refused before any lookup.
-    let err = server(&rig)
-        .hub_group_post(reply(&["scout"], ""))
-        .await
-        .unwrap_err();
-    assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err:?}");
+    // An unknown name, or a group, refuses the post: nothing is queued or
+    // delivered.
+    for bad in ["nobody", "@crew"] {
+        let srv = server(&rig);
+        let asked =
+            tokio::spawn(async move { srv.hub_group_post(reply(&["scout", bad], "hub:r1")).await });
+        let q = next_query(&mut adapter).await;
+        adapter.send(answer(q)).await;
+        let err = asked.await.unwrap().unwrap_err();
+        assert!(
+            matches!(
+                err.code(),
+                tonic::Code::InvalidArgument | tonic::Code::FailedPrecondition
+            ),
+            "{err:?}"
+        );
+        assert_eq!(rig.count("SELECT count(*) FROM integration_outbox"), 0);
+        assert!(rig.read().is_empty());
+    }
 
-    // An unknown agent refuses the post: nothing is queued or delivered.
+    // One reply, to the group, naming a local and a remote cc.
     let srv = server(&rig);
     let asked = tokio::spawn(async move {
-        srv.hub_group_post(reply(&["scout", "nobody"], "hub:r1"))
-            .await
-    });
-    let q = next_query(&mut adapter).await;
-    adapter.send(answer(q)).await;
-    let err = asked.await.unwrap().unwrap_err();
-    assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err:?}");
-    assert_eq!(rig.count("SELECT count(*) FROM integration_outbox"), 0);
-    assert!(rig.read().is_empty());
-
-    // Each form of a name finds the same agent, told once.
-    let srv = server(&rig);
-    let asked = tokio::spawn(async move {
-        srv.hub_group_post(reply(&["scout", "@will/scout", "scout@will"], "hub:r1"))
+        srv.hub_group_post(reply(&["scout", "id:ada@hub"], "hub:r1"))
             .await
     });
     let q = next_query(&mut adapter).await;
     adapter.send(answer(q)).await;
     let r = asked.await.unwrap().unwrap().into_inner();
-    assert_eq!(r.mentioned, ["scout"]);
-    let (_, m) = adapter.outgoing().await;
+    let (offer, m) = adapter.outgoing().await;
     assert_eq!(
-        m.body, b"can you look at this?",
-        "the post went to the group"
+        offer.destination, "",
+        "the group's namespace holds the cc too"
     );
+    assert_eq!(m.body, b"can you look at this?");
+    assert_eq!(m.recipient, address("hub", "ops"));
+    assert_eq!(
+        m.cc,
+        [
+            address("bbs", "will/scout").unwrap(),
+            address("hub", "ada").unwrap()
+        ]
+    );
+    assert!(m.thread.is_some());
+    // The local cc has the same message: a direct message claiming the
+    // thread, to the group, with its cc.
     let mail = rig.read();
-    assert_eq!(mail.len(), 1);
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    assert_eq!(mail[0].id, r.message_id);
     assert_eq!(mail[0].from_name, "will");
-    for part in [
-        "will mentioned you in a thread of ops@hub",
-        "can you look at this?",
-        "Thread root: hub:r1.",
-        "`bbs hub-group thread ops@hub hub:r1`",
-        "`bbs hub-group post ops@hub --thread-root hub:r1 BODY`",
-    ] {
-        assert!(mail[0].body.contains(part), "{part:?} in {}", mail[0].body);
-    }
+    assert_eq!(mail[0].body, "can you look at this?");
+    assert_eq!(mail[0].to_name.as_deref(), Some("id:ops@hub"));
+    assert_eq!(mail[0].cc, ["scout", "id:ada@hub"]);
+    assert_eq!(mail[0].thread_group.as_deref(), Some("id:ops@hub"));
+    assert_eq!(mail[0].thread_root.as_deref(), Some("hub:r1"));
 }
 
 /// A post goes over the ordinary send path as the person or one of their
@@ -6003,4 +6011,225 @@ async fn find_shows_a_paired_original_and_copy_once() {
     let records: Vec<_> = r.hits.iter().map(|h| h.record.clone().unwrap()).collect();
     assert_eq!(records.len(), 1, "{records:?}");
     assert!(records[0].via.is_some(), "the copy: {records:?}");
+}
+
+/// D138 item 4: a cc'd original and its group copy read with one pair key
+/// and digest, so a runner takes one turn for them; a copy that fails the
+/// pair rule has another digest.
+#[tokio::test]
+async fn an_original_and_its_copy_read_with_one_pair_digest() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    let mut adapter = rig.connect_cc().await;
+    let cc = vec![address("bbs", "will/scout").unwrap()];
+    for (id, copy_cc) in [("p1", cc.clone()), ("p2", Vec::new())] {
+        let mut original = message(id, "bob", "x", &format!("pair {id}"));
+        original.recipient = address("hub", "crew");
+        original.cc = cc.clone();
+        received(&adapter.offer_to(id, "bbs", original.encode_to_vec()).await);
+        let copy_id = format!("{id}c");
+        let mut copy = group_copy(
+            &copy_id,
+            "crew",
+            "will/scout",
+            ("hub", id),
+            address("hub", "bob"),
+        );
+        copy.body = original.body.clone();
+        copy.group_copy.as_mut().unwrap().original_cc = copy_cc;
+        received(&adapter.offer(&copy_id, copy.encode_to_vec()).await);
+    }
+    let mail = rig.read();
+    assert_eq!(mail.len(), 4, "{mail:?}");
+    let pair = |m: &proto::Message| (m.pair_key.clone().unwrap(), m.pair_digest.clone().unwrap());
+    assert_eq!(pair(&mail[0]).0, "hub:p1");
+    assert_eq!(pair(&mail[0]), pair(&mail[1]), "the copy pairs");
+    assert_eq!(pair(&mail[2]).0, pair(&mail[3]).0, "the same original");
+    assert_ne!(pair(&mail[2]).1, pair(&mail[3]).1, "but another cc");
+    // Mail with no exact bytes carries none.
+    rig.send("will", "native").unwrap();
+    let native = rig.read_will();
+    assert_eq!(native.last().unwrap().pair_key, None);
+}
+
+/// Connect as `hub` with cc.v1 and group reads, enrolled with `hub`.
+async fn cc_groups_adapter(rig: &Rig) -> Adapter {
+    let hello = pb::AdapterHello {
+        capabilities: vec![
+            "find.v1".into(),
+            "namespaces.v1".into(),
+            "group-read.v1".into(),
+            "cc.v1".into(),
+        ],
+        ..hello("hub")
+    };
+    let adapter = rig.connect_with(&rig.token, hello).await.unwrap();
+    let mut adapter = Rig::greeted(adapter, "hub").await.0;
+    adapter.enroll(&["hub"]).await;
+    adapter
+}
+
+/// The next directory query the adapter is asked, skipping catalogs.
+async fn directory_query(adapter: &mut Adapter) -> mp::DirectoryQuery {
+    loop {
+        match adapter.next().await.unwrap() {
+            Out::RemoteDirectoryQuery(q) => return q,
+            Out::Published(_) => {}
+            other => panic!("expected a remote directory query, got {other:?}"),
+        }
+    }
+}
+
+/// Group `crew@hub` as its home's directory lists it, taking thread replies.
+fn crew_directory(q: mp::DirectoryQuery) -> In {
+    let mut d = descriptor("hub", "crew", "group");
+    d.addresses = vec![mp::AddressDescriptor {
+        address: address("hub", "crew"),
+        lifecycle: mp::Lifecycle::Active as i32,
+        availability: mp::Availability::Online as i32,
+        supported_operations: vec![
+            mp::Operation::Send as i32,
+            mp::Operation::ThreadReply as i32,
+        ],
+        is_default: true,
+        ..Default::default()
+    }];
+    In::RemoteDirectoryResult(mp::DirectoryResult {
+        query_id: q.query_id,
+        entities: vec![d],
+        ..Default::default()
+    })
+}
+
+/// D138 item 6: reply-all from a cc'd original sent to a Hub group is a
+/// follow-up under its root, once Directory says it is a group, the group's
+/// history has the root and the replier may post. A failed check offers
+/// the plain reply, and nothing is sent.
+#[tokio::test]
+async fn reply_all_from_a_cc_is_a_checked_thread_follow_up() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    let mut adapter = cc_groups_adapter(&rig).await;
+    let mut original = message("o1", "bob", "x", "who can take this?");
+    original.recipient = address("hub", "crew");
+    original.cc = vec![address("bbs", "will/scout").unwrap()];
+    received(
+        &adapter
+            .offer_to("o1", "bbs", original.encode_to_vec())
+            .await,
+    );
+    let id = rig.read()[0].id;
+    let plan = |rig: &Rig| {
+        let srv = server(rig);
+        let req = as_who(
+            proto::PlanReplyRequest {
+                message_id: id,
+                all: true,
+                ..Default::default()
+            },
+            "",
+            Some(&rig.agent),
+        );
+        tokio::spawn(async move { srv.plan_reply(req).await.map(|r| r.into_inner()) })
+    };
+    let root = |q: &mp::GroupQuery| {
+        let Some(mp::group_query::Query::History(h)) = &q.query else {
+            panic!("expected a history lookup, got {q:?}");
+        };
+        assert_eq!(h.message, message_ref("hub", "o1"), "one bounded lookup");
+        In::RemoteGroupResult(mp::GroupResult {
+            query_id: q.query_id.clone(),
+            result: Some(mp::group_result::Result::History(mp::GroupHistory {
+                records: vec![mp::GroupHistoryRecord {
+                    id: message_ref("hub", "o1"),
+                    original_sender: address("hub", "bob"),
+                    authored_at_unix_micros: 1,
+                    content_type: "text/plain".into(),
+                    body: original.body.clone(),
+                    cc: original.cc.clone(),
+                    ..Default::default()
+                }],
+            })),
+            ..Default::default()
+        })
+    };
+    let info = |q: &mp::GroupQuery, open: bool| {
+        In::RemoteGroupResult(mp::GroupResult {
+            query_id: q.query_id.clone(),
+            result: Some(mp::group_result::Result::Info(mp::GroupInfo {
+                group: Some(hub_group("hub", "crew")),
+                parties: vec![scout_party(false)],
+                open_thread_replies: open,
+            })),
+            ..Default::default()
+        })
+    };
+
+    // Open thread replies: the follow-up, with the original sender as cc.
+    let asked = plan(&rig);
+    let q = directory_query(&mut adapter).await;
+    assert_eq!(q.entity_id, "crew");
+    assert_eq!(
+        q.requester
+            .as_ref()
+            .unwrap()
+            .entity
+            .as_ref()
+            .unwrap()
+            .entity_id,
+        "will/scout",
+        "asked as the caller"
+    );
+    adapter.send(crew_directory(q)).await;
+    let q = remote_group_query(&mut adapter).await;
+    adapter.send(root(&q)).await;
+    let q = remote_group_query(&mut adapter).await;
+    adapter.send(info(&q, true)).await;
+    let r = asked.await.unwrap().unwrap();
+    assert_eq!(r.offer, "");
+    assert_eq!(r.to, "crew@hub");
+    assert_eq!(r.group.unwrap().entity_id, "crew");
+    assert_eq!(r.thread_root, "hub:o1");
+    assert_eq!(r.cc, ["id:bob@hub"]);
+    assert_eq!(r.quote, "", "a follow-up has no quote");
+
+    // Closed replies and no grant: the plain reply to bob, offered.
+    let asked = plan(&rig);
+    let q = directory_query(&mut adapter).await;
+    adapter.send(crew_directory(q)).await;
+    let q = remote_group_query(&mut adapter).await;
+    adapter.send(root(&q)).await;
+    let q = remote_group_query(&mut adapter).await;
+    adapter.send(info(&q, false)).await;
+    let r = asked.await.unwrap().unwrap();
+    assert!(
+        r.offer.contains("scout may not post in crew@hub's threads"),
+        "{}",
+        r.offer
+    );
+    assert_eq!((r.to.as_str(), r.group), ("id:bob@hub", None));
+    assert!(r.cc.is_empty());
+
+    // Directory fails: no group reads at all, the plain reply offered.
+    let asked = plan(&rig);
+    let q = directory_query(&mut adapter).await;
+    adapter
+        .send(In::RemoteDirectoryResult(mp::DirectoryResult {
+            query_id: q.query_id,
+            error_code: "home_offline".into(),
+            ..Default::default()
+        }))
+        .await;
+    let r = asked.await.unwrap().unwrap();
+    assert!(
+        r.offer
+            .contains("could not tell whether crew@hub is a group (home_offline"),
+        "{}",
+        r.offer
+    );
+    assert_eq!(
+        rig.count("SELECT count(*) FROM integration_outbox"),
+        0,
+        "nothing was sent"
+    );
 }

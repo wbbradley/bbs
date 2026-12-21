@@ -1647,11 +1647,13 @@ impl Bbs for Server {
         &self,
         req: Request<proto::AnswerBlockerRequest>,
     ) -> Result<Response<proto::BlockerMutationResponse>, Status> {
+        // D138: the answer mail may carry cc.
+        let adapters = integration::adapter_cc(&self.0);
         self.unary(
             "answer_blocker",
             req,
             Effect::Write,
-            service::answer_blocker,
+            move |c, caller, req| service::answer_blocker_through(c, caller, req, Some(&adapters)),
         )
         .await
     }
@@ -2267,13 +2269,145 @@ impl Bbs for Server {
         if !req.get_ref().thread_root.trim().is_empty() {
             self.thread_reply_preflight(&req).await?;
         }
+        // D138: whether each connected adapter supports cc, as of now.
+        let adapters = integration::adapter_cc(&self.0);
         self.unary(
             "hub_group_post",
             req,
             Effect::Write,
-            service::hub_groups::post,
+            move |c, caller, req| service::hub_groups::post(c, caller, req, Some(&adapters)),
         )
         .await
+    }
+
+    /// D138: a reply's plan, in steps under the lock with the remote checks
+    /// between them: the candidate group's kind from its home's Directory
+    /// as the caller, then, for a threaded reply-all, the root's record
+    /// when the message is a cc'd copy and who may post, from the group's
+    /// home. Nothing is sent.
+    async fn plan_reply(
+        &self,
+        req: Request<proto::PlanReplyRequest>,
+    ) -> Result<Response<proto::PlanReplyResponse>, Status> {
+        use service::hub_groups as hg;
+        use service::replies::{self, Step};
+        const RPC: &str = "plan_reply";
+        self.0.protocol.validate(req.metadata())?;
+        let result = async {
+            let peer = req.remote_addr().map(|addr| addr.ip());
+            let caller = Arc::new(caller(&req, self.0.require_human_token));
+            self.0.enforce_auth_rate(peer, &caller).await?;
+            let req = req.into_inner();
+            let c = caller.clone();
+            let step = match self.0.call(move |conn| replies::plan(conn, &c, &req)).await {
+                Ok(step) => step,
+                Err(status) => {
+                    self.0.record_auth_failure(peer, &status);
+                    self.0.warn_failed(RPC, &caller, &status).await;
+                    return Err(status);
+                }
+            };
+            let pending = match step {
+                Step::Done(r) => return Ok(Response::new(r)),
+                Step::Kind(p) => p,
+                Step::Group(_) => unreachable!("a group's kind comes from Directory"),
+            };
+            // Directory's answer, or why there was none.
+            let c = caller.clone();
+            let candidate = pending.candidate().clone();
+            let answer = match self
+                .0
+                .call(move |conn| replies::kind_query(conn, &c, &candidate))
+                .await
+            {
+                Ok(q) => integration::remote_directory(&self.0, &q.integration, q.query)
+                    .await
+                    .map_err(|s| s.message().to_string()),
+                Err(status) => Err(status.message().to_string()),
+            };
+            let c = caller.clone();
+            let step = self
+                .0
+                .call(move |conn| replies::after_directory(conn, &c, pending, answer))
+                .await;
+            let checks = match step {
+                Ok(Step::Done(r)) => return Ok(Response::new(r)),
+                Ok(Step::Group(g)) => g,
+                Ok(Step::Kind(_)) => unreachable!("the kind is known"),
+                Err(status) => {
+                    self.0.warn_failed(RPC, &caller, &status).await;
+                    return Err(status);
+                }
+            };
+            let enrolled = integration::enrolled(&self.0);
+            let root = match &checks.root_lookup {
+                None => None,
+                Some(root) => {
+                    let (c, e) = (caller.clone(), enrolled.clone());
+                    let lookup = proto::HubGroupHistoryRequest {
+                        group: Some(checks.group.clone()),
+                        message: root.clone(),
+                        ..Default::default()
+                    };
+                    let plan = self
+                        .0
+                        .call(move |conn| hg::history_plan(conn, &c, &lookup, &e))
+                        .await;
+                    Some(match plan {
+                        Ok(hg::GroupPlan::Ask {
+                            integration: i,
+                            query,
+                            me,
+                            ..
+                        }) => {
+                            let r =
+                                integration::remote_group(&self.0, &i, &me, query.clone()).await;
+                            Ok(hg::history_response(&query, r))
+                        }
+                        Ok(hg::GroupPlan::No(_, code, detail)) => {
+                            Err(anyhow::anyhow!("{code}: {detail}"))
+                        }
+                        Err(status) => Err(anyhow::anyhow!("{}", status.message())),
+                    })
+                }
+            };
+            let c = caller.clone();
+            let info = proto::HubGroupRequest {
+                group: Some(checks.group.clone()),
+                senders: true,
+                thread_reply: true,
+                ..Default::default()
+            };
+            let plan = self
+                .0
+                .call(move |conn| hg::group_info_plan(conn, &c, &info, &enrolled))
+                .await;
+            let senders = match plan {
+                Ok(hg::GroupPlan::Ask {
+                    integration: i,
+                    query,
+                    local,
+                    mine,
+                    me,
+                }) => {
+                    let mut read = hg::Senders::default();
+                    let mut q = query;
+                    for _ in 0..hg::SENDER_PAGES {
+                        let r = integration::remote_group(&self.0, &i, &me, q.clone()).await;
+                        match read.add(&q, r, &local, &mine) {
+                            Some(token) => q = hg::next_info_query(&q, token),
+                            None => break,
+                        }
+                    }
+                    Ok(read.response(&mine, &me, true))
+                }
+                Ok(hg::GroupPlan::No(_, code, detail)) => Err(anyhow::anyhow!("{code}: {detail}")),
+                Err(status) => Err(anyhow::anyhow!("{}", status.message())),
+            };
+            Ok(Response::new(checks.finish(root, senders)))
+        }
+        .await;
+        self.0.protocol.finish(result)
     }
 
     async fn hub_post_states(

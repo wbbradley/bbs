@@ -24,7 +24,10 @@ const ACTIVE_AT_DEBOUNCE: chrono::Duration = chrono::Duration::seconds(60);
 
 mod blockers;
 pub mod cc;
-pub use blockers::{answer_blocker, cancel_blocker, get_blocker, list_blockers, put_blocker};
+pub mod replies;
+pub use blockers::{
+    answer_blocker, answer_blocker_through, cancel_blocker, get_blocker, list_blockers, put_blocker,
+};
 mod client_notices;
 pub use client_notices::{client_notices, notify_behind_clients};
 mod drain;
@@ -232,6 +235,10 @@ fn message(m: db::MessageView, reader: Option<&str>) -> proto::Message {
         from_mailbox: m.from_mailbox,
         to_mailbox: m.to_mailbox,
         cc: m.cc,
+        thread_group: m.thread.as_ref().map(|t| t.0.clone()),
+        thread_root: m.thread.map(|t| t.1),
+        pair_key: m.pair.as_ref().map(|p| p.0.clone()),
+        pair_digest: m.pair.map(|p| p.1),
     }
 }
 
