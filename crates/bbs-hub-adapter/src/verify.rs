@@ -89,13 +89,7 @@ pub fn valid_namespace(s: &str) -> bool {
 /// segments of `[A-Za-z0-9_-]` joined by `/`, at most 128 characters. Depth
 /// limits are each home's own policy; the wire treats IDs as opaque.
 pub fn valid_entity_id(s: &str) -> bool {
-    s.len() <= 128
-        && s.split('/').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        })
+    bbs_core::entity::valid_wire_entity_id(s)
 }
 
 fn valid_address(a: Option<&mp::AddressRef>) -> bool {

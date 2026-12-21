@@ -4,7 +4,7 @@
 //! left to the send and to admission.
 
 use crate::db::validate_namespace;
-use crate::entity::{valid_entity_id, valid_id};
+use crate::entity::{valid_id, valid_wire_entity_id};
 use crate::hub_proto::msgproto_v1 as mp;
 
 /// The most cc a message, or a copy's `original_cc`, may name.
@@ -61,7 +61,7 @@ pub fn refusals(addrs: &[mp::AddressRef], reason: &str, detail: &str) -> Vec<mp:
 pub fn valid_address(a: &mp::AddressRef) -> bool {
     a.entity
         .as_ref()
-        .is_some_and(|e| validate_namespace(&e.namespace).is_ok() && valid_entity_id(&e.entity_id))
+        .is_some_and(|e| validate_namespace(&e.namespace).is_ok() && valid_wire_entity_id(&e.entity_id))
         && valid_id(&a.address_id)
         && a.run_id.as_deref().is_none_or(valid_id)
 }
@@ -148,7 +148,7 @@ pub fn check_thread(m: &mp::Message) -> Result<(), String> {
     let group_ok = t
         .group
         .as_ref()
-        .is_some_and(|g| validate_namespace(&g.namespace).is_ok() && valid_entity_id(&g.entity_id));
+        .is_some_and(|g| validate_namespace(&g.namespace).is_ok() && valid_wire_entity_id(&g.entity_id));
     if t.group.is_none() || t.root.is_none() {
         return Err("thread group and root are required".into());
     }
@@ -178,7 +178,7 @@ pub fn check_thread(m: &mp::Message) -> Result<(), String> {
         }
         let s = gc.original_sender.as_ref().unwrap();
         let sender_ok = s.entity.as_ref().is_some_and(|e| {
-            validate_namespace(&e.namespace).is_ok() && valid_entity_id(&e.entity_id)
+            validate_namespace(&e.namespace).is_ok() && valid_wire_entity_id(&e.entity_id)
         }) && valid_id(&s.address_id);
         if !sender_ok {
             return Err("a thread-bearing copy has an invalid original sender".into());
@@ -264,6 +264,8 @@ mod tests {
     #[test]
     fn structure_follows_hub() {
         assert!(check_structure(&message(vec![addr("x", "b", None)])).is_ok());
+        // Entity IDs on the wire are any depth, as Hub's are.
+        assert!(check_structure(&message(vec![addr("hub", "org/team/agent", None)])).is_ok());
         let err = |m: mp::Message| check_structure(&m).unwrap_err();
         assert!(err(message(vec![addr("hub", "ann", None)])).contains("sender or recipient"));
         assert!(err(message(vec![addr("bbs", "will", None)])).contains("sender or recipient"));

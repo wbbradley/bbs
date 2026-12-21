@@ -4192,6 +4192,8 @@ async fn a_cc_transfer_reaches_bbs_as_its_destination() {
         vec![
             address("bbs", "will/scout").unwrap(),
             address("bbs", "nobody").unwrap(),
+            // Another home's entity IDs may be any depth.
+            address("lab", "org/team/agent").unwrap(),
         ],
         "cc'd",
     );
