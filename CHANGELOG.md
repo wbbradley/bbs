@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.55.1 - 2026-12-21
+
 ### Added
 
 - Web: ⌘-Enter (Ctrl-Enter) in an agent's conversation box saves the text to
