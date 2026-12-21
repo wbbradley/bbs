@@ -8,6 +8,13 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- Web: ⌘-Enter (Ctrl-Enter) in an agent's conversation box saves the text to
+  that agent's "Later" queue instead of sending it, and the hint under the box
+  lists it beside "Enter sends". These keys used to send there; on a server
+  without `later-queue.v1` they still do. `/answer` and `/context` still run.
+
 ## 0.55.0 - 2026-12-19
 
 ### Added

@@ -357,7 +357,9 @@ them, so you can find one to retire.
 
 **Later** on an agent's page keeps messages you want to send it once it's free,
 so they don't distract it now. Each saved message has **Send**, which sends it as
-an ordinary direct message from you, and **Delete**. The sidebar shows how many
+an ordinary direct message from you, and **Delete**. In the conversation's
+message box, ⌘-Enter (Ctrl-Enter) saves the text to Later instead of sending
+it. The sidebar shows how many
 you've saved for each agent (⏲). They're stored on the server for you alone, so
 they follow you between browsers, and an agent sees one only when you send it.
 You can keep up to 50 per agent. A retired agent's saved messages can be

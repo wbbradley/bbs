@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { loadDraft, saveDraft } from "../util";
-import { sendsOnEnter } from "../keys";
+import { LATER_KEY, savesForLater, sendsOnEnter } from "../keys";
 import { MicButton } from "./Dictation";
 
 /**
@@ -21,8 +21,9 @@ export interface ComposerHandle {
 }
 
 /**
- * A growing text box. Enter sends; Shift-Enter adds a line. The
- * draft is kept in this browser per discussion until it is sent.
+ * A growing text box. Enter sends; Shift-Enter adds a line; with `onLater`,
+ * ⌘-Enter or Ctrl-Enter saves the text for later instead. The draft is kept
+ * in this browser per discussion until it is sent or saved.
  */
 export const Composer = forwardRef<
   ComposerHandle,
@@ -32,15 +33,18 @@ export const Composer = forwardRef<
     disabled?: boolean;
     /** Resolves true when the text was taken and the draft should clear. */
     onSubmit: (text: string) => Promise<boolean>;
+    /** Saves the text to send later; resolves true when it was taken. */
+    onLater?: (text: string) => Promise<boolean>;
     hint?: ReactNode;
     above?: ReactNode;
   }
->(function Composer({ draftKey, placeholder, disabled, onSubmit, hint, above }, ref) {
+>(function Composer({ draftKey, placeholder, disabled, onSubmit, onLater, hint, above }, ref) {
   const [text, setText] = useState(() => {
     const draft = loadDraft(draftKey);
     return draft.trim() ? draft : "";
   });
-  const [sending, setSending] = useState(false);
+  // What is in flight: a send, or a save for later.
+  const [sending, setSending] = useState<"send" | "later" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
 
@@ -62,20 +66,20 @@ export const Composer = forwardRef<
     return () => observer.disconnect();
   }, []);
 
-  const submit = async () => {
+  const submit = async (take: (text: string) => Promise<boolean> = onSubmit) => {
     const body = text;
     if (disabled || !body.trim() || sending) return;
-    setSending(true);
+    setSending(take === onSubmit ? "send" : "later");
     setError(null);
     try {
-      if (await onSubmit(body)) {
+      if (await take(body)) {
         // Only clear what was sent; typing during the send stays.
         setText((now) => (now === body ? "" : now));
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setSending(false);
+      setSending(null);
       area.current?.focus();
     }
   };
@@ -94,20 +98,23 @@ export const Composer = forwardRef<
             autoFocus
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
-              if (sendsOnEnter(e.nativeEvent)) {
+              if (onLater && savesForLater(e.nativeEvent)) {
+                e.preventDefault();
+                submit(onLater);
+              } else if (sendsOnEnter(e.nativeEvent)) {
                 e.preventDefault();
                 submit();
               }
             }}
           />
           <MicButton target={area} value={text} onChange={setText} disabled={disabled} />
-          <button className="btn primary small" onClick={submit} disabled={disabled || sending || !text.trim()}>
-            {sending ? "Sending…" : "Send"}
+          <button className="btn primary small" onClick={() => submit()} disabled={disabled || sending !== null || !text.trim()}>
+            {sending === "later" ? "Saving…" : sending ? "Sending…" : "Send"}
           </button>
         </div>
         <div className="composer-hint">
           <span className={error ? "error-text" : undefined}>{error ?? hint}</span>
-          <span>Enter sends · Shift-Enter new line</span>
+          <span>Enter sends · {onLater && `${LATER_KEY} saves for later · `}Shift-Enter new line</span>
         </div>
       </div>
     </div>
