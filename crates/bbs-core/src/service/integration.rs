@@ -1186,9 +1186,18 @@ fn import_in(
     } else {
         None
     };
-    if admitted.is_empty() || (to.namespace == local && recipient_row.is_none()) {
-        // Nothing admitted, or a recipient here with no address to name:
-        // the recipient's refusal (or the first), with every address.
+    // A recipient here that is refused refuses the whole transfer, a cc
+    // admitted or not: its message would name no one BBS can show, and a
+    // cc's delivery would tell an absent recipient from a retired or
+    // unpublished one, which are never told apart.
+    let recipient_refused = to.namespace == local
+        && refused.iter().any(|r| {
+            r.address
+                .as_ref()
+                .is_some_and(|x| crate::cc::same_address(x, recipient))
+        });
+    if admitted.is_empty() || recipient_refused {
+        // The recipient's refusal (or the first), with every address.
         let first = refused
             .first()
             .cloned()

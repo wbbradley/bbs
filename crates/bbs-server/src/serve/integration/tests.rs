@@ -5880,6 +5880,28 @@ async fn a_cc_home_admits_each_address_on_its_own() {
             refusal(address("bbs", "nobody"), "recipient_unknown"),
         ]
     );
+    // A recipient here that is refused refuses the cc admitted with it,
+    // the same way whether it is absent or a group, so a cc's delivery
+    // never tells the two apart.
+    for (n, to) in ["nobody", "team"].into_iter().enumerate() {
+        let mut m = message(&format!("r{n}"), "bob", "x", "to no one here");
+        m.recipient = address("bbs", to);
+        m.cc = vec![address("bbs", "will/scout").unwrap()];
+        let result = adapter
+            .offer_to(&format!("r{n}"), "bbs", m.encode_to_vec())
+            .await;
+        rejected(&result, "recipient_unknown");
+        assert_eq!(result.detail, "no such recipient");
+        assert_eq!(
+            refusals(&result),
+            [
+                refusal(address("bbs", to), "recipient_unknown"),
+                refusal(address("bbs", "will/scout"), "recipient_unknown"),
+            ]
+        );
+    }
+    assert!(rig.read().is_empty(), "scout got neither");
+
     // Naming no one here: not ours.
     let mut elsewhere = message("c4", "bob", "x", "not for us");
     elsewhere.recipient = address("hub", "ada");
