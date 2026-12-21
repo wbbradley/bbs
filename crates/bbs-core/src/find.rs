@@ -297,9 +297,15 @@ fn partner(conn: &Connection, id: i64) -> Result<Option<i64>> {
 }
 
 /// Whether find leaves out message record `f`: a group copy whose
-/// original is kept here, pairs with it, and passes the filter too, so the
-/// pair shows once, as the original (D138 item 13).
-fn shown_as_original(conn: &Connection, f: &Found, ps: &[mp::EntityRef]) -> Result<bool> {
+/// original is kept here, pairs with it, and passes the filter and the
+/// window `[since, until)` too, so the pair shows once, as the original
+/// (D138 item 13).
+fn shown_as_original(
+    conn: &Connection,
+    f: &Found,
+    ps: &[mp::EntityRef],
+    (since, until): (&str, &str),
+) -> Result<bool> {
     if f.record.r#type != MESSAGE_TYPE || f.record.via.is_none() {
         return Ok(false);
     }
@@ -317,7 +323,7 @@ fn shown_as_original(conn: &Connection, f: &Found, ps: &[mp::EntityRef]) -> Resu
         return Ok(false);
     };
     fill_cc(conn, &mut o)?;
-    Ok(involves(&o.record, ps))
+    Ok(involves(&o.record, ps) && (since..until).contains(&o.at.as_str()))
 }
 
 // ---- tokens and cursors ------------------------------------------------
@@ -796,7 +802,12 @@ impl Search {
                 s.scan.id = f.id;
                 fill_cc(conn, &mut f)?;
                 if !involves(&f.record, &self.participants)
-                    || shown_as_original(conn, &f, &self.participants)?
+                    || shown_as_original(
+                        conn,
+                        &f,
+                        &self.participants,
+                        (&self.since_text, &time_text(self.until)),
+                    )?
                 {
                     continue;
                 }

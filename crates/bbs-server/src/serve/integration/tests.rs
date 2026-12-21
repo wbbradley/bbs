@@ -5979,4 +5979,18 @@ async fn find_shows_a_paired_original_and_copy_once() {
         .unwrap();
     assert!(g1.via.is_none(), "the original, not the copy: {g1:?}");
     assert_eq!(g1.cc.len(), 1, "{g1:?}");
+    // An original before the window leaves the copy to stand for the pair.
+    rig.conn()
+        .execute(
+            "UPDATE messages SET created_at = '2001-01-01T00:00:00.000000Z'
+             WHERE origin_message_id = 'g1'",
+            [],
+        )
+        .unwrap();
+    let mut q = find_query(&["pair", "g1"]);
+    q.since_unix_micros = Some(Utc::now().timestamp_micros() - 3_600_000_000);
+    let r = find(&mut adapter, q).await;
+    let records: Vec<_> = r.hits.iter().map(|h| h.record.clone().unwrap()).collect();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert!(records[0].via.is_some(), "the copy: {records:?}");
 }
