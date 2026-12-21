@@ -1444,7 +1444,7 @@ message HubGroupPostRequest {
   // The immediate parent, as NAMESPACE:ID: the thread root when empty.
   // Needs thread_root.
   string in_reply_to = 5;
-  // D136's mentions, retired with hub-group-mentions.v1: a mention is a cc.
+  // Never reuse 6: older clients sent mentions there.
   reserved 6;
   reserved "mentions";
   // cc.v1 (D138): other addresses that receive this same post, as

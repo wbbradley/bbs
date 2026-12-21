@@ -735,22 +735,12 @@ message carrying the group's `ThreadRef` and the parent as `in_reply_to`; the
 group's home validates the root. `RemoteDirectory` lists each entity's default
 address's supported operations. BBS's own groups have no threads.
 
-**Hub group mentions (D136).** A thread reply may mention up to 10 agents of
-this BBS (`HubGroupPostRequest.mentions`, each `NAME`, `NAME@OWNER` or
-`OWNER/NAME`). BBS fans the mention out itself, with no msgproto change, since
-a `Message` has one recipient and a native inbox refuses a threaded direct
-message: in the post's own transaction, after the reply is queued to the
-group, each mentioned agent gets an ordinary direct message from the sender
-with the reply, the thread's root and the commands to read and answer the
-thread, so an unknown name refuses the whole post and nothing is sent. The
-mention in the reply's text is prose to every other reader; the response
-lists the agents told. Hub can't read one thread, so `bbs hub-group thread`
-and `bbs_hub_group_thread` page the group's history, newest first, until the
+**Hub group mentions (D136, superseded by D138).** Mention notes are gone: a
+thread reply cc's whom it would have mentioned (below), and the web UI's `@`
+picker fills cc. Hub can't read one thread, so `bbs hub-group thread` and
+`bbs_hub_group_thread` page the group's history, newest first, until the
 root (at most 10 pages of 50) and show the root, then its replies oldest
-first: a mentioned agent reads the thread as it is then, the publisher's later
-replies included. The web UI's reply box offers this BBS's live agents after
-`@` and inserts `@OWNER/NAME`; the agents picked whose text is still in the
-reply are its mentions. Agents on other homes can't be mentioned yet.
+first.
 
 **Open thread replies (D137).** A Hub group may let anyone reply in its
 threads without a write grant; a new root still needs one. Its home says so in
@@ -816,8 +806,52 @@ it is an ordinary direct delivery, never part of a thread here. Find matches
 a cc as a participant and applies the pair rule: a group copy whose original
 is here and pairs with it by Hub's rule (`cc::pair`) is skipped when the
 original passes the filter, and context leaves out the centre's partner.
-Remote @mentions in composers, reply-all, the web UI's cc and retiring D136's
-mention notes come in later parts.
+
+**Cc on group posts, reply-all and pairs (D138, step 3, second part).**
+`HubGroupPostRequest.cc` cc's a Hub group post or thread reply; the sender's
+home delivers each cc as for a direct send (the message keeps the group as
+recipient, with its `ThreadRef`). A cc here that receives a thread reply gets
+an ordinary direct message carrying thread metadata: `Message.thread_group`
+and `thread_root`, read from the exact bytes, name it, and clients show it as
+a direct message that claims the thread, unverified, never in the thread,
+which is read from the group's history. Only a group copy is in the thread.
+Controls and mailboxes still refuse cc, and so do BBS's own groups, which have
+no threads. `AnswerBlockerRequest.cc` cc's a blocker's answer mail; a replay by
+request key returns the first outcome whatever its cc.
+
+`PlanReply` plans a reply as Hub's `PlanReply` does, and the client sends it
+with `Send` or `HubGroupPost`, so reply-all needs no new write path. Without
+`all` it is a reply with the given cc. With `all`, whether the message was sent
+to a group is read from Directory (the signed sender of a member copy, else
+the signed recipient), never from where it was delivered. A message to a
+group is answered as a follow-up in its thread: to the group, under the
+thread's root (the message's own ID when it names no thread), `in_reply_to`
+the original, cc the original sender and its cc, then the added cc, without
+the replier and `without`. BBS checks that the group takes thread replies,
+that the replier may post one there (`group_info` with `thread_reply`) and,
+for a cc's copy, which only claims the thread, that the group's home has the
+root as a root (not a follow-up or notice); any check that fails or can't
+be answered offers the plain reply instead, saying why (`offer`), and nothing
+is sent. A sender BBS can't tell is a group or not (its directory can't
+answer) is offered the plain reply too. Otherwise reply-all goes to the sender
+with the recipient and cc as cc. A notice is refused, and so is more than 10
+cc, naming them. A cc who was neither the message's author nor a receiver
+gets `quote`: up to 4 lines and 300 bytes of the message, as Hub writes it,
+for the client to put ahead of the body. A thread follow-up carries no quote:
+the thread is the context. `cc.v1` covers all of it.
+
+Every message read with its exact bytes kept carries `pair_key` (the
+original's `NAMESPACE:ID`) and `pair_digest` (a hash of the parts Hub's pair
+rule compares: the ID, original sender, recipient, cc, thread, body and
+content type, a copy's from its `group_copy`). The headless runner skips a
+message whose key and digest match one already taken in either order,
+remembering 1000 keys and, until the original arrives, only the latest copy's
+digest per key, so a differing copy costs at most an extra turn.
+
+Bodies are never read for names: `@` in a composer is the web UI's, which
+offers this BBS's humans and live agents from `ListAgents` and looks names on
+other homes up in their directory (`RemoteDirectory` by alias) before sending,
+refusing a group and sending nothing when the directory can't answer.
 
 **Group copies and replies (D092, D127).** An imported group copy stays from
 the group, which sent it: `from_name` is the group's `id:ENTITY@NAMESPACE`, of
