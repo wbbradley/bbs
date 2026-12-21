@@ -66,6 +66,8 @@ pub const HUB_GROUPS: &str = crate::groupread::CAPABILITY;
 /// A human's reply mailboxes: `mailbox` on send, read, mark-read and wait,
 /// and `reply_to` on an automatic reply.
 pub const MAILBOXES: &str = "reply-mailboxes.v1";
+/// `WaitRequest.skip_notices`; an older server would wake for notices.
+pub const SKIP_NOTICES: &str = "skip-notices.v1";
 pub const BLOCKER_SEARCH: &str = "blocker-search.v1";
 const AGENT_TOKEN_ROTATE: &str = "agent-token-rotate.v1";
 /// With 64 KiB bodies, a full window of `service::MAX_FEED_WINDOW` messages
@@ -1088,27 +1090,22 @@ impl Backend {
     }
 
     /// Block until the caller has unread mail, in reply mailbox `mailbox` if
-    /// set, then take it as `read` would. One waiter per inbox or mailbox; a
-    /// second fails immediately.
-    pub async fn wait_for_mail(
-        &mut self,
-        limit: Option<u32>,
-        mailbox: Option<String>,
-    ) -> Result<Vec<proto::Message>> {
+    /// set, then take it as `read` would. With `skip_notices`, notices are
+    /// taken but neither returned nor waited for. One waiter per inbox or
+    /// mailbox; a second fails immediately.
+    pub async fn wait_for_mail(&mut self, req: proto::WaitRequest) -> Result<Vec<proto::Message>> {
         match self {
-            Backend::Local(l) => l.wait_for_mail(limit, mailbox).await,
+            Backend::Local(l) => l.wait_for_mail(req).await,
             Backend::Remote(r) => {
-                let caps: &[&str] = match mailbox {
-                    Some(_) => &["owner-attribution.v1", MAILBOXES],
-                    None => &["owner-attribution.v1"],
-                };
-                let mut stream = rpc!(
-                    r,
-                    wait_for_mail,
-                    proto::WaitRequest { limit, mailbox },
-                    caps
-                )
-                .map_err(|e| missing_rpc(e, MAILBOXES))?;
+                let mut caps = vec!["owner-attribution.v1"];
+                if req.mailbox.is_some() {
+                    caps.push(MAILBOXES);
+                }
+                if req.skip_notices {
+                    caps.push(SKIP_NOTICES);
+                }
+                let mut stream =
+                    rpc!(r, wait_for_mail, req, &caps).map_err(|e| missing_rpc(e, MAILBOXES))?;
                 // The server holds the inbox's wait from here on.
                 tracing::debug!("waiting for mail");
                 let mut msgs = Vec::new();
@@ -1245,8 +1242,11 @@ impl DrainWatch<'_> {
 impl Local {
     async fn wait_for_mail(
         &mut self,
-        limit: Option<u32>,
-        mailbox: Option<String>,
+        proto::WaitRequest {
+            limit,
+            mailbox,
+            skip_notices,
+        }: proto::WaitRequest,
     ) -> Result<Vec<proto::Message>> {
         let me = service::whoami(&mut self.conn, &self.caller)?;
         let me = db::Principal {
@@ -1270,7 +1270,14 @@ impl Local {
                 mailbox: mailbox.clone(),
                 ..Default::default()
             };
-            let msgs = service::read(&mut self.conn, &self.caller, req)?.messages;
+            let mut msgs = service::read(&mut self.conn, &self.caller, req)?.messages;
+            if skip_notices && !msgs.is_empty() {
+                msgs.retain(|m| !m.is_notice());
+                if msgs.is_empty() {
+                    // More mail may wait past the limit.
+                    continue;
+                }
+            }
             if !msgs.is_empty() {
                 return Ok(msgs);
             }
@@ -1471,7 +1478,21 @@ mod tests {
                 .is_err()
         );
         assert!(backend.read(proto::ReadRequest::default()).await.is_err());
-        assert!(backend.wait_for_mail(None, None).await.is_err());
+        assert!(
+            backend
+                .wait_for_mail(proto::WaitRequest::default())
+                .await
+                .is_err()
+        );
+        assert!(
+            backend
+                .wait_for_mail(proto::WaitRequest {
+                    skip_notices: true,
+                    ..Default::default()
+                })
+                .await
+                .is_err()
+        );
         let unfiltered = proto::FeedRequest {
             backlog: 10,
             ..Default::default()
@@ -1630,6 +1651,7 @@ mod tests {
             ("Register", None),
             ("Read", Some("owner-attribution.v1")),
             ("WaitForMail", Some("owner-attribution.v1")),
+            ("WaitForMail", Some("owner-attribution.v1,skip-notices.v1")),
             ("WatchFeed", Some("owner-attribution.v1")),
             ("WatchFeed", Some("owner-attribution.v1,feed-filter.v1")),
             (

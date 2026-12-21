@@ -85,10 +85,12 @@ pub async fn run(cli: Cli) -> Result<()> {
         wait: true,
         json,
         ref mailbox,
+        skip_notices,
         ..
     } = command
     {
         let mut wait = crate::mail_wait::MailWait::new(config, dir, caller, limit, mailbox.clone())
+            .skip_notices(skip_notices)
             .report(report_to_stderr);
         print!("{}", format_messages(&wait.next().await?, json)?);
         return Ok(());
@@ -857,7 +859,8 @@ struct MessageJson<'a> {
     original_from: Option<&'a str>,
     /// With `original_from`: it is only the group's home's claim.
     reported: bool,
-    /// A notice the group sent itself: there is no sender to reply to.
+    /// A membership notice, or a notice a Hub group sent itself (with no
+    /// sender to reply to): what `read --wait --skip-notices` skips.
     notice: bool,
     /// The message this one answers: its id here, or `NAMESPACE:MESSAGE_ID`
     /// when this server does not have it. Null otherwise.
@@ -1166,7 +1169,7 @@ pub(crate) fn format_messages(msgs: &[proto::Message], json: bool) -> Result<Str
             timer: m.timer_id,
             original_from: m.original_from.as_deref(),
             reported: m.reported == Some(true),
-            notice: m.group_notice == Some(true),
+            notice: m.is_notice(),
             in_reply_to: m.in_reply_to.as_deref(),
             cc: &m.cc,
             thread_group: m.thread_group.as_deref(),

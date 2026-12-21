@@ -950,12 +950,19 @@ message Message {
   // one message: a client that took one for a turn takes none for the other.
   optional string pair_key = 24;
   optional string pair_digest = 25;
+  // skip-notices.v1, inbox only: a membership notice (an agent joined, left,
+  // was added, removed or retired). A notice warning that a group has no
+  // agent writers left is not one. Absent otherwise and on older servers.
+  optional bool notice = 26;
 }
 
 message WaitRequest {
   optional uint32 limit = 1;
   // Humans only (reply-mailboxes.v1): wait for this mailbox's mail.
   optional string mailbox = 2;
+  // skip-notices.v1: archive notices (Message.notice or group_notice) as
+  // they arrive, without waking for or returning them.
+  bool skip_notices = 3;
 }
 
 message ListAgentsRequest { bool all = 1; }

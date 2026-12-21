@@ -224,6 +224,12 @@ pub enum Command {
         /// Block until at least one unread message arrives, then print it.
         #[arg(long, conflicts_with = "archived")]
         wait: bool,
+        /// With --wait: archive membership notices (an agent joined, left,
+        /// was added, removed or retired) as they arrive, without waking or
+        /// printing them; `read --archived` still shows them. Needs a server
+        /// with skip-notices.v1.
+        #[arg(long, requires = "wait")]
+        skip_notices: bool,
         /// Read this reply mailbox (see `bbs send --mailbox`) instead of
         /// your main inbox.
         #[arg(long, value_name = "ID")]

@@ -231,6 +231,7 @@ fn message(m: db::MessageView, reader: Option<&str>) -> proto::Message {
         reported: (m.original_from.is_some() && m.reported).then_some(true),
         original_from: m.original_from,
         group_notice: m.group_notice.then_some(true),
+        notice: m.notice.then_some(true),
         in_reply_to: m.in_reply_to,
         from_mailbox: m.from_mailbox,
         to_mailbox: m.to_mailbox,
@@ -588,7 +589,7 @@ pub fn retire_agent(
 fn retire(ctx: &Ctx, by: &db::Principal, target: &db::Principal, notice: &str) -> Result<()> {
     for (gid, group) in db::member_groups(ctx.conn, target.id)? {
         let orphaned = departing_writer(ctx, gid, &group, target)?;
-        broadcast(
+        membership_notice(
             ctx,
             by,
             gid,
@@ -596,6 +597,7 @@ fn retire(ctx: &Ctx, by: &db::Principal, target: &db::Principal, notice: &str) -
                 "{notice} Agent {:?} is no longer a member of group @{group}.{orphaned}",
                 target.name
             ),
+            &orphaned,
         )?;
     }
     db::retire_agent(ctx.conn, target.id, &ctx.now_s)?;
@@ -680,6 +682,7 @@ pub fn group_delete(
             &me,
             gid,
             &format!("Human {:?} archived group @{group}.", me.name),
+            false,
         )?;
         db::archive_group(ctx.conn, gid, &ctx.now_s)?;
         Ok(proto::GroupResponse {
@@ -699,7 +702,7 @@ pub fn group_join(
         let gid = require_group(ctx.conn, group)?;
         let joined = db::join_group(ctx.conn, gid, me.id, &ctx.now_s)?;
         if joined {
-            broadcast(
+            membership_notice(
                 ctx,
                 &me,
                 gid,
@@ -712,6 +715,7 @@ pub fn group_join(
                         ""
                     }
                 ),
+                "",
             )?;
             tracing::info!(agent = me.name, group, "joined group");
         }
@@ -735,11 +739,12 @@ pub fn group_leave(
             bail!("you are not in @{group}");
         }
         let orphaned = departing_writer(ctx, gid, group, &me)?;
-        broadcast(
+        membership_notice(
             ctx,
             &me,
             gid,
             &format!("Agent {:?} left group @{group}.{orphaned}", me.name),
+            &orphaned,
         )?;
         db::leave_group(ctx.conn, gid, me.id)?;
         tracing::info!(agent = me.name, group, "left group");
@@ -786,7 +791,7 @@ pub fn group_add(
                 "Human {:?} added agent {:?} to group @{group}{writer}.",
                 me.name, target.name
             );
-            broadcast(ctx, &me, gid, &notice)?;
+            membership_notice(ctx, &me, gid, &notice, "")?;
             tracing::info!(agent = target.name, group, by = me.name, "added to group");
             added.push(target.name);
         }
@@ -819,7 +824,7 @@ pub fn group_remove(
             "Human {:?} removed agent {:?} from group @{group}.{orphaned}",
             me.name, target.name
         );
-        broadcast(ctx, &me, gid, &notice)?;
+        membership_notice(ctx, &me, gid, &notice, &orphaned)?;
         db::leave_group(ctx.conn, gid, target.id)?;
         // Agents join groups themselves, so removal also takes write away.
         db::set_writer(ctx.conn, gid, target.id, false, &ctx.now_s)?;
@@ -874,7 +879,7 @@ pub fn set_group_writer(
                     }
                 )
             };
-            broadcast(ctx, &me, gid, &notice)?;
+            broadcast(ctx, &me, gid, &notice, false)?;
             tracing::info!(
                 agent,
                 group,
@@ -930,13 +935,18 @@ pub fn group_list(conn: &mut Connection, caller: &Caller) -> Result<proto::Group
 /// except `me` and members in focus mode, who don't receive it. Returns
 /// (recipients, recipients visible to `me`, skipped focused members): humans
 /// silently receive every broadcast, so agents only see the agent count.
+/// `notice` marks it as a membership notice.
 fn broadcast(
     ctx: &Ctx,
     me: &db::Principal,
     gid: i64,
     body: &str,
+    notice: bool,
 ) -> Result<(usize, usize, Vec<String>)> {
     let msg = db::insert_message(ctx.conn, me, db::To::Group(gid), body, &ctx.now_s)?;
+    if notice {
+        db::set_message_notice(ctx.conn, msg)?;
+    }
     let mut count = 0;
     let mut visible = 0;
     let focused = db::focused_members(ctx.conn, gid)?;
@@ -959,6 +969,20 @@ fn broadcast(
     }
     let skipped = focused.into_iter().map(|(_, name)| name).collect();
     Ok((count, visible, skipped))
+}
+
+/// [`broadcast`] a membership notice, marked so that `read --wait
+/// --skip-notices` archives it without waking. One carrying the no-writers
+/// warning (`orphaned` non-empty) stays unmarked: that needs attention.
+fn membership_notice(
+    ctx: &Ctx,
+    me: &db::Principal,
+    gid: i64,
+    body: &str,
+    orphaned: &str,
+) -> Result<()> {
+    broadcast(ctx, me, gid, body, orphaned.is_empty())?;
+    Ok(())
 }
 
 /// Refuse mail to or from an agent in focus mode, except between it and its
@@ -1861,7 +1885,7 @@ fn send_as(
             }
         }
         check_focus(ctx, &me, None)?;
-        let (count, visible, skipped) = broadcast(ctx, &me, gid, body)?;
+        let (count, visible, skipped) = broadcast(ctx, &me, gid, body, false)?;
         tracing::info!(
             from = me.name,
             to,
@@ -3829,6 +3853,82 @@ mod tests {
             group_join(&mut conn, agent, req).unwrap();
         }
         (conn, will, agents)
+    }
+
+    /// Add, remove, leave and retirement notices are marked; one that
+    /// leaves a group without agent writers, and other broadcasts, are not.
+    #[test]
+    fn membership_notices_are_marked_unless_a_group_loses_its_writers() {
+        let (mut conn, will, [mateo, zed, _]) = board();
+        // Humans receive every broadcast but their own.
+        let name = "ada".to_string();
+        ensure_human(&mut conn, proto::EnsureHumanRequest { name }).unwrap();
+        let ada = Caller {
+            human: Some("ada".into()),
+            ..Default::default()
+        };
+        let crew = || "crew".to_string();
+        let agents = vec!["Lu".to_string()];
+        group_add(
+            &mut conn,
+            &will,
+            proto::GroupAddRequest {
+                group: crew(),
+                agents,
+            },
+        )
+        .unwrap();
+        let agent = "Lu".to_string();
+        group_remove(
+            &mut conn,
+            &will,
+            proto::GroupRemoveRequest {
+                group: crew(),
+                agent,
+            },
+        )
+        .unwrap();
+        let writer = |agent: &str, grant| proto::SetGroupWriterRequest {
+            group: crew(),
+            agent: agent.into(),
+            grant,
+        };
+        set_group_writer(&mut conn, &will, writer("Zed", true)).unwrap();
+        set_group_writer(&mut conn, &will, writer("Mateo", true)).unwrap();
+        // Zed leaves Mateo as a writer; Mateo then leaves none.
+        group_leave(&mut conn, &zed, proto::GroupRequest { group: crew() }).unwrap();
+        bye(&mut conn, &mateo).unwrap();
+        let mail = read(&mut conn, &ada, proto::ReadRequest::default())
+            .unwrap()
+            .messages;
+        let marks: Vec<(&str, bool)> = mail
+            .iter()
+            .map(|m| (m.body.as_str(), m.notice == Some(true)))
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                ("Human \"will\" added agent \"Lu\" to group @crew.", true),
+                (
+                    "Human \"will\" removed agent \"Lu\" from group @crew.",
+                    true
+                ),
+                (
+                    "Human \"will\" granted write on @crew to agent \"Zed\".",
+                    false
+                ),
+                (
+                    "Human \"will\" granted write on @crew to agent \"Mateo\".",
+                    false
+                ),
+                ("Agent \"Zed\" left group @crew.", true),
+                (
+                    "Agent \"Mateo\" retired. Agent \"Mateo\" is no longer a member of group \
+                     @crew. @crew now has no agent writers.",
+                    false
+                ),
+            ]
+        );
     }
 
     /// Names are unique ignoring case across humans, agents and groups, live

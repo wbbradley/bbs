@@ -59,6 +59,12 @@ impl Message {
         Some(format!("{original} via {}{reported}", self.from_name))
     }
 
+    /// A membership notice, or a notice a remote group sent itself: what
+    /// `read --wait --skip-notices` passes over.
+    pub fn is_notice(&self) -> bool {
+        self.notice == Some(true) || self.group_notice == Some(true)
+    }
+
     /// The direct recipient for board-wide displays, qualified like the sender.
     pub fn qualified_recipient(&self) -> Option<String> {
         let to = self.to_name.as_deref()?;
