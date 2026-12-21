@@ -108,13 +108,19 @@ fn a_handoff_is_claimed_before_it_is_sent_and_settles_once() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = open(&dir);
     assert_eq!(outbound(&store, 1, 1_000), Intake::New);
-    let c = store.claim_outbound("conn-1", 20, seal).unwrap().unwrap();
+    let c = store
+        .claim_outbound("conn-1", true, 20, seal)
+        .unwrap()
+        .unwrap();
     assert_eq!(c.bytes, b"env:bytes 1");
     assert_eq!(
         store.state(Direction::Outbound, c.id).unwrap().unwrap().0,
         "attempted"
     );
-    assert_eq!(store.claim_outbound("conn-1", 20, seal).unwrap(), None);
+    assert_eq!(
+        store.claim_outbound("conn-1", true, 20, seal).unwrap(),
+        None
+    );
     store.mark_sent(Direction::Outbound, c.id, 21).unwrap();
     // Only the stream it was attempted on may answer.
     assert!(
@@ -244,6 +250,61 @@ fn results_the_adapter_settles_itself_are_owed_too() {
     );
 }
 
+/// D138: without the relay's cc.v1, a handoff whose message has cc is
+/// rejected at its claim, each address in its destination refused, and
+/// the next one without cc is claimed.
+#[test]
+fn a_handoff_with_cc_is_refused_toward_a_relay_without_cc() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(&dir);
+    let address = |ns: &str, id: &str| mp::AddressRef {
+        entity: Some(mp::EntityRef {
+            namespace: ns.into(),
+            entity_id: id.into(),
+        }),
+        address_id: "native".into(),
+        ..Default::default()
+    };
+    let m = mp::Message {
+        recipient: Some(address("hub", "ann")),
+        cc: vec![address("lab", "kim"), address("hub", "bo")],
+        ..Default::default()
+    };
+    store
+        .intake_outbound(
+            "bbs-h1",
+            "h1",
+            &origin("m1"),
+            "hub",
+            "hub",
+            &m.encode_to_vec(),
+            100,
+            10,
+        )
+        .unwrap();
+    outbound(&store, 2, 100);
+    let c = store
+        .claim_outbound("conn-1", false, 20, seal)
+        .unwrap()
+        .unwrap();
+    assert_eq!(c.handoff_id, "h2");
+    let owed = store.unreported(0, 20, 10).unwrap();
+    assert_eq!(
+        owed.iter()
+            .map(|o| (o.handoff_id.as_str(), o.state.as_str(), o.reason.as_str()))
+            .collect::<Vec<_>>(),
+        [("bbs-h1", "rejected", "cc_unsupported")]
+    );
+    assert_eq!(
+        owed[0]
+            .refused
+            .iter()
+            .map(|r| r.address.clone().unwrap().entity.unwrap().entity_id)
+            .collect::<Vec<_>>(),
+        ["ann", "bo"]
+    );
+}
+
 #[test]
 fn an_attempted_handoff_is_unknown_after_a_restart_and_never_offered_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -251,7 +312,10 @@ fn an_attempted_handoff_is_unknown_after_a_restart_and_never_offered_again() {
         let mut store = open(&dir);
         outbound(&store, 1, 1_000);
         outbound(&store, 2, 1_000);
-        store.claim_outbound("conn-1", 20, seal).unwrap().unwrap();
+        store
+            .claim_outbound("conn-1", true, 20, seal)
+            .unwrap()
+            .unwrap();
         store
             .intake_inbound(
                 "in-1",
@@ -277,9 +341,15 @@ fn an_attempted_handoff_is_unknown_after_a_restart_and_never_offered_again() {
         "unknown"
     );
     // Only the work known unsent is offered.
-    let c = store.claim_outbound("conn-2", 30, seal).unwrap().unwrap();
+    let c = store
+        .claim_outbound("conn-2", true, 30, seal)
+        .unwrap()
+        .unwrap();
     assert_eq!(c.handoff_id, "h2");
-    assert_eq!(store.claim_outbound("conn-2", 30, seal).unwrap(), None);
+    assert_eq!(
+        store.claim_outbound("conn-2", true, 30, seal).unwrap(),
+        None
+    );
     assert_eq!(store.claim_inbound(30).unwrap(), None);
     // An unknown import is offered to BBS again when BBS reconnects (BBS
     // answers already known if it has it); an unknown outbound send never.
@@ -298,11 +368,14 @@ fn only_a_claim_that_never_left_returns_to_pending() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = open(&dir);
     outbound(&store, 1, 1_000);
-    let c = store.claim_outbound("conn-1", 20, seal).unwrap().unwrap();
+    let c = store
+        .claim_outbound("conn-1", true, 20, seal)
+        .unwrap()
+        .unwrap();
     store.requeue(Direction::Outbound, c.id, 21).unwrap();
     // Offered again with the envelope signed at the first claim.
     let again = store
-        .claim_outbound("conn-2", 22, |_| b"resigned".to_vec())
+        .claim_outbound("conn-2", true, 22, |_| b"resigned".to_vec())
         .unwrap()
         .unwrap();
     assert_eq!(again.bytes, c.bytes);
@@ -439,7 +512,10 @@ fn pending_work_past_its_deadline_is_rejected_as_expired() {
     outbound(&store, 1, 50);
     outbound(&store, 2, 1_000);
     // Expired work is never claimed.
-    let c = store.claim_outbound("conn-1", 60, seal).unwrap().unwrap();
+    let c = store
+        .claim_outbound("conn-1", true, 60, seal)
+        .unwrap()
+        .unwrap();
     assert_eq!(c.handoff_id, "h2");
     assert_eq!(store.expire(Direction::Outbound, 60).unwrap(), vec![1]);
     assert_eq!(
@@ -563,7 +639,10 @@ fn sent_work_lapses_and_settled_work_is_purged() {
     let mut store = open(&dir);
     outbound(&store, 1, 100);
     outbound(&store, 2, 1_000);
-    let c = store.claim_outbound("conn-1", 20, seal).unwrap().unwrap();
+    let c = store
+        .claim_outbound("conn-1", true, 20, seal)
+        .unwrap()
+        .unwrap();
     store.mark_sent(Direction::Outbound, c.id, 21).unwrap();
     assert_eq!(store.lapse(Direction::Outbound, 99).unwrap(), 0);
     assert_eq!(store.lapse(Direction::Outbound, 100).unwrap(), 1);
@@ -741,7 +820,10 @@ fn a_duplicate_waits_for_its_original_result() {
     let mut store = open(&dir);
     // Outbound: h1 is sent; bbs-dup is the same message.
     outbound(&store, 1, 1_000);
-    let c = store.claim_outbound("conn-1", 20, seal).unwrap().unwrap();
+    let c = store
+        .claim_outbound("conn-1", true, 20, seal)
+        .unwrap()
+        .unwrap();
     store.mark_sent(Direction::Outbound, c.id, 21).unwrap();
     let dup = |store: &Store, bbs_handoff: &str| {
         store

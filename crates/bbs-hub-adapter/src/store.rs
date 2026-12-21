@@ -207,6 +207,23 @@ WHEN OLD.state IN ('received', 'rejected')
 BEGIN SELECT RAISE(ABORT, 'an import never changes once settled, and is re-offered only from pending'); END;
 "#;
 
+/// Why a handoff with cc was never sent (D138).
+const RELAY_CC_UNSUPPORTED: &str = "the relay does not support cc (cc.v1)";
+
+/// The refusals for a message with cc toward a hop without cc.v1: each
+/// address it names in `destination`. None when it has no cc.
+fn cc_refusals(message: &[u8], destination: &str) -> Option<Vec<mp::AddressRefusal>> {
+    let m = <mp::Message as prost::Message>::decode(message).ok()?;
+    if m.cc.is_empty() {
+        return None;
+    }
+    Some(bbs_core::cc::refusals(
+        &bbs_core::cc::named(&m, destination),
+        crate::verify::CC_UNSUPPORTED,
+        RELAY_CC_UNSUPPORTED,
+    ))
+}
+
 /// The schema version. A store at schema 3 is migrated; older ones, from
 /// development builds, are not: the operator deletes them.
 const VERSION: i64 = 4;
@@ -1070,26 +1087,60 @@ impl Store {
     /// `connection`: mark it attempted, and commit, before the caller queues
     /// it. Its envelope is signed by `seal` at the first claim and kept
     /// (D114): a claim returned to pending is offered again unchanged.
+    /// D138: without the relay's cc.v1 (`cc` false), a handoff whose
+    /// message has cc is never sent: it is rejected `cc_unsupported`
+    /// instead, refusing each address it carries to its destination.
     pub fn claim_outbound(
         &mut self,
         connection: &str,
+        cc: bool,
         now: i64,
         seal: impl FnOnce(&[u8]) -> Vec<u8>,
     ) -> Result<Option<Claimed>> {
         let tx = self.conn.transaction()?;
-        type Row = (i64, String, Vec<u8>, Option<Vec<u8>>, String);
-        let row: Option<Row> = tx
-            .query_row(
-                "SELECT id, handoff_id, message, envelope,
-                     CASE WHEN destination = recipient_namespace THEN '' ELSE destination END
-                 FROM outbound
-                 WHERE state = 'pending' AND expires_at > ?1 ORDER BY id LIMIT 1",
-                [now],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )
-            .optional()?;
-        let Some((id, handoff_id, message, envelope, destination)) = row else {
-            return Ok(None);
+        type Row = (i64, String, Vec<u8>, Option<Vec<u8>>, String, String);
+        let (id, handoff_id, message, envelope, destination) = loop {
+            let row: Option<Row> = tx
+                .query_row(
+                    "SELECT id, handoff_id, message, envelope,
+                         CASE WHEN destination = recipient_namespace THEN '' ELSE destination END,
+                         destination
+                     FROM outbound
+                     WHERE state = 'pending' AND expires_at > ?1 ORDER BY id LIMIT 1",
+                    [now],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((id, handoff_id, message, envelope, offered, destination)) = row else {
+                tx.commit()?;
+                return Ok(None);
+            };
+            if !cc && let Some(refused) = cc_refusals(&message, &destination) {
+                tx.execute(
+                    "UPDATE outbound SET state = 'rejected', reason = ?2, detail = ?3,
+                         refused = ?4, updated_at = ?5
+                     WHERE id = ?1",
+                    params![
+                        id,
+                        crate::verify::CC_UNSUPPORTED,
+                        RELAY_CC_UNSUPPORTED,
+                        encode_refused(&refused),
+                        now
+                    ],
+                )?;
+                owe_outbound(&tx, id, now)?;
+                continue;
+            }
+            break (id, handoff_id, message, envelope, offered);
         };
         let envelope = envelope.unwrap_or_else(|| seal(&message));
         tx.execute(

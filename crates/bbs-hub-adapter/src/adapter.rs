@@ -176,9 +176,7 @@ pub(crate) struct Shared {
     /// that stream is published in `bbs`.
     pub bbs_find: AtomicBool,
     /// Whether BBS's latest hello this run listed cc.v1 (D138); None until
-    /// BBS first connects. The relay stream's hello lists cc.v1 only while
-    /// this is Some(true), and its route is registered only once this is
-    /// set; a change makes the relay stream reconnect with a fresh hello.
+    /// BBS first connects. Without it, a transfer with cc is refused.
     pub bbs_cc: watch::Sender<Option<bool>>,
     /// Hub find queries waiting for BBS's answer, by their query ID.
     /// Each with a token, so a waiter that gives up removes only its own.
@@ -888,20 +886,6 @@ impl Adapter {
     #[doc(hidden)]
     pub fn bbs_cc(&self) -> watch::Receiver<Option<bool>> {
         self.shared.bbs_cc.subscribe()
-    }
-
-    /// Wait until the adapter has no stream to BBS: for tests. False if the
-    /// adapter has stopped.
-    #[doc(hidden)]
-    pub fn bbs_gone(
-        &self,
-    ) -> impl Fn() -> std::pin::Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync + 'static
-    {
-        let gone = self.shared.bbs.subscribe();
-        move || {
-            let mut gone = gone.clone();
-            Box::pin(async move { gone.wait_for(Option::is_none).await.is_ok() })
-        }
     }
 
     /// Changes whenever the store may have: for tests, to check a condition

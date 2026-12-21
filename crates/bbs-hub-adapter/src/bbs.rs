@@ -197,7 +197,6 @@ async fn session(shared: &Arc<Shared>, token: &str) -> Result<()> {
         shared
             .bbs_find
             .store(finds, std::sync::atomic::Ordering::Release);
-        // D138: the relay stream follows this, re-helloing on a change.
         shared.bbs_cc.send_if_modified(|c| {
             let changed = *c != Some(cc);
             *c = Some(cc);
@@ -1115,7 +1114,7 @@ mod tests {
         {
             let mut store = s.store();
             let c = store
-                .claim_outbound("conn-1", now_micros(), |m| m.to_vec())
+                .claim_outbound("conn-1", true, now_micros(), |m| m.to_vec())
                 .unwrap()
                 .unwrap();
             assert!(
