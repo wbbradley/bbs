@@ -62,6 +62,18 @@ pub fn valid_entity_id(id: &str) -> bool {
             .all(|part| !part.is_empty() && part.bytes().all(id_byte))
 }
 
+/// An entity path as Hub's federation accepts it (`config.ValidEntityID`):
+/// segments of `[A-Za-z0-9_-]` joined by `/`, at most 128 characters. Depth
+/// limits are each home's own policy; the wire treats IDs as opaque, so a
+/// remote address or reference is checked with this, not
+/// [`valid_entity_id`].
+pub fn valid_wire_entity_id(id: &str) -> bool {
+    id.len() <= MAX_ID
+        && id
+            .split('/')
+            .all(|part| !part.is_empty() && part.bytes().all(id_byte))
+}
+
 fn id_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }

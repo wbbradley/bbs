@@ -196,6 +196,7 @@ async fn incompatible_requests_do_not_touch_state_or_claim_stream_slots() {
         .send(as_human(
             "will",
             proto::SendRequest {
+                cc: Vec::new(),
                 to: agent.name.clone(),
                 body: "unread".into(),
                 control: None,
@@ -528,6 +529,7 @@ async fn serve_round_trip_and_wait_for_mail() {
         .send(as_agent(
             &a.token,
             proto::SendRequest {
+                cc: Vec::new(),
                 to: "nobody".into(),
                 body: "hi".into(),
                 control: None,
@@ -575,6 +577,7 @@ async fn serve_round_trip_and_wait_for_mail() {
         .send(as_agent(
             &a.token,
             proto::SendRequest {
+                cc: Vec::new(),
                 to: b.name.clone(),
                 body: "wake up".into(),
                 control: None,
@@ -718,6 +721,7 @@ async fn watch_feed_snapshots_on_change_for_humans_only() {
         .send(as_human(
             "will",
             proto::SendRequest {
+                cc: Vec::new(),
                 to: a.name.clone(),
                 body: "hello".into(),
                 control: None,
@@ -776,6 +780,7 @@ async fn humans_mark_an_agents_mail_read_and_only_a_change_refreshes_feeds() {
         as_agent(
             &a.token,
             proto::SendRequest {
+                cc: Vec::new(),
                 to: "will".into(),
                 body: body.into(),
                 control: None,
@@ -853,6 +858,7 @@ async fn agent_summaries_stream_what_a_human_has_yet_to_read_or_see() {
     assert_eq!(s[0].last_human_conversation_at, None, "{s:?}");
 
     let dm = proto::SendRequest {
+        cc: Vec::new(),
         to: "will".into(),
         body: "a question".into(),
         control: None,
@@ -898,6 +904,7 @@ async fn agent_summaries_stream_what_a_human_has_yet_to_read_or_see() {
 
     // A human's reply is a newer conversation, and the summary says so live.
     let reply = proto::SendRequest {
+        cc: Vec::new(),
         to: a.name.clone(),
         body: "an answer".into(),
         control: None,
@@ -1118,6 +1125,7 @@ async fn group_deliveries_opt_in_over_the_wire_and_follow_live() {
         .send(as_human(
             "will",
             proto::SendRequest {
+                cc: Vec::new(),
                 to: "@crew".into(),
                 body: "received group text".into(),
                 control: None,
@@ -1279,6 +1287,7 @@ async fn feed_filters_are_advertised_and_applied_server_side() {
             .send(as_human(
                 "will",
                 proto::SendRequest {
+                    cc: Vec::new(),
                     to: a.name.clone(),
                     body: body.into(),
                     control: None,
@@ -1365,6 +1374,7 @@ async fn feed_filters_are_advertised_and_applied_server_side() {
         .send(as_human(
             "will",
             proto::SendRequest {
+                cc: Vec::new(),
                 to: a.name.clone(),
                 body: "four".into(),
                 control: None,
@@ -2230,6 +2240,7 @@ async fn search_is_advertised_and_returns_bounded_hits_over_the_wire() {
         .send(as_human(
             "ada",
             proto::SendRequest {
+                cc: Vec::new(),
                 to: "Recipient".into(),
                 body: body.clone(),
                 control: None,
@@ -2541,6 +2552,7 @@ async fn read_wait_reconnects_after_the_server_goes_away() {
         .send(as_human(
             "will",
             proto::SendRequest {
+                cc: Vec::new(),
                 to: agent.name.clone(),
                 body: "still there?".into(),
                 control: None,

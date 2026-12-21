@@ -3,9 +3,11 @@
 //! and addresses, imported messages and the outbound handoff outbox.
 
 use anyhow::{Result, bail};
+use prost::Message as _;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::entity::NATIVE_ADDRESS;
+use crate::hub_proto::msgproto_v1 as mp;
 
 /// One configured integration, for `bbs admin integration list`.
 #[derive(Debug, PartialEq, Eq)]
@@ -448,6 +450,23 @@ pub fn foreign_address(
     Ok(address)
 }
 
+/// A foreign entity's address `address_id`, recorded on first sight
+/// without a delivery binding: one a message only names, such as a cc
+/// (D138). Returns its `entity_addresses` row.
+pub fn known_address(conn: &Connection, entity: i64, address_id: &str) -> Result<i64> {
+    conn.execute(
+        "INSERT INTO entity_addresses (entity_id, address_id, label, lifecycle, is_default)
+         VALUES (?1, ?2, '', 'active', 0)
+         ON CONFLICT(entity_id, address_id) DO NOTHING",
+        params![entity, address_id],
+    )?;
+    Ok(conn.query_row(
+        "SELECT id FROM entity_addresses WHERE entity_id = ?1 AND address_id = ?2",
+        params![entity, address_id],
+        |r| r.get(0),
+    )?)
+}
+
 /// Record what an integration observed about a foreign entity: its kind,
 /// display name and lifecycle. Observations never touch native entities.
 pub fn observe(
@@ -560,26 +579,30 @@ pub fn insert_delivery(conn: &Connection, message_id: i64, address: i64) -> Resu
 
 // ---- the outbox --------------------------------------------------------------
 
-/// Record pending handoff of `message_id` through `integration`.
+/// Record pending handoff of `message_id` through `integration`, for the
+/// `destination` namespace (D138: one row per destination). Returns the
+/// outbox row.
 pub fn insert_outbox(
     conn: &Connection,
     integration: &str,
     message_id: i64,
+    destination: &str,
     handoff_id: &str,
-) -> Result<()> {
+) -> Result<i64> {
     conn.execute(
-        "INSERT INTO integration_outbox (integration_id, message_id, handoff_id)
-         VALUES (?1, ?2, ?3)",
-        params![integration, message_id, handoff_id],
+        "INSERT INTO integration_outbox (integration_id, message_id, destination, handoff_id)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![integration, message_id, destination, handoff_id],
     )?;
-    Ok(())
+    Ok(conn.last_insert_rowid())
 }
 
 /// The oldest pending handoff for `integration`: its outbox row, handoff ID,
-/// exact message bytes and delivery deadline.
+/// destination namespace, exact message bytes and delivery deadline.
 pub struct Pending {
     pub id: i64,
     pub handoff_id: String,
+    pub destination: String,
     pub encoded: Option<Vec<u8>>,
     pub expires_at: Option<String>,
 }
@@ -587,7 +610,7 @@ pub struct Pending {
 pub fn next_pending(conn: &Connection, integration: &str) -> Result<Option<Pending>> {
     Ok(conn
         .query_row(
-            "SELECT o.id, o.handoff_id, m.encoded_message, m.expires_at
+            "SELECT o.id, o.handoff_id, o.destination, m.encoded_message, m.expires_at
              FROM integration_outbox o JOIN messages m ON m.id = o.message_id
              WHERE o.integration_id = ?1 AND o.state = 'pending'
              ORDER BY o.id LIMIT 1",
@@ -596,8 +619,9 @@ pub fn next_pending(conn: &Connection, integration: &str) -> Result<Option<Pendi
                 Ok(Pending {
                     id: r.get(0)?,
                     handoff_id: r.get(1)?,
-                    encoded: r.get(2)?,
-                    expires_at: r.get(3)?,
+                    destination: r.get(2)?,
+                    encoded: r.get(3)?,
+                    expires_at: r.get(4)?,
                 })
             },
         )
@@ -626,6 +650,34 @@ pub fn set_outbox_state(
     )? > 0)
 }
 
+/// Keep the addresses outbox row `id`'s result refused (D138), as an
+/// encoded `TransferResult` carrying only its refused list.
+pub fn set_outbox_refused(
+    conn: &Connection,
+    id: i64,
+    refused: &[mp::AddressRefusal],
+) -> Result<()> {
+    let bytes = (!refused.is_empty()).then(|| {
+        mp::TransferResult {
+            refused: refused.to_vec(),
+            ..Default::default()
+        }
+        .encode_to_vec()
+    });
+    conn.execute(
+        "UPDATE integration_outbox SET refused = ?2 WHERE id = ?1",
+        params![id, bytes],
+    )?;
+    Ok(())
+}
+
+fn decode_refused(bytes: Option<Vec<u8>>) -> Vec<mp::AddressRefusal> {
+    bytes
+        .and_then(|b| mp::TransferResult::decode(b.as_slice()).ok())
+        .map(|r| r.refused)
+        .unwrap_or_default()
+}
+
 /// The outbox row and state of `integration`'s handoff `handoff_id`.
 pub fn outbox_handoff(
     conn: &Connection,
@@ -642,18 +694,92 @@ pub fn outbox_handoff(
         .optional()?)
 }
 
-/// The state and detail of the handoff of native message `message_id`.
+/// The namespace of native message `message_id`'s recipient.
+const RECIPIENT_NAMESPACE: &str = "(SELECT e.namespace FROM messages m
+    JOIN entity_addresses a ON a.id = m.recipient_address_id
+    JOIN entities e ON e.id = a.entity_id WHERE m.id = o.message_id)";
+
+/// The state and detail of the handoff of native message `message_id` to
+/// its recipient's namespace (D138: the scalar older clients read). A
+/// handoff its destination received while refusing the recipient itself is
+/// `rejected`, with the recipient's reason.
 pub fn outbox_state(
     conn: &Connection,
     message_id: i64,
 ) -> Result<Option<(String, Option<String>)>> {
-    Ok(conn
+    // State, detail, refused, and the message's exact bytes.
+    type Row = (String, Option<String>, Option<Vec<u8>>, Vec<u8>);
+    let row: Option<Row> = conn
         .query_row(
-            "SELECT state, detail FROM integration_outbox WHERE message_id = ?1",
+            &format!(
+                "SELECT o.state, o.detail, o.refused, m.encoded_message
+                 FROM integration_outbox o JOIN messages m ON m.id = o.message_id
+                 WHERE o.message_id = ?1 AND o.destination = {RECIPIENT_NAMESPACE}"
+            ),
             [message_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get::<_, Option<Vec<u8>>>(3)?.unwrap_or_default(),
+                ))
+            },
         )
-        .optional()?)
+        .optional()?;
+    let Some((state, detail, refused, encoded)) = row else {
+        return Ok(None);
+    };
+    let recipient = mp::Message::decode(encoded.as_slice())
+        .ok()
+        .and_then(|m| m.recipient);
+    let mine = decode_refused(refused).into_iter().find(|r| {
+        r.address
+            .as_ref()
+            .zip(recipient.as_ref())
+            .is_some_and(|(a, b)| crate::cc::same_address(a, b))
+    });
+    Ok(Some(match mine {
+        Some(r) if state == "received" => {
+            let detail = if r.detail.is_empty() {
+                r.reason
+            } else {
+                format!("{}: {}", r.reason, r.detail)
+            };
+            ("rejected".to_string(), Some(detail))
+        }
+        _ => (state, detail),
+    }))
+}
+
+/// One destination namespace's handoff of a message (D138).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Destination {
+    pub namespace: String,
+    pub state: String,
+    pub detail: Option<String>,
+    /// The addresses its result refused.
+    pub refused: Vec<mp::AddressRefusal>,
+}
+
+/// Every destination of native message `message_id`'s handoffs: the
+/// recipient's namespace first, then the others by namespace.
+pub fn outbox_destinations(conn: &Connection, message_id: i64) -> Result<Vec<Destination>> {
+    Ok(conn
+        .prepare_cached(&format!(
+            "SELECT o.destination, o.state, o.detail, o.refused FROM integration_outbox o
+             WHERE o.message_id = ?1
+             ORDER BY o.destination != {RECIPIENT_NAMESPACE}, o.destination"
+        ))?
+        .query_map([message_id], |r| {
+            Ok(Destination {
+                namespace: r.get(0)?,
+                state: r.get(1)?,
+                detail: r.get(2)?,
+                refused: decode_refused(r.get(3)?),
+            })
+        })?
+        .collect::<Result<_, _>>()?)
 }
 
 /// Handoffs in `state` whose message's deadline is at or before `now`.
@@ -668,7 +794,9 @@ pub fn expired(conn: &Connection, state: &str, now: &str) -> Result<Vec<i64>> {
 }
 
 /// What a delivery notice for outbox row `id` needs: the message's native
-/// ID, sender address, origin ID, send time and remote recipient's reference.
+/// ID, sender address, origin ID, send time and remote recipient's
+/// reference, and the row's destination with the message's exact bytes,
+/// which name the addresses there.
 pub struct Failed {
     pub message: i64,
     pub sender_address: i64,
@@ -676,13 +804,16 @@ pub struct Failed {
     pub origin_message_id: String,
     pub created_at: String,
     pub recipient: String,
+    pub recipient_namespace: String,
+    pub destination: String,
+    pub encoded: Option<Vec<u8>>,
 }
 
 pub fn failed(conn: &Connection, id: i64) -> Result<Failed> {
     Ok(conn.query_row(
         &format!(
             "SELECT m.id, m.sender_address_id, m.origin_namespace, m.origin_message_id,
-                    m.created_at, {}
+                    m.created_at, {}, xe.namespace, o.destination, m.encoded_message
              FROM integration_outbox o JOIN messages m ON m.id = o.message_id
              JOIN entity_addresses xa ON xa.id = m.recipient_address_id
              JOIN entities xe ON xe.id = xa.entity_id
@@ -698,6 +829,9 @@ pub fn failed(conn: &Connection, id: i64) -> Result<Failed> {
                 origin_message_id: r.get(3)?,
                 created_at: r.get(4)?,
                 recipient: r.get(5)?,
+                recipient_namespace: r.get(6)?,
+                destination: r.get(7)?,
+                encoded: r.get(8)?,
             })
         },
     )?)

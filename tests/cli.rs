@@ -476,13 +476,13 @@ fn version_reports_identity_without_side_effects() {
             );
             assert_eq!(report["protocol"]["epoch"], 3);
             assert!(report["protocol"]["capabilities"].as_array().unwrap().len() >= 4);
-            assert_eq!(report["schema_version"], 38);
+            assert_eq!(report["schema_version"], 39);
             assert_eq!(report["config_format"], 4);
             assert!(!report["target"].as_str().unwrap().is_empty());
         } else {
             assert!(stdout.starts_with(&format!("bbs {} (", env!("CARGO_PKG_VERSION"))));
             assert!(stdout.contains("\nprotocol bbs.v2, epoch 3: "), "{stdout}");
-            assert!(stdout.contains("\nschema 38, "), "{stdout}");
+            assert!(stdout.contains("\nschema 39, "), "{stdout}");
         }
     }
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
@@ -1181,6 +1181,33 @@ fn humans_and_agents_message_each_other(mode: Mode) {
     let out = bbs.read(&["--token", &ta, "read"]);
     assert!(out.contains("from will (human)"), "{out}");
     assert!(out.contains("multi\nline\n"), "{out}");
+}
+
+fn cc_reaches_each_address_with_the_list_shown(mode: Mode) {
+    let bbs = Bbs::with_mode("cc", mode);
+    bbs.ok(&["human", "add", "alice"]);
+    bbs.ok(&["group", "register", "acme"]);
+    let (a, ta) = bbs.register();
+    bbs.ok(&["send", "--to", &a, "--cc", "alice", "status?"]);
+    let line = format!("from will (human) to {a} cc alice:\nstatus?");
+    let out = bbs.read(&["--token", &ta, "read"]);
+    assert!(out.contains(&line), "{out}");
+    let out = bbs.read(&["--as", "alice", "read"]);
+    assert!(out.contains(&line), "{out}");
+    let json = bbs.ok(&[
+        "--as",
+        "alice",
+        "read",
+        "--archived",
+        "--since",
+        "1h",
+        "--json",
+    ]);
+    assert!(json.contains(r#""cc":["alice"]"#), "{json}");
+    // A group is never cc'd, and the whole send is refused.
+    let err = bbs.err(&["send", "--to", &a, "--cc", "@acme", "x"]);
+    assert!(err.contains("cc_group"), "{err}");
+    assert_eq!(bbs.read(&["--token", &ta, "read"]), "");
 }
 
 fn broadcast_reaches_members_and_humans(mode: Mode) {
@@ -5827,6 +5854,7 @@ both_modes!(
     init_is_idempotent,
     direct_messages_within_group,
     humans_and_agents_message_each_other,
+    cc_reaches_each_address_with_the_list_shown,
     replies_answer_the_sender_by_message_id,
     broadcast_reaches_members_and_humans,
     bye_retires_token_and_name,

@@ -175,6 +175,9 @@ pub(crate) struct Shared {
     /// Whether BBS's hello on its current stream listed find.v1. Set before
     /// that stream is published in `bbs`.
     pub bbs_find: AtomicBool,
+    /// Whether BBS's latest hello this run listed cc.v1 (D138); None until
+    /// BBS first connects. Without it, a transfer with cc is refused.
+    pub bbs_cc: watch::Sender<Option<bool>>,
     /// Hub find queries waiting for BBS's answer, by their query ID.
     /// Each with a token, so a waiter that gives up removes only its own.
     pub finds: Mutex<HashMap<String, (u64, oneshot::Sender<Found>)>>,
@@ -688,6 +691,7 @@ pub(crate) fn handoff_result(o: &Outcome) -> pb::HandoffResult {
         disposition: disposition as i32,
         reason,
         detail,
+        refused: if known { Vec::new() } else { o.refused.clone() },
     }
 }
 
@@ -718,6 +722,7 @@ pub(crate) fn transfer_result(o: &Outcome) -> mp::TransferResult {
         disposition: disposition as i32,
         error_code,
         detail,
+        refused: if known { Vec::new() } else { o.refused.clone() },
     }
 }
 
@@ -758,6 +763,7 @@ impl Adapter {
                 dropped: std::sync::atomic::AtomicU64::new(0),
                 directory: Mutex::new(HashMap::new()),
                 bbs_find: AtomicBool::new(false),
+                bbs_cc: watch::Sender::new(None),
                 finds: Mutex::new(HashMap::new()),
                 remote: Mutex::new(HashMap::new()),
                 enrolled: watch::Sender::new(None),
@@ -873,6 +879,13 @@ impl Adapter {
             let mut ready = ready.clone();
             Box::pin(async move { ready.wait_for(Option::is_some).await.is_ok() })
         }
+    }
+
+    /// BBS's latest hello this run: whether it listed cc.v1, None before
+    /// the first (D138). For tests.
+    #[doc(hidden)]
+    pub fn bbs_cc(&self) -> watch::Receiver<Option<bool>> {
+        self.shared.bbs_cc.subscribe()
     }
 
     /// Changes whenever the store may have: for tests, to check a condition

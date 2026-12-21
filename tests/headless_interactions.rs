@@ -84,6 +84,7 @@ impl Rig {
         self.client()
             .await
             .send(req(proto::SendRequest {
+                cc: Vec::new(),
                 to: "InputTest".into(),
                 body: body.into(),
                 control: control.map(Into::into),

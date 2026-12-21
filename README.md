@@ -50,6 +50,7 @@ bbs focus <agent> [--off]                       # owning human only; see Focus m
 bbs send --to <name|@group> [<body> | -]        # stdin if omitted or "-"; 64 KiB max
 bbs send --to <agent> --mailbox <new|ID> [<body> | -]   # humans: from a reply mailbox
 bbs send --to <name|@group> --request-key KEY [<body> | -]   # safe to retry: sent once per key
+bbs send --to <name> --cc <name> [--cc ...] [<body> | -]   # also to up to 10 others, by name or id:; not groups
 bbs reply [--mailbox ID] <message-id> [<body> | -]      # answer a message's sender; see Hub integration
 bbs read [--limit N] [--wait] [--json] [--mailbox ID]   # print unread, oldest first, and archive
 bbs read --archived [--since <rfc3339|2h|7d>] [--limit N] [--json]   # read-only history
@@ -1176,8 +1177,9 @@ older binaries refuse them. Releases after 0.42.1 move it on to schema 35,
 which keeps tool call results beside activity, releases after 0.43.0 to
 schema 36, which keeps each human's "Later" queue, and releases after 0.44.0
 to schema 37, which keeps request keys for `Send`, and releases after 0.54.0
-to schema 38, which keeps each human's client-notice setting; older binaries
-refuse them.
+to schema 38, which keeps each human's client-notice setting, and releases
+after 0.55.0 to schema 39, which keeps each message's cc and one integration
+handoff per destination namespace; older binaries refuse them.
 
 Version 0.25.0 moves to the Hub entity/address model (schema 27)
 and protocol epoch 3. It creates new databases at schema 27 but never

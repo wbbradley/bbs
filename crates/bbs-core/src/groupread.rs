@@ -402,6 +402,14 @@ fn check_history(
     if h.records.len() > page_size(q.page_size) {
         return Err("more records than page_size".into());
     }
+    // A home that ignores message answers a page instead of the one record.
+    if let Some(m) = &q.message
+        && (h.records.len() > 1
+            || more
+            || h.records.len() == 1 && h.records[0].id.as_ref() != Some(m))
+    {
+        return Err("answer to a message lookup is not just that record".into());
+    }
     if h.records.is_empty() && more {
         return Err(EMPTY_PAGE.into());
     }
@@ -435,6 +443,13 @@ fn check_history(
             return Err("original sender's address or run ID is invalid".into());
         }
         check_thread(q.group.as_ref(), r)?;
+        crate::cc::check_list("cc", &r.cc, &[Some(s)])?;
+        if r.cc
+            .iter()
+            .any(|a| a.entity.is_some() && a.entity == q.group)
+        {
+            return Err("cc names the group".into());
+        }
     }
     Ok(())
 }

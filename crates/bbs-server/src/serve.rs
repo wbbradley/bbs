@@ -1378,7 +1378,12 @@ impl Bbs for Server {
         &self,
         req: Request<proto::SendRequest>,
     ) -> Result<Response<proto::SendResponse>, Status> {
-        self.unary("send", req, Effect::Write, service::send).await
+        // D138: whether each connected adapter supports cc, as of now.
+        let adapters = integration::adapter_cc(&self.0);
+        self.unary("send", req, Effect::Write, move |c, caller, req| {
+            service::send_through(c, caller, req, Some(&adapters))
+        })
+        .await
     }
 
     async fn auto_reply(
@@ -3421,6 +3426,7 @@ mod tests {
                     &mut conn,
                     &mateo,
                     proto::SendRequest {
+                        cc: Vec::new(),
                         to: "will".into(),
                         body: format!("mail {n}"),
                         control: None,

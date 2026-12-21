@@ -530,6 +530,7 @@ pub async fn serve(
                     id,
                     result: backend
                         .send(proto::SendRequest {
+                            cc: Vec::new(),
                             to: agent.clone(),
                             body: value,
                             control: Some(proto::Control::SetEffort as i32),
@@ -3008,6 +3009,7 @@ mod tests {
             .send(Request::Send {
                 id: 1,
                 req: proto::SendRequest {
+                    cc: Vec::new(),
                     to: "Mateo".into(),
                     body: "hi".into(),
                     control: None,
@@ -3109,6 +3111,7 @@ mod tests {
             conn,
             from,
             proto::SendRequest {
+                cc: Vec::new(),
                 to: "ada".into(),
                 body: body.into(),
                 control: None,

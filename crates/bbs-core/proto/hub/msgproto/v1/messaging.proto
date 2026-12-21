@@ -109,6 +109,15 @@ enum MessageKind {
   MESSAGE_KIND_DELIVERY_ERROR = 2;
 }
 
+// One address of a transfer that its destination refused while admitting
+// others (D138). The reason is a code as in TransferResult.error_code, for
+// example cc_group or recipient_closed. Details are diagnostic only.
+message AddressRefusal {
+  AddressRef address = 1;
+  string reason = 2;
+  string detail = 3;
+}
+
 message DeliveryError {
   MessageRef failed_message = 1;
   // Stable machine-readable code, e.g. recipient_closed, expired,
@@ -142,6 +151,10 @@ message Message {
   GroupCopy group_copy = 12;
   // Present only on a follow-up. Roots and their member copies are flat.
   ThreadRef thread = 13;
+  // Other addresses that receive this same message (D138). At most 10,
+  // distinct, none equal to sender or recipient, never a group. Each is
+  // delivered by the sender's home; member copies carry none.
+  repeated AddressRef cc = 14;
 }
 
 // The canonical identity of a single-level group thread (D133). Root is the
@@ -154,6 +167,8 @@ message ThreadRef {
 message GroupCopy {
   MessageRef original = 1;
   AddressRef original_sender = 2;
+  // The original's cc (D138), for display, reply-all and find. Same bounds.
+  repeated AddressRef original_cc = 3;
 }
 
 // Exact serialized Message bytes, decoded using the shared schema and kept
@@ -208,8 +223,8 @@ message FindQuery {
   // not searched.
   // An encoded FindQuery is at most 12 KiB.
   repeated string terms = 4;
-  // Match a record's author or recipient. A top-level entity includes those
-  // below it. Empty: all. At most 16.
+  // Match a record's author, recipient or cc (D138). A top-level entity
+  // includes those below it. Empty: all. At most 16.
   repeated EntityRef participants = 5;
   // Inclusive. Absent: the home's default window before until (or now).
   optional int64 since_unix_micros = 6;
@@ -271,6 +286,9 @@ message FindRecord {
   // The group a copy came through (D127). author is then the original
   // sender, and a participants filter matches either.
   FindParticipant via = 10;
+  // The message's cc (D138), or GroupCopy.original_cc on a copy. A
+  // participants filter matches these too. Bounded as author's.
+  repeated FindParticipant cc = 11;
 }
 
 message FindHit {
@@ -381,6 +399,9 @@ message GroupHistoryQuery {
   EntityRef group = 1; // In the GroupQuery's namespace.
   uint32 page_size = 2; // 0: 10. At most 50.
   bytes page_token = 3; // As GroupInfoQuery's.
+  // Set: just this record, or none, ignoring page_size and page_token
+  // (D138).
+  MessageRef message = 4;
 }
 
 // A member of a group, a holder of a write grant on it, or both.
@@ -431,6 +452,7 @@ message GroupHistoryRecord {
   // empty but the record may not be a root (D133). A reader shows it flat,
   // with no reply-in-thread action, as it does a notice.
   bool thread_unknown = 8;
+  repeated AddressRef cc = 9; // The original's cc (D138).
 }
 
 message GroupHistory {

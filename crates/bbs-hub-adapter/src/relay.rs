@@ -173,6 +173,8 @@ struct Session {
     find: AtomicBool,
     /// Whether the relay's hello listed group-read.v1.
     group: AtomicBool,
+    /// Whether the relay's hello listed cc.v1 (D138).
+    cc: AtomicBool,
 }
 
 async fn session(shared: &Arc<Shared>) -> Result<()> {
@@ -194,9 +196,12 @@ async fn session(shared: &Arc<Shared>) -> Result<()> {
         connection_id: connection.clone(),
         build: crate::build(),
         serves_relay: false,
+        // D138: cc.v1 always; a transfer with cc while BBS lacks it is
+        // refused on its own (on_transfer).
         capabilities: vec![
             find::CAPABILITY.to_string(),
             groupread::CAPABILITY.to_string(),
+            bbs_core::cc::CAPABILITY.to_string(),
         ],
     })));
     let mut grpc = tonic::client::Grpc::new(channel)
@@ -222,6 +227,7 @@ async fn session(shared: &Arc<Shared>) -> Result<()> {
         refreshing: Mutex::new(HashMap::new()),
         find: AtomicBool::new(false),
         group: AtomicBool::new(false),
+        cc: AtomicBool::new(false),
     });
     let result = s.clone().serve(&mut inbound).await;
     shared.relay.send_if_modified(|relay| {
@@ -337,11 +343,17 @@ impl Session {
             .iter()
             .any(|c| c == groupread::CAPABILITY);
         self.group.store(groups, Ordering::Release);
+        let cc = hello
+            .capabilities
+            .iter()
+            .any(|c| c == bbs_core::cc::CAPABILITY);
+        self.cc.store(cc, Ordering::Release);
         tracing::info!(
             relay = hello.installation_id,
             build = hello.build,
             find = finds,
             group_read = groups,
+            cc,
             "relay connected"
         );
         // Heartbeats run as their own task: dispatch does synchronous store
@@ -655,12 +667,12 @@ impl Session {
             let Some(permit) = self.tx.reserve().await else {
                 return Ok(());
             };
-            let claimed =
-                shared
-                    .store()
-                    .claim_outbound(&self.connection, now_micros(), |message| {
-                        seal(shared, message)
-                    });
+            let claimed = shared.store().claim_outbound(
+                &self.connection,
+                self.cc.load(Ordering::Acquire),
+                now_micros(),
+                |message| seal(shared, message),
+            );
             let claimed = claimed?;
             let Some(c) = claimed else {
                 drop(permit);
@@ -671,7 +683,7 @@ impl Session {
                 continue;
             };
             let item = Item {
-                frame: wire::transfer_frame(&c.handoff_id, &c.bytes),
+                frame: wire::transfer_frame(&c.handoff_id, &c.bytes, &c.destination),
                 claim: Some(Claim::Handoff(Direction::Outbound, c.id)),
             };
             if permit.send(item).is_err() {
@@ -848,6 +860,7 @@ impl Session {
                 disposition: disposition as i32,
                 error_code: code_.to_string(),
                 detail: bounded(detail, 1024),
+                refused: Vec::new(),
             }));
         };
         let reject = |r: verify::Reason| {
@@ -879,23 +892,61 @@ impl Session {
                 format!("messages from {ours} originate only at its home"),
             ));
         }
+        // D138: the transfer is for its destination; empty is the
+        // recipient's namespace. It must be ours and name someone here.
         let to = m
             .recipient
             .as_ref()
             .and_then(|r| r.entity.as_ref())
             .map(|e| e.namespace.clone())
             .unwrap_or_default();
-        if to != *ours {
+        let destination = if t.destination.is_empty() {
+            to.clone()
+        } else {
+            t.destination.clone()
+        };
+        if destination != *ours {
             return reject(reason(
                 verify::NOT_AUTHORIZED,
-                format!("this home does not relay to {to}"),
+                format!("this home does not relay to {destination}"),
             ));
         }
+        let named = bbs_core::cc::named(m, ours);
+        if named.is_empty() {
+            return reject(reason(
+                verify::NOT_AUTHORIZED,
+                format!("the message names no address in {ours}"),
+            ));
+        }
+        // A connected BBS without cc.v1 never sees cc: refused here, each
+        // address named.
+        if !m.cc.is_empty() && *shared.bbs_cc.borrow() == Some(false) {
+            let detail = "BBS does not support cc (cc.v1)";
+            tracing::info!(
+                handoff = t.handoff_id,
+                "refused a transfer with cc: {detail}"
+            );
+            self.send(F::TransferResult(mp::TransferResult {
+                handoff_id: t.handoff_id.clone(),
+                disposition: mp::TransferDisposition::Rejected as i32,
+                error_code: verify::CC_UNSUPPORTED.to_string(),
+                detail: detail.to_string(),
+                refused: bbs_core::cc::refusals(&named, verify::CC_UNSUPPORTED, detail),
+            }));
+            return;
+        }
+        // Offered to BBS as it came: empty for the recipient's namespace.
+        let offered = if destination == to {
+            ""
+        } else {
+            destination.as_str()
+        };
         let intake = shared.store().intake_inbound(
             &new_id(),
             &t.handoff_id,
             &self.connection,
             &id,
+            offered,
             &v.bytes,
             &raw,
             m.expires_at_unix_micros.unwrap_or_default(),
@@ -965,6 +1016,7 @@ impl Session {
             state,
             &why,
             &detail,
+            &r.refused,
             now_micros(),
         );
         match recorded {

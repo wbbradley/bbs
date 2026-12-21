@@ -332,10 +332,17 @@ pub fn put_bytes(out: &mut Vec<u8>, num: u32, value: &[u8]) {
 }
 
 /// A `FederationFrame` carrying a `Transfer` of exactly `envelope`'s bytes,
-/// written by hand so encoding cannot alter them.
-pub fn transfer_frame(handoff_id: &str, envelope: &[u8]) -> Vec<u8> {
-    let mut transfer = Vec::with_capacity(handoff_id.len() + envelope.len() + 16);
+/// written by hand so encoding cannot alter them, for `destination` (D138;
+/// empty, and then not written, for the recipient's namespace).
+pub fn transfer_frame(handoff_id: &str, envelope: &[u8], destination: &str) -> Vec<u8> {
+    let mut transfer =
+        Vec::with_capacity(handoff_id.len() + envelope.len() + destination.len() + 16);
     put_bytes(&mut transfer, 1, handoff_id.as_bytes());
+    // Hub's order: its known fields, then the envelope it writes as an
+    // unknown field (fed.transferFrame).
+    if !destination.is_empty() {
+        put_bytes(&mut transfer, 3, destination.as_bytes());
+    }
     put_bytes(&mut transfer, 2, envelope);
     let mut frame = Vec::with_capacity(transfer.len() + 8);
     put_bytes(&mut frame, 6, &transfer);
@@ -557,7 +564,7 @@ mod tests {
             1,
             &mp::SignedRecord::default().encode_to_vec(),
         );
-        let raw = transfer_frame("h1", &envelope);
+        let raw = transfer_frame("h1", &envelope, "");
         let parsed = parse_frame(&raw).unwrap();
         assert_eq!(parsed.envelope.as_deref(), Some(envelope.as_slice()));
         match parsed.frame.payload {

@@ -88,6 +88,7 @@ async fn control(
     let mut backend = Backend::open(&config, dir, caller).await?;
     let r = backend
         .send(proto::SendRequest {
+            cc: Vec::new(),
             to: agent,
             body,
             control: Some(control.into()),

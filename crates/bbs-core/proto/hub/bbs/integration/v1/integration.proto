@@ -18,7 +18,9 @@ message AdapterHello {
   string build = 3;
   // Optional frame families, NAME.vN (D130: "find.v1"). Find frames are
   // never sent to a peer without find.v1: BBS ends the stream on a frame it
-  // does not know.
+  // does not know. D138, cc.v1: the peer handles Message.cc,
+  // MessageOffer.destination and HandoffResult.refused. A message with cc
+  // is never offered to a peer without cc.v1.
   repeated string capabilities = 4;
 }
 
@@ -83,6 +85,10 @@ message MessageOffer {
   // Not a stream-local sequence number. A reconnect does not replay offers.
   string handoff_id = 1;
   msgproto.v1.EncodedMessage message = 2;
+  // D138, as Transfer.destination: the namespace this copy is for. Empty
+  // means the recipient's namespace; set only for a cc'd address's other
+  // namespace. A sender makes one handoff per destination namespace.
+  string destination = 3;
 }
 
 enum HandoffDisposition {
@@ -99,6 +105,10 @@ message HandoffResult {
   HandoffDisposition disposition = 2;
   string reason = 3;
   string detail = 4;
+  // D138, as TransferResult.refused: the addresses named for this
+  // destination that were not delivered, each with its reason. RECEIVED
+  // when any address was admitted, REJECTED when none was.
+  repeated msgproto.v1.AddressRefusal refused = 5;
   // These results are informative receipt/rejection signals, NOT persistence
   // ACKs. Sender completion is successful gRPC Send below; no result is needed
   // before sender responsibility ends. Lost/uncertain results are not replayed.

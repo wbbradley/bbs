@@ -232,8 +232,9 @@ fn format_feed(rows: &[Message]) -> String {
             }
         };
         out.push_str(&format!(
-            "[{}] from {from} to {to} (id {}){}:\n",
+            "[{}] from {from} to {to}{} (id {}){}:\n",
             display_time(&m.created_at),
+            crate::app::cc_marker(m),
             m.id,
             crate::app::reply_marker(m)
         ));

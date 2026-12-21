@@ -23,6 +23,7 @@ const MAX_GROUP_DESCRIPTION_CHARS: usize = 200;
 const ACTIVE_AT_DEBOUNCE: chrono::Duration = chrono::Duration::seconds(60);
 
 mod blockers;
+pub mod cc;
 pub use blockers::{answer_blocker, cancel_blocker, get_blocker, list_blockers, put_blocker};
 mod client_notices;
 pub use client_notices::{client_notices, notify_behind_clients};
@@ -191,9 +192,10 @@ fn principal(p: db::Principal) -> proto::Principal {
 
 /// Direct messages from an inbox carry the reader's name as `to_name`.
 fn message(m: db::MessageView, reader: Option<&str>) -> proto::Message {
-    let to_name = match (&m.to_group, m.to_name) {
-        (None, None) => reader.map(str::to_string),
-        (_, to_name) => to_name,
+    let to_name = match (&m.to_group, m.to_name, m.recipient) {
+        (None, _, Some(recipient)) => Some(recipient),
+        (None, None, None) => reader.map(str::to_string),
+        (_, to_name, _) => to_name,
     };
     proto::Message {
         id: m.id,
@@ -229,6 +231,7 @@ fn message(m: db::MessageView, reader: Option<&str>) -> proto::Message {
         in_reply_to: m.in_reply_to,
         from_mailbox: m.from_mailbox,
         to_mailbox: m.to_mailbox,
+        cc: m.cc,
     }
 }
 
@@ -1676,11 +1679,23 @@ pub fn send(
     caller: &Caller,
     req: proto::SendRequest,
 ) -> Result<proto::SendResponse> {
+    send_through(conn, caller, req, None)
+}
+
+/// [`send`], knowing which integrations are connected and whether their
+/// adapters support cc (D138). Without it every integration counts as not
+/// connected, so remote cc wait as pending.
+pub fn send_through(
+    conn: &mut Connection,
+    caller: &Caller,
+    req: proto::SendRequest,
+    adapters: Option<&cc::AdapterCc>,
+) -> Result<proto::SendResponse> {
     with_ctx(conn, caller, |ctx| {
         let me = ctx.actor()?;
         match req.request_key.as_deref() {
-            None => send_as(ctx, me, &req),
-            Some(key) => send_keyed(ctx, me, key, &req),
+            None => send_as(ctx, me, &req, adapters),
+            Some(key) => send_keyed(ctx, me, key, &req, adapters),
         }
     })
 }
@@ -1697,6 +1712,7 @@ fn send_keyed(
     me: db::Principal,
     key: &str,
     req: &proto::SendRequest,
+    adapters: Option<&cc::AdapterCc>,
 ) -> Result<proto::SendResponse> {
     validate_request_key(key)?;
     let hash = send_request_hash(req);
@@ -1710,7 +1726,7 @@ fn send_keyed(
         response.replayed = true;
         return Ok(response);
     }
-    let response = send_as(ctx, me.clone(), req)?;
+    let response = send_as(ctx, me.clone(), req, adapters)?;
     let encoded = prost::Message::encode_to_vec(&response);
     db::insert_send_key(ctx.conn, &me, key, &hash, &encoded, &ctx.now_s)?;
     Ok(response)
@@ -1740,9 +1756,34 @@ fn send_request_hash(req: &proto::SendRequest) -> Vec<u8> {
     Sha256::digest(prost::Message::encode_to_vec(&unkeyed)).to_vec()
 }
 
-fn send_as(ctx: &Ctx, me: db::Principal, req: &proto::SendRequest) -> Result<proto::SendResponse> {
+fn send_as(
+    ctx: &Ctx,
+    me: db::Principal,
+    req: &proto::SendRequest,
+    adapters: Option<&cc::AdapterCc>,
+) -> Result<proto::SendResponse> {
     let (to, body) = (req.to.as_str(), req.body.as_str());
     validate_body(body)?;
+    // D138: cc go with a direct send by name or id:, or a reply.
+    if !req.cc.is_empty()
+        && (req.control.is_some()
+            || req.new_mailbox
+            || req.mailbox.is_some()
+            || to.starts_with('@')
+            || to.contains('#'))
+    {
+        return Err(integration::InvalidRequest(
+            "cc go only with a direct send to a human or agent, by name or id:, or a reply: \
+             not with a group, a control or a reply mailbox"
+                .into(),
+        )
+        .into());
+    }
+    let resolved = cc::resolve(ctx, &req.cc)?;
+    let cc = cc::Cc {
+        list: &resolved,
+        adapters,
+    };
     let mut run = mailbox_run(&me, req.mailbox.as_deref())?.to_string();
     if req.new_mailbox {
         if !run.is_empty() || req.reply_to.is_some() {
@@ -1764,7 +1805,7 @@ fn send_as(ctx: &Ctx, me: db::Principal, req: &proto::SendRequest) -> Result<pro
             )
             .into());
         }
-        return reply(ctx, (&me, &run), id, body, req.not_to_owner);
+        return reply(ctx, (&me, &run), id, body, req.not_to_owner, &cc);
     }
     if !run.is_empty() && (req.control.is_some() || to.starts_with('@') || to.starts_with("id:")) {
         return Err(integration::InvalidRequest(
@@ -1780,9 +1821,9 @@ fn send_as(ctx: &Ctx, me: db::Principal, req: &proto::SendRequest) -> Result<pro
     if let Some(reference) = to.strip_prefix("id:") {
         let address = entity::parse_remote(reference)?;
         if address.address.entity.namespace == db::namespace(ctx.conn)? {
-            return send_local_id(ctx, &me, reference, &address, body);
+            return send_local_id(ctx, &me, reference, &address, body, &cc);
         }
-        let (id, to) = integration::send_remote(ctx, &me, reference, body, None, None)?;
+        let (id, to) = integration::send_remote(ctx, &me, reference, body, None, None, &cc)?;
         return Ok(proto::SendResponse {
             to,
             recipients: None,
@@ -1847,7 +1888,7 @@ fn send_as(ctx: &Ctx, me: db::Principal, req: &proto::SendRequest) -> Result<pro
     if !run.is_empty() {
         check_mailbox_target(ctx, &target)?;
     }
-    send_direct(ctx, (&me, &run), (target, ""), body, None)
+    send_direct_cc(ctx, (&me, &run), (target, ""), body, None, &cc)
 }
 
 /// An agent's send to a human's existing reply mailbox, `NAME#MAILBOX`: one
@@ -1892,6 +1933,7 @@ fn send_local_id(
     reference: &str,
     address: &entity::RemoteAddress,
     body: &str,
+    cc: &cc::Cc,
 ) -> Result<proto::SendResponse> {
     if address.run.is_some() {
         bail!("id:{reference} names a run, but this installation's addresses have none");
@@ -1915,7 +1957,7 @@ fn send_local_id(
     );
     Ok(proto::SendResponse {
         to,
-        ..send_direct(ctx, (me, ""), (principal, ""), body, None)?
+        ..send_direct_cc(ctx, (me, ""), (principal, ""), body, None, cc)?
     })
 }
 
@@ -1930,6 +1972,7 @@ fn reply(
     id: i64,
     body: &str,
     not_to_owner: bool,
+    cc: &cc::Cc,
 ) -> Result<proto::SendResponse> {
     let source = match db::reply_source(ctx.conn, me, me_run, id)? {
         // Only a notice is delivered to its own sender: a timer the caller
@@ -1956,7 +1999,7 @@ fn reply(
         .into()),
         db::ReplyTarget::Remote(reference) => {
             let reference = reference.strip_prefix("id:").unwrap_or(&reference);
-            let (id, to) = integration::send_remote(ctx, me, reference, body, answers, None)?;
+            let (id, to) = integration::send_remote(ctx, me, reference, body, answers, None, cc)?;
             Ok(proto::SendResponse {
                 to,
                 recipients: None,
@@ -1988,7 +2031,7 @@ fn reply(
             if !me_run.is_empty() {
                 check_mailbox_target(ctx, &target)?;
             }
-            send_direct(ctx, (me, me_run), (target, &target_run), body, answers)
+            send_direct_cc(ctx, (me, me_run), (target, &target_run), body, answers, cc)
         }
     }
 }
@@ -1998,15 +2041,41 @@ fn reply(
 /// mailbox, or `''`.
 fn send_direct(
     ctx: &Ctx,
+    me: (&db::Principal, &str),
+    target: (db::Principal, &str),
+    body: &str,
+    in_reply_to: Option<(&str, &str)>,
+) -> Result<proto::SendResponse> {
+    send_direct_cc(ctx, me, target, body, in_reply_to, &cc::Cc::default())
+}
+
+/// [`send_direct`] with cc (D138): each local cc gets a delivery of the
+/// same message; remote ones are handed to the integration, one handoff
+/// per namespace, with the message's exact common bytes.
+fn send_direct_cc(
+    ctx: &Ctx,
     (me, me_run): (&db::Principal, &str),
     (target, target_run): (db::Principal, &str),
     body: &str,
     in_reply_to: Option<(&str, &str)>,
+    cc: &cc::Cc,
 ) -> Result<proto::SendResponse> {
     if target.kind == me.kind && target.id == me.id {
         bail!("cannot send a message to yourself");
     }
     check_focus(ctx, me, Some(&target))?;
+    let ends = if cc.is_empty() {
+        None
+    } else {
+        if !me_run.is_empty() || !target_run.is_empty() {
+            return Err(
+                integration::InvalidRequest("cc do not go with reply mailboxes".into()).into(),
+            );
+        }
+        let ends = (cc::native_ref(ctx, me)?, cc::native_ref(ctx, &target)?);
+        cc::check(cc, &ends.0, &ends.1)?;
+        Some(ends)
+    };
     let msg = db::insert_message_runs(
         ctx.conn,
         (me, me_run),
@@ -2017,6 +2086,24 @@ fn send_direct(
     )?;
     if let Some((namespace, message_id)) = in_reply_to {
         db::set_message_in_reply_to(ctx.conn, msg, namespace, message_id)?;
+    }
+    if let Some((sender, recipient)) = ends {
+        let local = db::namespace(ctx.conn)?;
+        let remote = cc.list.iter().any(|r| r.local.is_none());
+        let message = if remote {
+            Some(cc::encode_local(
+                ctx,
+                msg,
+                sender,
+                recipient,
+                body,
+                in_reply_to,
+                cc,
+            )?)
+        } else {
+            None
+        };
+        cc::deliver(ctx, me, msg, message.as_ref(), &local, cc)?;
     }
     match (me.kind, target.kind) {
         (db::Kind::Human, db::Kind::Agent) => {
@@ -4114,6 +4201,7 @@ mod tests {
             &mut conn,
             &will,
             proto::SendRequest {
+                cc: Vec::new(),
                 to: "Lu".into(),
                 body: "**ÉQUIPE** a.*%_[]\nnext line".into(),
                 control: None,
@@ -4152,6 +4240,7 @@ mod tests {
             &mut conn,
             &ada,
             proto::SendRequest {
+                cc: Vec::new(),
                 to: "Eve".into(),
                 body: "équipe private".into(),
                 control: None,
@@ -4170,6 +4259,7 @@ mod tests {
             &mut conn,
             &eve,
             proto::SendRequest {
+                cc: Vec::new(),
                 to: "ada".into(),
                 body: "équipe reply".into(),
                 control: None,
@@ -4195,6 +4285,7 @@ mod tests {
             &mut conn,
             &will,
             proto::SendRequest {
+                cc: Vec::new(),
                 to: "@crew".into(),
                 body: "équipe group".into(),
                 control: None,
@@ -4217,6 +4308,7 @@ mod tests {
             &mut conn,
             &will,
             proto::SendRequest {
+                cc: Vec::new(),
                 to: "Lu".into(),
                 body: "équipe control".into(),
                 control: None,
@@ -4447,6 +4539,7 @@ mod tests {
             &mut conn,
             &will,
             proto::SendRequest {
+                cc: Vec::new(),
                 to: "@crew".into(),
                 body: "needle group".into(),
                 control: None,
@@ -4726,6 +4819,7 @@ mod tests {
             &mut conn,
             &will,
             proto::SendRequest {
+                cc: Vec::new(),
                 to: "Mateo".into(),
                 body: "high".into(),
                 control: Some(proto::Control::SetEffort.into()),
@@ -4842,6 +4936,7 @@ mod tests {
                 conn,
                 &will,
                 proto::SendRequest {
+                    cc: Vec::new(),
                     to: "Mateo".into(),
                     body: body.into(),
                     control: Some(proto::Control::SetEffort.into()),
@@ -5007,6 +5102,7 @@ mod tests {
                 conn,
                 &will,
                 proto::SendRequest {
+                    cc: Vec::new(),
                     to: "Mateo".into(),
                     body: body.into(),
                     control: Some(c.into()),
@@ -5162,6 +5258,7 @@ mod tests {
         send(&mut conn, &will, req).unwrap();
         dm(&mut conn, &mateo, "Zed");
         let req = proto::SendRequest {
+            cc: Vec::new(),
             to: "Lu".into(),
             body: "stop".into(),
             control: Some(proto::Control::Cancel.into()),
@@ -6379,6 +6476,7 @@ mod tests {
                 conn,
                 &will,
                 proto::SendRequest {
+                    cc: Vec::new(),
                     to: to.into(),
                     body: body.into(),
                     control: None,
@@ -6588,6 +6686,7 @@ mod tests {
         };
         let try_send = |conn: &mut Connection, from: &Caller, to: &str| {
             let req = proto::SendRequest {
+                cc: Vec::new(),
                 to: to.into(),
                 body: format!("to {to}"),
                 control: None,
@@ -6763,6 +6862,7 @@ mod tests {
         // Lu shares no group with anyone, and needs none to reach a human.
         for (agent, body) in [(&lu, "from lu"), (&mateo, "from mateo")] {
             let req = proto::SendRequest {
+                cc: Vec::new(),
                 to: "will".into(),
                 body: body.into(),
                 control: None,
@@ -6897,6 +6997,7 @@ mod tests {
         assert!(find(&s, "Lu").last_sent_at.is_none());
         assert!(find(&s, "Mateo").last_sent_at.is_some());
         let dm = proto::SendRequest {
+            cc: Vec::new(),
             to: "will".into(),
             body: "a question".into(),
             control: None,
@@ -6908,6 +7009,7 @@ mod tests {
         };
         send(&mut conn, &mateo, dm).unwrap();
         let shout = proto::SendRequest {
+            cc: Vec::new(),
             to: "@crew".into(),
             body: "everyone".into(),
             control: None,
@@ -7014,6 +7116,7 @@ mod tests {
             conn,
             from,
             proto::SendRequest {
+                cc: Vec::new(),
                 to: to.into(),
                 body: body.into(),
                 control: None,

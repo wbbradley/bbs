@@ -977,6 +977,7 @@ impl Thread {
                 Transition::Request(Request::Send {
                     id: send_id,
                     req: SendRequest {
+                        cc: Vec::new(),
                         to: composer.to().to_string(),
                         body,
                         control: None,

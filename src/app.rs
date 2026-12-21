@@ -352,12 +352,14 @@ async fn dispatch(backend: &mut Backend, command: Command) -> Result<String> {
         }
         Command::Send {
             to,
+            cc,
             mailbox,
             request_key,
             body,
         } => {
             let new_mailbox = mailbox.as_deref() == Some("new");
             let req = proto::SendRequest {
+                cc,
                 to,
                 body: read_body(body)?,
                 control: None,
@@ -833,6 +835,9 @@ struct MessageJson<'a> {
     /// The message this one answers: its id here, or `NAMESPACE:MESSAGE_ID`
     /// when this server does not have it. Null otherwise.
     in_reply_to: Option<&'a str>,
+    /// Who else the message was sent to (D138), as `to` shows them.
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    cc: &'a [String],
 }
 
 #[derive(Serialize)]
@@ -982,6 +987,7 @@ pub(crate) fn timer_line(t: &proto::Timer) -> String {
 /// that predates replies ignores `reply_to` and refuses the empty recipient.
 pub(crate) fn reply_request(id: i64, body: String) -> proto::SendRequest {
     proto::SendRequest {
+        cc: Vec::new(),
         to: String::new(),
         body,
         control: None,
@@ -999,6 +1005,15 @@ pub(crate) fn reply_marker(m: &proto::Message) -> String {
         .as_deref()
         .map(|r| format!(" (reply to {r})"))
         .unwrap_or_default()
+}
+
+/// ` cc A, B` for a message sent with cc (D138), else nothing.
+pub(crate) fn cc_marker(m: &proto::Message) -> String {
+    if m.cc.is_empty() {
+        String::new()
+    } else {
+        format!(" cc {}", m.cc.join(", "))
+    }
 }
 
 pub(crate) fn format_messages(msgs: &[proto::Message], json: bool) -> Result<String> {
@@ -1019,6 +1034,7 @@ pub(crate) fn format_messages(msgs: &[proto::Message], json: bool) -> Result<Str
             reported: m.reported == Some(true),
             notice: m.group_notice == Some(true),
             in_reply_to: m.in_reply_to.as_deref(),
+            cc: &m.cc,
         }));
     }
     let mut out = String::new();
@@ -1044,8 +1060,9 @@ pub(crate) fn format_messages(msgs: &[proto::Message], json: bool) -> Result<Str
             .unwrap_or_default();
         writeln!(
             out,
-            "[{}] from {from} to {to} (id {}){}{timer}:",
+            "[{}] from {from} to {to}{} (id {}){}{timer}:",
             display_time(&m.created_at),
+            cc_marker(m),
             m.id,
             reply_marker(m),
         )?;

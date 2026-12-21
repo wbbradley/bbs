@@ -298,6 +298,7 @@ async fn messages_and_directory_round_trip_with_go_hub() {
     );
     let sent = remote
         .send(proto::SendRequest {
+            cc: Vec::new(),
             to: "id:will@hub".into(),
             body: "hello from bbs".into(),
             control: None,

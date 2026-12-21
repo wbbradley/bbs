@@ -69,6 +69,7 @@ impl Board {
             &mut self.conn,
             &self.owner,
             proto::SendRequest {
+                cc: Vec::new(),
                 to: "worker".into(),
                 body: body.into(),
                 control: control.map(Into::into),
@@ -195,6 +196,7 @@ fn cancellation_still_requires_the_owner_while_frozen() {
             &mut b.conn,
             caller,
             proto::SendRequest {
+                cc: Vec::new(),
                 to: "worker".into(),
                 body: "cancel".into(),
                 control: Some(proto::Control::Cancel.into()),

@@ -128,6 +128,7 @@ impl Rig {
             .await
             .unwrap()
             .send(req(proto::SendRequest {
+                cc: Vec::new(),
                 to: "GoalTest".into(),
                 body: body.into(),
                 control: control.map(Into::into),

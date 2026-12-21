@@ -765,6 +765,7 @@ mod tests {
                 &mut conn,
                 &agent,
                 proto::SendRequest {
+                    cc: Vec::new(),
                     to: "will".into(),
                     body: body.into(),
                     control: None,

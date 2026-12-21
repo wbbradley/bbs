@@ -26,6 +26,8 @@ pub const STORAGE_UNAVAILABLE: &str = "storage_unavailable";
 pub const STORAGE_FULL: &str = "storage_full";
 pub const HOME_OFFLINE: &str = "home_offline";
 pub const QUEUE_FULL: &str = "queue_full";
+/// D138: a message with cc toward a peer without cc.v1.
+pub const CC_UNSUPPORTED: &str = "cc_unsupported";
 /// Directory results for a query this installation asked.
 pub const RELAY_UNAVAILABLE: &str = "relay_unavailable";
 pub const DIRECTORY_TIMEOUT: &str = "directory_timeout";
@@ -87,13 +89,7 @@ pub fn valid_namespace(s: &str) -> bool {
 /// segments of `[A-Za-z0-9_-]` joined by `/`, at most 128 characters. Depth
 /// limits are each home's own policy; the wire treats IDs as opaque.
 pub fn valid_entity_id(s: &str) -> bool {
-    s.len() <= 128
-        && s.split('/').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        })
+    bbs_core::entity::valid_wire_entity_id(s)
 }
 
 fn valid_address(a: Option<&mp::AddressRef>) -> bool {
@@ -143,6 +139,12 @@ pub fn check_message(m: &mp::Message) -> Result<(), Reason> {
         && !(valid_namespace(&r.namespace) && valid_id(&r.message_id))
     {
         return Err(reason(INVALID_MESSAGE, "invalid in_reply_to"));
+    }
+    if let Err(e) = bbs_core::cc::check_thread(m) {
+        return Err(reason(INVALID_MESSAGE, format!("thread: {e}")));
+    }
+    if let Err(e) = bbs_core::cc::check_structure(m) {
+        return Err(reason(INVALID_MESSAGE, e));
     }
     Ok(())
 }

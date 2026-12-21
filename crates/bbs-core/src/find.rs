@@ -225,13 +225,105 @@ fn covers(p: &mp::EntityRef, e: &mp::EntityRef) -> bool {
                 .is_some_and(|rest| rest.starts_with('/')))
 }
 
+/// Whether a participants filter matches `r`: its author, recipient, group
+/// (via) or a cc (D138).
 fn involves(r: &mp::FindRecord, ps: &[mp::EntityRef]) -> bool {
     ps.is_empty()
-        || [&r.author, &r.recipient, &r.via].iter().any(|x| {
-            x.as_ref()
-                .and_then(|x| x.entity.as_ref())
-                .is_some_and(|e| ps.iter().any(|p| covers(p, e)))
-        })
+        || [&r.author, &r.recipient, &r.via]
+            .into_iter()
+            .flatten()
+            .chain(&r.cc)
+            .any(|x| {
+                x.entity
+                    .as_ref()
+                    .is_some_and(|e| ps.iter().any(|p| covers(p, e)))
+            })
+}
+
+/// Fill a message record's cc (D138): the message's own, or a copy's
+/// original cc, as `message_cc` keeps them.
+fn fill_cc(conn: &Connection, f: &mut Found) -> Result<()> {
+    if f.record.r#type != MESSAGE_TYPE {
+        return Ok(());
+    }
+    f.record.cc = crate::db::cc::named(conn, f.id)?
+        .into_iter()
+        .map(|c| participant(c.namespace, c.entity_id, &c.label, Some(c.run)))
+        .collect();
+    Ok(())
+}
+
+fn decoded(bytes: Option<Vec<u8>>) -> Option<mp::Message> {
+    mp::Message::decode(bytes?.as_slice()).ok()
+}
+
+/// The native ID of the message `id` pairs with by the full pair rule
+/// (D138 item 4), when this installation keeps both: for a group copy its
+/// original, for an original a matching copy.
+fn partner(conn: &Connection, id: i64) -> Result<Option<i64>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT x.id, m.encoded_message, x.encoded_message, m.group_copy_message_id IS NOT NULL
+         FROM messages m JOIN messages x ON
+           (m.group_copy_message_id IS NOT NULL AND x.origin_namespace = m.group_copy_namespace
+              AND x.origin_message_id = m.group_copy_message_id)
+           OR (m.group_copy_message_id IS NULL AND x.group_copy_namespace = m.origin_namespace
+              AND x.group_copy_message_id = m.origin_message_id)
+         WHERE m.id = ?1 AND x.id != m.id",
+    )?;
+    let rows = stmt
+        .query_map([id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<Vec<u8>>>(1)?,
+                r.get::<_, Option<Vec<u8>>>(2)?,
+                r.get::<_, bool>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (other, mine, theirs, copy) in rows {
+        let (Some(mine), Some(theirs)) = (decoded(mine), decoded(theirs)) else {
+            continue;
+        };
+        let paired = if copy {
+            crate::cc::pair(&theirs, &mine)
+        } else {
+            crate::cc::pair(&mine, &theirs)
+        };
+        if paired {
+            return Ok(Some(other));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether find leaves out message record `f`: a group copy whose
+/// original is kept here, pairs with it, and passes the filter and the
+/// window `[since, until)` too, so the pair shows once, as the original
+/// (D138 item 13).
+fn shown_as_original(
+    conn: &Connection,
+    f: &Found,
+    ps: &[mp::EntityRef],
+    (since, until): (&str, &str),
+) -> Result<bool> {
+    if f.record.r#type != MESSAGE_TYPE || f.record.via.is_none() {
+        return Ok(false);
+    }
+    let Some(original) = partner(conn, f.id)? else {
+        return Ok(false);
+    };
+    let found = conn
+        .query_row(
+            &format!("SELECT {MESSAGE_COLUMNS} {MESSAGE_JOINS} WHERE m.id = ?1"),
+            [original],
+            message_row,
+        )
+        .optional()?;
+    let Some(mut o) = found else {
+        return Ok(false);
+    };
+    fill_cc(conn, &mut o)?;
+    Ok(involves(&o.record, ps) && (since..until).contains(&o.at.as_str()))
 }
 
 // ---- tokens and cursors ------------------------------------------------
@@ -407,6 +499,7 @@ fn message_row(r: &Row) -> rusqlite::Result<Found> {
             recipient: (!copy).then_some(recipient),
             via,
             recorded_at_unix_micros: micros(&at),
+            cc: Vec::new(),
             note: if reply {
                 "reply".to_string()
             } else {
@@ -704,10 +797,18 @@ impl Search {
             if (rows.len() as i64) < BATCH {
                 s.scan.done = true;
             }
-            for f in rows {
+            for mut f in rows {
                 s.scan.at.clone_from(&f.at);
                 s.scan.id = f.id;
-                if !involves(&f.record, &self.participants) {
+                fill_cc(conn, &mut f)?;
+                if !involves(&f.record, &self.participants)
+                    || shown_as_original(
+                        conn,
+                        &f,
+                        &self.participants,
+                        (&self.since_text, &time_text(self.until)),
+                    )?
+                {
                     continue;
                 }
                 if let Some((terms, at)) = self.matcher.find_all(&f.text) {
@@ -941,6 +1042,23 @@ pub fn context(
         let key = |f: &Found| f.record.native_id.parse::<i64>().unwrap_or(0);
         found.sort_by_key(|f| if older { -key(f) } else { key(f) });
         found.truncate(want + 1);
+        Ok(found)
+    };
+    // D138: a message and its paired copy show once, as the record the
+    // cursor names; every message record carries its cc.
+    let (center, skip) = if kind == Kind::Message {
+        let mut center = center;
+        fill_cc(conn, &mut center).map_err(storage)?;
+        (center, partner(conn, c.id).map_err(storage)?)
+    } else {
+        (center, None)
+    };
+    let side = |older: bool, want: usize| -> Result<Vec<Found>, Failure> {
+        let mut found = side(older, want)?;
+        found.retain(|f| Some(f.id) != skip || kind != Kind::Message);
+        for f in &mut found {
+            fill_cc(conn, f).map_err(storage)?;
+        }
         Ok(found)
     };
     let mut olds = side(true, older_n)?;

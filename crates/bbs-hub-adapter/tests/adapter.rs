@@ -150,6 +150,11 @@ impl Bbs {
 
     /// Send as agent `scout`; returns the message's ID.
     async fn send(&self, to: &str, body: &str) -> i64 {
+        self.send_cc(to, &[], body).await
+    }
+
+    /// Send as agent `scout` with cc; returns the message's ID.
+    async fn send_cc(&self, to: &str, cc: &[&str], body: &str) -> i64 {
         let remote = backend::Remote::connect(
             &self.main.to_string(),
             service::Caller {
@@ -161,6 +166,7 @@ impl Bbs {
         .unwrap();
         backend::Backend::Remote(remote)
             .send(proto::SendRequest {
+                cc: cc.iter().map(|c| c.to_string()).collect(),
                 to: to.into(),
                 body: body.into(),
                 control: None,
@@ -230,6 +236,8 @@ struct Relay {
     find: bool,
     /// Whether its hello lists group-read.v1.
     group: bool,
+    /// Whether its hello lists cc.v1.
+    cc: bool,
 }
 
 /// One adapter's stream at the relay.
@@ -263,6 +271,7 @@ impl Relay {
             conns,
             find: false,
             group: false,
+            cc: true,
         }
     }
 
@@ -277,7 +286,6 @@ impl Relay {
         peer
     }
 
-    /// Take the next stream through the hellos.
     async fn open(&mut self) -> Peer {
         let (rx, tx) = timeout(WAIT, self.conns.recv())
             .await
@@ -289,11 +297,15 @@ impl Relay {
             connection_id: "relay-conn".into(),
             build: "fake relay".into(),
             serves_relay: true,
-            capabilities: [(self.find, "find.v1"), (self.group, "group-read.v1")]
-                .into_iter()
-                .filter(|(on, _)| *on)
-                .map(|(_, c)| c.to_string())
-                .collect(),
+            capabilities: [
+                (self.find, "find.v1"),
+                (self.group, "group-read.v1"),
+                (self.cc, "cc.v1"),
+            ]
+            .into_iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, c)| c.to_string())
+            .collect(),
         }))))
         .await
         .unwrap();
@@ -309,7 +321,7 @@ impl Relay {
             (hello.protocol_major, hello.installation_id.as_str()),
             (1, "bbs-1")
         );
-        assert_eq!(hello.capabilities, ["find.v1", "group-read.v1"]);
+        assert_eq!(hello.capabilities, ["find.v1", "group-read.v1", "cc.v1"]);
         peer.hello = hello;
         peer
     }
@@ -320,6 +332,7 @@ fn frame(p: F) -> mp::FederationFrame {
 }
 
 impl Peer {
+    /// Whether the adapter's hello listed cc.v1: BBS's did (D138).
     /// Answer the trust query that opens every stream.
     async fn trust(&mut self) {
         let F::TrustQuery(q) = self.next().await else {
@@ -396,6 +409,7 @@ impl Peer {
     /// frame may come first.
     async fn barrier(&mut self) {
         self.send(F::Transfer(mp::Transfer {
+            destination: String::new(),
             handoff_id: "barrier!".into(),
             envelope: None,
         }))
@@ -412,7 +426,14 @@ impl Peer {
     }
 
     async fn transfer(&self, handoff: &str, envelope: mp::SignedEnvelope) {
+        self.transfer_to(handoff, "", envelope).await;
+    }
+
+    /// A transfer for `destination` (D138; empty is the recipient's
+    /// namespace).
+    async fn transfer_to(&self, handoff: &str, destination: &str, envelope: mp::SignedEnvelope) {
         self.send(F::Transfer(mp::Transfer {
+            destination: destination.into(),
             handoff_id: handoff.into(),
             envelope: Some(envelope),
         }))
@@ -558,6 +579,7 @@ struct Running {
     bbs_ready: BbsReady,
     /// Ping BBS behind what is queued for it, and wait for the pong.
     bbs_sync: BbsReady,
+    bbs_cc: watch::Receiver<Option<bool>>,
     /// Changes whenever the adapter's store may have.
     changes: watch::Receiver<()>,
     /// The enrolled list, and the last one queued for BBS.
@@ -580,6 +602,7 @@ impl Running {
         let ready: Ready = std::sync::Arc::new(adapter.relay_ready());
         let bbs_ready: BbsReady = std::sync::Arc::new(adapter.bbs_ready());
         let bbs_sync: BbsReady = std::sync::Arc::new(adapter.bbs_sync());
+        let bbs_cc = adapter.bbs_cc();
         let changes = adapter.store_changes();
         let enrolled = adapter.enrolled();
         let enrolled_sent = adapter.enrolled_sent();
@@ -598,6 +621,7 @@ impl Running {
             ready,
             bbs_ready,
             bbs_sync,
+            bbs_cc,
             changes,
             enrolled,
             enrolled_sent,
@@ -754,6 +778,7 @@ async fn outbound_sends_are_signed_and_their_results_reach_bbs() {
     }
     let answer = |handoff: &str, disposition: mp::TransferDisposition, code: &str| {
         F::TransferResult(mp::TransferResult {
+            refused: Vec::new(),
             handoff_id: handoff.into(),
             disposition: disposition as i32,
             error_code: code.into(),
@@ -887,6 +912,7 @@ async fn inbound_transfers_are_verified_imported_and_answered() {
     let mut copy = hub_message("msg-6", "will/scout", "to the group");
     copy.sender = address("hub", "release");
     copy.group_copy = Some(mp::GroupCopy {
+        original_cc: Vec::new(),
         original: Some(mp::MessageRef {
             namespace: "hub".into(),
             message_id: "msg-orig".into(),
@@ -986,6 +1012,7 @@ async fn an_attempted_send_is_not_replayed_after_a_restart() {
                     &format!("h{n}"),
                     message.id.as_ref().unwrap(),
                     "hub",
+                    "hub",
                     &message.encode_to_vec(),
                     now_micros() + 3_600_000_000,
                     1,
@@ -993,7 +1020,7 @@ async fn an_attempted_send_is_not_replayed_after_a_restart() {
                 .unwrap();
         }
         let c = store
-            .claim_outbound("old-conn", 2, |m| m.to_vec())
+            .claim_outbound("old-conn", true, 2, |m| m.to_vec())
             .unwrap()
             .unwrap();
         assert_eq!(c.handoff_id, "h1");
@@ -1062,6 +1089,7 @@ async fn imports_lost_with_a_stream_are_offered_again() {
                     &format!("t{n}"),
                     "old-conn",
                     &origin,
+                    "",
                     &bytes,
                     b"env",
                     now_micros() + 3_600_000_000,
@@ -2171,6 +2199,7 @@ fn stored_sends_of(store: &std::path::Path, n: u32, body: usize) {
                 &format!("h{i}"),
                 message.id.as_ref().unwrap(),
                 "hub",
+                "hub",
                 &message.encode_to_vec(),
                 now_micros() + 3_600_000_000,
                 1,
@@ -2237,6 +2266,7 @@ async fn a_relay_that_stops_reading_is_cut_and_untaken_transfers_go_next_time() 
     for i in 0..1200 {
         first
             .send(F::Transfer(mp::Transfer {
+                destination: String::new(),
                 handoff_id: format!("{i}{}", "!".repeat(3000)),
                 envelope: None,
             }))
@@ -3345,7 +3375,7 @@ impl FakeBbs {
         };
         assert_eq!(
             hello.capabilities,
-            ["find.v1", "namespaces.v1", "group-read.v1"]
+            ["find.v1", "namespaces.v1", "group-read.v1", "cc.v1"]
         );
         tx.send(Ok(pb::BbsFrame {
             payload: Some(pb::bbs_frame::Payload::Hello(pb::BbsHello {
@@ -3373,7 +3403,7 @@ async fn the_adapter_sends_an_empty_enrolled_list_after_a_complete_read() {
         settings(bbs_addr, relay.addr, "t", "bbs"),
         &dir.path().join("adapter.db"),
     );
-    let (mut rx, _tx) = FakeBbs::accept(&mut conns, &["find.v1", "namespaces.v1"]).await;
+    let (mut rx, _tx) = FakeBbs::accept(&mut conns, &["find.v1", "namespaces.v1", "cc.v1"]).await;
     // Only BBS's own namespace is trusted: none are enrolled.
     let mut peer = relay.open().await;
     let F::TrustQuery(q) = peer.next().await else {
@@ -3411,7 +3441,7 @@ async fn a_bbs_without_namespaces_v1_hears_no_enrolled_list() {
     let store = dir.path().join("adapter.db");
     let mut relay = Relay::start().await;
     let adapter = Running::start(settings(bbs_addr, relay.addr, "t", "bbs"), &store);
-    let (mut rx, tx) = FakeBbs::accept(&mut conns, &["find.v1"]).await;
+    let (mut rx, tx) = FakeBbs::accept(&mut conns, &["find.v1", "cc.v1"]).await;
     let send = |p: In| {
         let tx = tx.clone();
         async move {
@@ -3556,7 +3586,7 @@ async fn over_4096_enrolled_namespaces_send_over_limit() {
     let (bbs_addr, mut conns) = FakeBbs::start().await;
     let mut relay = Relay::start().await;
     let adapter = Running::start(settings(bbs_addr, relay.addr, "t", "bbs"), &store);
-    let (mut rx, _tx) = FakeBbs::accept(&mut conns, &["find.v1", "namespaces.v1"]).await;
+    let (mut rx, _tx) = FakeBbs::accept(&mut conns, &["find.v1", "namespaces.v1", "cc.v1"]).await;
     // With hub, 4,097 are enrolled after the relay's complete read.
     let peer = relay.accept(&adapter).await;
     loop {
@@ -4044,5 +4074,283 @@ async fn remote_group_reads_time_out_and_are_checked_first() {
         .expect("at once, not at the deadline")
         .unwrap();
     assert_eq!(result.error_code, "relay_unavailable", "{result:?}");
+    adapter.stop().await.unwrap();
+}
+
+// ---- D138: cc -------------------------------------------------------------
+
+/// A message from `will@hub` to `ada@hub`, cc'ing `cc`.
+fn hub_cc_message(id: &str, cc: Vec<mp::AddressRef>, body: &str) -> mp::Message {
+    mp::Message {
+        recipient: address("hub", "ada"),
+        cc,
+        ..hub_message(id, "x", body)
+    }
+}
+
+/// The next offer of an import the adapter makes a fake BBS.
+async fn next_import(rx: &mut Streaming<pb::AdapterFrame>) -> pb::MessageOffer {
+    loop {
+        let f = timeout(WAIT, rx.message())
+            .await
+            .expect("a frame in time")
+            .unwrap()
+            .expect("the stream is open");
+        if let Some(pb::adapter_frame::Payload::Incoming(offer)) = f.payload {
+            return offer;
+        }
+    }
+}
+
+/// The next result the adapter gives a fake BBS for its send.
+async fn next_send_result(rx: &mut Streaming<pb::AdapterFrame>) -> pb::HandoffResult {
+    loop {
+        let f = timeout(WAIT, rx.message())
+            .await
+            .expect("a frame in time")
+            .unwrap()
+            .expect("the stream is open");
+        if let Some(pb::adapter_frame::Payload::OutgoingResult(r)) = f.payload {
+            return r;
+        }
+    }
+}
+
+/// One message with cc leaves BBS once per destination namespace, and
+/// each handoff's result, with the addresses it refused, reaches BBS.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_message_reaches_two_namespaces_through_the_relay() {
+    let mut w = World::new().await;
+    let adapter = w.adapter();
+    let mut peer = w.relay.accept(&adapter).await;
+    let (_vdir, check) = verifier();
+    let message = w
+        .bbs
+        .send_cc("id:will@hub", &["id:kim@lab", "id:lee@lab"], "to two")
+        .await;
+    let mut transfers = std::collections::HashMap::new();
+    for _ in 0..2 {
+        let F::Transfer(t) = peer.next().await else {
+            panic!("a transfer");
+        };
+        let envelope = t.envelope.clone().unwrap().encode_to_vec();
+        let v = verify::envelope(&check, &envelope).expect("the envelope verifies");
+        assert_eq!(v.message.body, b"to two");
+        assert_eq!(v.message.cc.len(), 2);
+        transfers.insert(t.destination.clone(), (t.handoff_id, v.bytes));
+    }
+    // The recipient's namespace is the empty destination; both carry the
+    // same signed bytes.
+    let (hub, lab) = (&transfers[""], &transfers["lab"]);
+    assert_eq!(hub.1, lab.1);
+    peer.send(F::TransferResult(mp::TransferResult {
+        handoff_id: hub.0.clone(),
+        disposition: mp::TransferDisposition::Received as i32,
+        ..Default::default()
+    }))
+    .await;
+    peer.send(F::TransferResult(mp::TransferResult {
+        handoff_id: lab.0.clone(),
+        disposition: mp::TransferDisposition::Received as i32,
+        refused: vec![mp::AddressRefusal {
+            address: address("lab", "lee"),
+            reason: "recipient_unknown".into(),
+            detail: "no such recipient".into(),
+        }],
+        ..Default::default()
+    }))
+    .await;
+    let store = w.store();
+    adapter
+        .until("both results reported to BBS", || {
+            store.counts(Direction::Outbound).unwrap() == vec![("received".to_string(), 2)]
+                && store.owed_reports().unwrap() == 0
+        })
+        .await;
+    adapter.bbs_sync().await;
+    assert_eq!(w.bbs.outbox(message), ("received".to_string(), None));
+    let d = db::integration::outbox_destinations(&w.bbs.db(), message).unwrap();
+    assert_eq!(
+        d.iter()
+            .map(|d| (d.namespace.as_str(), d.state.as_str(), d.refused.len()))
+            .collect::<Vec<_>>(),
+        [("hub", "received", 0), ("lab", "received", 1)]
+    );
+    adapter.stop().await.unwrap();
+}
+
+/// A transfer for BBS's namespace as a cc's destination is imported, each
+/// address admitted or refused on its own; one for another namespace is
+/// refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cc_transfer_reaches_bbs_as_its_destination() {
+    let mut w = World::new().await;
+    let adapter = w.adapter();
+    let mut peer = w.relay.accept(&adapter).await;
+    let m = hub_cc_message(
+        "cc-1",
+        vec![
+            address("bbs", "will/scout").unwrap(),
+            address("bbs", "nobody").unwrap(),
+            // Another home's entity IDs may be any depth.
+            address("lab", "org/team/agent").unwrap(),
+        ],
+        "cc'd",
+    );
+    let bytes = m.encode_to_vec();
+    peer.transfer_to("t1", "bbs", hub_envelope(&bytes)).await;
+    let r = peer.result().await;
+    assert_eq!(
+        r.disposition,
+        mp::TransferDisposition::Received as i32,
+        "{r:?}"
+    );
+    assert_eq!(
+        r.refused
+            .iter()
+            .map(|r| (r.address.clone(), r.reason.as_str()))
+            .collect::<Vec<_>>(),
+        [(address("bbs", "nobody"), "recipient_unknown")]
+    );
+    assert_eq!(w.bbs.imported("cc-1").as_deref(), Some(bytes.as_slice()));
+    // Not this home's destination.
+    let other = hub_cc_message("cc-2", vec![address("bbs", "will").unwrap()], "x");
+    peer.transfer_to("t2", "lab", hub_envelope(&other.encode_to_vec()))
+        .await;
+    let r = peer.result().await;
+    assert_eq!(
+        (r.disposition, r.error_code.as_str()),
+        (
+            mp::TransferDisposition::Rejected as i32,
+            "route_not_authorized"
+        )
+    );
+    adapter.stop().await.unwrap();
+}
+
+/// A relay whose hello lacks cc.v1 is never sent a message with cc: the
+/// adapter rejects it `cc_unsupported` for BBS, each address refused, and
+/// work without cc still goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_without_cc_is_never_sent_cc() {
+    let mut w = World::new().await;
+    w.relay.cc = false;
+    let adapter = w.adapter();
+    let mut peer = w.relay.accept(&adapter).await;
+    let with_cc = w
+        .bbs
+        .send_cc("id:will@hub", &["id:kim@lab"], "with cc")
+        .await;
+    let store = w.store();
+    adapter
+        .until("both handoffs refused and reported", || {
+            store.counts(Direction::Outbound).unwrap() == vec![("rejected".to_string(), 2)]
+                && store.owed_reports().unwrap() == 0
+        })
+        .await;
+    adapter.bbs_sync().await;
+    assert_eq!(w.bbs.outbox(with_cc).0, "rejected");
+    let d = db::integration::outbox_destinations(&w.bbs.db(), with_cc).unwrap();
+    assert_eq!(
+        d.iter()
+            .map(|d| (d.namespace.as_str(), d.refused.len()))
+            .collect::<Vec<_>>(),
+        [("hub", 1), ("lab", 1)]
+    );
+    w.bbs.send("id:will@hub", "plain").await;
+    let F::Transfer(t) = peer.next().await else {
+        panic!("a transfer");
+    };
+    assert_eq!(t.destination, "");
+    adapter.stop().await.unwrap();
+}
+
+/// A BBS without cc.v1 behind an adapter with it: cc is refused both ways
+/// until BBS upgrades, and then passes on the same relay stream.
+#[tokio::test(flavor = "multi_thread")]
+async fn cc_passes_once_bbs_upgrades() {
+    let (bbs_addr, mut conns) = FakeBbs::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut relay = Relay::start().await;
+    let adapter = Running::start(
+        settings(bbs_addr, relay.addr, "t", "bbs"),
+        &dir.path().join("adapter.db"),
+    );
+    let (mut rx, tx) = FakeBbs::accept(&mut conns, &[]).await;
+    let mut peer = relay.accept(&adapter).await;
+    let mut cc = adapter.bbs_cc.clone();
+    timeout(WAIT, cc.wait_for(|c| *c == Some(false)))
+        .await
+        .expect("the adapter reads BBS's hello in time")
+        .expect("the adapter is open");
+    // Inbound: refused at the adapter, each address named.
+    let m = hub_cc_message("cc-1", vec![address("bbs", "will/scout").unwrap()], "early");
+    peer.transfer_to("t1", "bbs", hub_envelope(&m.encode_to_vec()))
+        .await;
+    let r = peer.result().await;
+    assert_eq!(
+        (r.disposition, r.error_code.as_str(), r.refused.len()),
+        (
+            mp::TransferDisposition::Rejected as i32,
+            "cc_unsupported",
+            1
+        )
+    );
+    // Outbound: a BBS that did not list cc.v1 may not send cc.
+    let out = mp::Message {
+        id: Some(mp::MessageRef {
+            namespace: "bbs".into(),
+            message_id: "out-1".into(),
+        }),
+        sender: address("bbs", "will/scout"),
+        recipient: address("hub", "ada"),
+        cc: vec![address("lab", "kim").unwrap()],
+        ..hub_message("x", "x", "out")
+    };
+    tx.send(Ok(pb::BbsFrame {
+        payload: Some(pb::bbs_frame::Payload::Outgoing(pb::MessageOffer {
+            handoff_id: "o1".into(),
+            message: Some(mp::EncodedMessage {
+                format_major: 1,
+                message_bytes: out.encode_to_vec(),
+            }),
+            destination: String::new(),
+        })),
+    }))
+    .await
+    .unwrap();
+    let r = next_send_result(&mut rx).await;
+    assert_eq!(
+        (r.handoff_id.as_str(), r.reason.as_str()),
+        ("o1", "cc_unsupported")
+    );
+
+    // BBS upgrades: its new hello lists cc.v1, and the next cc transfer on
+    // the same relay stream reaches it.
+    drop((rx, tx));
+    let (mut rx, tx) = FakeBbs::accept(&mut conns, &["cc.v1"]).await;
+    timeout(WAIT, cc.wait_for(|c| *c == Some(true)))
+        .await
+        .expect("the adapter reads BBS's new hello in time")
+        .expect("the adapter is open");
+    let m = hub_cc_message("cc-2", vec![address("bbs", "will/scout").unwrap()], "now");
+    peer.transfer_to("t2", "bbs", hub_envelope(&m.encode_to_vec()))
+        .await;
+    let offer = next_import(&mut rx).await;
+    assert_eq!(offer.destination, "bbs");
+    tx.send(Ok(pb::BbsFrame {
+        payload: Some(pb::bbs_frame::Payload::IncomingResult(pb::HandoffResult {
+            handoff_id: offer.handoff_id,
+            disposition: pb::HandoffDisposition::Received as i32,
+            ..Default::default()
+        })),
+    }))
+    .await
+    .unwrap();
+    let r = peer.result().await;
+    assert_eq!(
+        (r.handoff_id.as_str(), r.disposition),
+        ("t2", mp::TransferDisposition::Received as i32)
+    );
     adapter.stop().await.unwrap();
 }
