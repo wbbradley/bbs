@@ -1063,8 +1063,16 @@ pub(crate) async fn reply_planned(
     backend: &mut Backend,
     id: i64,
     body: String,
-    o: ReplyOptions,
+    mut o: ReplyOptions,
 ) -> Result<Replied> {
+    // An agent whose ordinary replies reach its owner never cc's the owner
+    // through reply-all, whatever the original named.
+    if o.not_to_owner
+        && o.all
+        && let Some(owner) = backend.whoami().await?.owner
+    {
+        o.without.push(owner);
+    }
     let plan = backend
         .plan_reply(proto::PlanReplyRequest {
             message_id: id,

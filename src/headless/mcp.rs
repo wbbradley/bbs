@@ -1123,5 +1123,14 @@ mod search_tests {
         .await
         .unwrap_err();
         assert!(err.starts_with("Nothing was sent."), "{err}");
+        // Nor does reply-all cc the owner the original named.
+        assert_eq!(
+            call(
+                tools().auto_owner_reply(),
+                json!({"message_id": both, "body": "re", "all": true})
+            )
+            .await,
+            Ok("Replied to ada.".to_string())
+        );
     }
 }
