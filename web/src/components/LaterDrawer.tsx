@@ -3,7 +3,8 @@ import { rpc } from "../api";
 import { useBoard } from "../store";
 import { loadDraft, saveDraft } from "../util";
 import { MicButton } from "./Dictation";
-import { LATER_LIMIT, LaterItem } from "./LaterItem";
+import { LATER_LIMIT } from "./LaterItem";
+import { LaterList } from "./LaterList";
 
 /**
  * Your "Later" queue for one agent: messages to send it once it is free. Kept
@@ -58,15 +59,12 @@ export function LaterDrawer({ agentId, agent, onClose }: { agentId: number; agen
       <div className="drawer-body later">
         {board.later === null ? (
           <div className="faint">{board.laterError ? `unavailable: ${board.laterError}` : "loading…"}</div>
-        ) : saved.length === 0 ? (
-          <div className="faint">Nothing saved. Write something below to send {agent} when it's free.</div>
         ) : (
-          <ol className="later-list">
-            {saved.map((m) => (
-              <LaterItem key={m.id} message={m} onError={setError} />
-            ))}
-          </ol>
+          saved.length === 0 && (
+            <div className="faint">Nothing saved. Write something below to send {agent} when it's free.</div>
+          )
         )}
+        <LaterList agentId={agentId} onError={setError} />
         <div className="dictate later-add">
           <textarea
             ref={area}

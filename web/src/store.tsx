@@ -52,8 +52,11 @@ interface Board {
   later: LaterMessage[] | null;
   laterError: string | null;
   syncLater: () => void;
-  /** Show an edited saved message at once, as the server stored it. */
-  putLater: (change: { message: LaterMessage; revision: number }) => void;
+  /**
+   * Show an edited saved message at once, as the server stored it; false when
+   * a newer list is shown already.
+   */
+  putLater: (change: { message: LaterMessage; revision: number }) => boolean;
   has: (capability: string) => boolean;
   agent: (name: string) => LiveAgent | undefined;
   refreshAgents: () => void;
@@ -273,15 +276,15 @@ export function BoardProvider({
     }
     laterBusy.current = true;
     try {
-      let retried = false;
       do {
         laterAgain.current = false;
+        const before = laterRevision.current;
         const r = await rpc<{ messages: LaterMessage[]; revision: number }>("list_later", {});
         if (!live.current) return;
-        // Read before an edit already shown here: listed once more, so the
-        // old text never comes back. Once, as a restored server counts lower.
-        if (r.revision < laterRevision.current && !retried) {
-          retried = laterAgain.current = true;
+        // An edit stored meanwhile is newer than this list: list again, so the
+        // old text never comes back. A lower count alone is a restored server.
+        if (laterRevision.current > before && r.revision < laterRevision.current) {
+          laterAgain.current = true;
           continue;
         }
         laterRevision.current = r.revision;
@@ -297,11 +300,17 @@ export function BoardProvider({
 
   const putLater = useCallback(
     ({ message, revision }: { message: LaterMessage; revision: number }) => {
+      // A newer list is already shown, perhaps with newer text.
+      if (revision < laterRevision.current) {
+        syncLater();
+        return false;
+      }
       setLater((old) => old && old.map((m) => (m.id === message.id ? message : m)));
-      const next = laterRevision.current + 1;
-      laterRevision.current = Math.max(laterRevision.current, revision);
       // Past the next revision, something else changed too.
-      if (revision > next) syncLater();
+      const skipped = revision > laterRevision.current + 1;
+      laterRevision.current = revision;
+      if (skipped) syncLater();
+      return true;
     },
     [syncLater],
   );

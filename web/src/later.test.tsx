@@ -241,11 +241,11 @@ describe("editing saved messages", () => {
     await settle();
     expect(s.sent).toEqual([]);
     expect(box("new")).toBeTruthy();
-    expect(screen.getByText("unreachable")).toBeTruthy();
+    expect(screen.getByText(/not saved \(unreachable\)/)).toBeTruthy();
     api.auto.set("update_later", update);
     await pass(LATER_RETRY_MS);
     expect(s.saved[0].body).toBe("new");
-    expect(screen.queryByText("unreachable")).toBeNull();
+    expect(screen.getByText("changes saved")).toBeTruthy();
   });
 
   it("never stores or sends empty text", async () => {
@@ -325,5 +325,91 @@ describe("editing saved messages", () => {
     await page();
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.getByText("(retired)")).toBeTruthy();
+  });
+
+  it("stops saving when the agent retires, and keeps the edit in view", async () => {
+    const s = server([message(1, "old")]);
+    await page();
+    let tries = 0;
+    api.auto.set("update_later", () => {
+      tries++;
+      s.saved[0] = { ...s.saved[0], retired: true };
+      throw new Error("Mateo retired; discard the message instead");
+    });
+    type("old", "new");
+    await pass(LATER_SAVE_MS);
+    await pass(12 * LATER_RETRY_MS);
+    expect(tries).toBe(1);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByText("new")).toBeTruthy();
+    expect(screen.getByText("not saved: Mateo retired")).toBeTruthy();
+  });
+
+  it("keeps each message's own save error, until its text is stored", async () => {
+    const s = server([message(1, "one"), message(2, "two")]);
+    const update = api.auto.get("update_later")!;
+    api.auto.set("update_later", (req) => {
+      if (req.id === 1) throw new Error("unreachable");
+      return update(req);
+    });
+    await page();
+    type("one", "one!");
+    await pass(LATER_SAVE_MS);
+    type("two", "two!");
+    await pass(LATER_SAVE_MS);
+    expect(s.saved[1].body).toBe("two!");
+    expect(screen.getAllByText(/unreachable/)).toHaveLength(1);
+    type("one!", "one");
+    expect(screen.queryByText(/unreachable/)).toBeNull();
+  });
+
+  it("lists again for as long as edits are stored during the listing", async () => {
+    const s = server([message(1, "one")]);
+    await page();
+    const list = api.auto.get("list_later")!;
+    api.auto.delete("list_later");
+    await act(async () => api.stream("summary").push({ agents: [], notes_revision: 0, later_revision: 1 }));
+    let text = "one";
+    for (const next of ["two", "three"]) {
+      const slow = api.take("list_later");
+      const answer = list({});
+      type(text, next);
+      await pass(LATER_SAVE_MS);
+      await act(async () => slow.resolve(answer));
+      expect(box(next)).toBeTruthy();
+      text = next;
+    }
+    await act(async () => api.take("list_later").resolve(list({})));
+    expect(box("three")).toBeTruthy();
+    expect(s.saved[0].body).toBe("three");
+    expect(api.pending("list_later")).toHaveLength(0);
+  });
+
+  it("takes another browser's newer text over the reply to an older save", async () => {
+    const s = server([message(1, "old")]);
+    await page();
+    api.auto.delete("update_later");
+    type("old", "mine");
+    await pass(LATER_SAVE_MS);
+    const reply = api.take("update_later");
+    s.saved[0] = { ...s.saved[0], body: "theirs" };
+    api.auto.set("list_later", () => ({ messages: [...s.saved], revision: 2 }));
+    await act(async () => api.stream("summary").push({ agents: [], notes_revision: 0, later_revision: 2 }));
+    await act(async () => reply.resolve({ message: message(1, "mine"), revision: 1 }));
+    expect(box("theirs")).toBeTruthy();
+  });
+
+  it("shows an edit whose message was sent elsewhere, until dismissed", async () => {
+    const s = server([message(1, "old")]);
+    await page();
+    type("old", "my edit");
+    s.saved.splice(0, 1);
+    api.auto.set("list_later", () => ({ messages: [], revision: 1 }));
+    await act(async () => api.stream("summary").push({ agents: [], notes_revision: 0, later_revision: 1 }));
+    expect(screen.getByText("my edit")).toBeTruthy();
+    expect(screen.getByText(/sent or deleted elsewhere/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Dismiss"));
+    expect(screen.queryByText("my edit")).toBeNull();
+    expect(loadDraft("later-edit:1")).toBe("");
   });
 });

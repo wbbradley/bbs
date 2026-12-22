@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { PageProps } from "../App";
-import { LaterItem } from "../components/LaterItem";
+import { LaterList } from "../components/LaterList";
 import { PageHeader } from "../components/PageHeader";
 import { useBoard } from "../store";
 
@@ -18,17 +18,14 @@ export function LaterPage({ openNav }: PageProps) {
           <div className="empty">This server does not keep messages for later.</div>
         ) : later === null ? (
           <div className="empty">{board.laterError ? `Unavailable: ${board.laterError}` : "Loading…"}</div>
-        ) : later.length === 0 ? (
-          <div className="empty">
-            Nothing saved. Use <b>Later</b> on an agent's page to save a message for when it's free.
-          </div>
         ) : (
-          <ol className="later-list">
-            {later.map((m) => (
-              <LaterItem key={m.id} message={m} showAgent onError={setError} />
-            ))}
-          </ol>
+          later.length === 0 && (
+            <div className="empty">
+              Nothing saved. Use <b>Later</b> on an agent's page to save a message for when it's free.
+            </div>
+          )
         )}
+        <LaterList onError={setError} />
       </div>
     </>
   );

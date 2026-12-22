@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { rpc } from "../api";
 import { NameLink, paths } from "../router";
 import { useBoard } from "../store";
 import type { LaterMessage } from "../types";
 import { ago, draftOwnerNow, fullTime, loadDraft, saveDraft } from "../util";
-import { fit } from "./Composer";
+import { useFit } from "./useFit";
 
 export const LATER_LIMIT = 65536;
 
@@ -15,13 +15,22 @@ export const LATER_RETRY_MS = 5000;
 
 const storable = (text: string) => !!text.trim() && new TextEncoder().encode(text).length <= LATER_LIMIT;
 
-/** An edit not yet stored, kept only while the text it started from stands. */
-function loadEdit(key: string, stored: string): string {
+/** An edit not yet stored, as this browser keeps it. */
+export interface LaterEdit {
+  agent_id: number;
+  agent: string;
+  /** The stored text it started from: it applies only while that stands. */
+  stored: string;
+  text: string;
+}
+
+export const laterEditKey = (id: number) => `later-edit:${id}`;
+
+export function loadLaterEdit(id: number): LaterEdit | null {
   try {
-    const kept = JSON.parse(loadDraft(key) || "null") as { stored: string; text: string } | null;
-    return kept?.stored === stored ? kept.text : stored;
+    return JSON.parse(loadDraft(laterEditKey(id)) || "null") as LaterEdit | null;
   } catch {
-    return stored;
+    return null;
   }
 }
 
@@ -38,26 +47,32 @@ export function LaterItem({
   message: LaterMessage;
   /** Name the agent it is for, where the list spans agents. */
   showAgent?: boolean;
-  /** Told why the last call failed, or null; it outlives this item. */
+  /** Told why the last Send or Delete failed, or null; it outlives this item. */
   onError: (error: string | null) => void;
 }) {
   const board = useBoard();
   const { putLater, syncLater } = board;
-  const { id } = m;
+  const { id, agent_id, agent } = m;
   const editable = board.has("later-edit.v1") && !m.retired;
-  const draftKey = `later-edit:${id}`;
-  const [text, setText] = useState(() => (editable ? loadEdit(draftKey, m.body) : m.body));
+  const [text, setText] = useState(() => {
+    const kept = loadLaterEdit(id);
+    return kept?.stored === m.body ? kept.text : m.body;
+  });
   const [stored, setStored] = useState(m.body);
   const [saved, setSaved] = useState(false);
-  const [failed, setFailed] = useState(false);
+  // Why the last save failed; it matters only while the text is not stored.
+  const [failed, setFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState<"send" | "delete" | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   // The same, as of now, for work that outlasts a render.
   const now = useRef({
     text,
     stored,
+    /** The text as last listed. */
+    listed: m.body,
     owner: draftOwnerNow(),
     mounted: true,
+    editable,
     /** Being sent or discarded: a double click does nothing more. */
     acting: false,
     timer: undefined as number | undefined,
@@ -70,10 +85,10 @@ export function LaterItem({
       const s = Object.assign(now.current, next);
       setText(s.text);
       setStored(s.stored);
-      const edit = s.text === s.stored ? "" : JSON.stringify({ stored: s.stored, text: s.text });
-      saveDraft(draftKey, edit, s.owner);
+      const edit: LaterEdit = { agent_id, agent, stored: s.stored, text: s.text };
+      saveDraft(laterEditKey(id), s.text === s.stored ? "" : JSON.stringify(edit), s.owner);
     },
-    [draftKey],
+    [id, agent_id, agent],
   );
 
   /** Store the text as it now stands; resolves whether it is stored. */
@@ -86,33 +101,32 @@ export function LaterItem({
       return s.saving;
     }
     if (s.text === s.stored) return Promise.resolve(true);
-    if (!storable(s.text)) return Promise.resolve(false);
+    if (!s.editable || !storable(s.text)) return Promise.resolve(false);
     const run = async () => {
       try {
         do {
           s.again = false;
           const body = s.text;
           const change = await rpc<{ message: LaterMessage; revision: number }>("update_later", { id, body });
-          keep({ stored: body });
-          putLater(change);
-        } while (s.again && s.text !== s.stored && storable(s.text));
+          if (putLater(change)) keep({ stored: body });
+          // Changed elsewhere since: that text is the stored one.
+          else keep({ stored: s.listed, text: s.text === body ? s.listed : s.text });
+        } while (s.again && s.editable && s.text !== s.stored && storable(s.text));
         setSaved(true);
-        setFailed(false);
-        onError(null);
+        setFailed(null);
         return s.text === s.stored;
       } catch (e) {
-        setFailed(true);
-        onError(e instanceof Error ? e.message : String(e));
+        setFailed(e instanceof Error ? e.message : String(e));
         // It may have been sent or discarded elsewhere.
         syncLater();
-        if (s.mounted) s.timer = window.setTimeout(save, LATER_RETRY_MS);
+        if (s.mounted && s.editable) s.timer = window.setTimeout(save, LATER_RETRY_MS);
         return false;
       } finally {
         s.saving = null;
       }
     };
     return (s.saving = run());
-  }, [id, keep, putLater, syncLater, onError]);
+  }, [id, keep, putLater, syncLater]);
 
   const edit = (value: string) => {
     keep({ text: value });
@@ -120,27 +134,37 @@ export function LaterItem({
     now.current.timer = window.setTimeout(save, LATER_SAVE_MS);
   };
 
-  // An edit kept from before is stored now, and one still waiting on the way out.
+  // An edit kept from before is stored now. Once the agent retires nothing
+  // can be, so nothing is tried again.
+  useEffect(() => {
+    const s = now.current;
+    s.editable = editable;
+    if (editable) void save();
+    else window.clearTimeout(s.timer);
+  }, [editable, save]);
+
+  // An edit still waiting is stored on the way out, and kept until it is.
   useEffect(() => {
     const s = now.current;
     s.mounted = true;
-    if (editable) void save();
+    keep({});
     return () => {
       s.mounted = false;
       window.clearTimeout(s.timer);
-      if (editable && !s.acting) void save();
+      if (s.acting || s.text === s.stored) return;
+      keep({});
+      void save();
     };
-  }, [editable, save]);
+  }, [keep, save]);
 
   // A change from elsewhere shows unless this text was edited too.
   useEffect(() => {
     const s = now.current;
+    s.listed = m.body;
     if (m.body !== s.stored) keep({ stored: m.body, text: s.text === s.stored ? m.body : s.text });
   }, [m.body, keep]);
 
-  useLayoutEffect(() => {
-    if (area.current) fit(area.current);
-  }, [text]);
+  useFit(area, text);
 
   const act = async (what: "send" | "delete") => {
     const s = now.current;
@@ -155,7 +179,7 @@ export function LaterItem({
       await rpc(what === "send" ? "send_later" : "delete_later", { id });
       // Gone, so nothing is left to store.
       s.text = s.stored;
-      saveDraft(draftKey, "", s.owner);
+      saveDraft(laterEditKey(id), "", s.owner);
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));
       if (s.text !== s.stored) s.timer = window.setTimeout(save, LATER_SAVE_MS);
@@ -167,17 +191,20 @@ export function LaterItem({
     }
   };
 
-  const status = !text.trim()
-    ? "empty text isn't saved"
-    : !storable(text)
-      ? `too long to save (${LATER_LIMIT} bytes at most)`
-      : text !== stored
-        ? failed
-          ? "not saved; trying again"
-          : "saving…"
-        : saved
-          ? "changes saved"
-          : `saved ${ago(m.created_at)}`;
+  const changed = text !== stored;
+  const status = !changed
+    ? saved
+      ? "changes saved"
+      : `saved ${ago(m.created_at)}`
+    : m.retired
+      ? `not saved: ${agent} retired`
+      : !text.trim()
+        ? "empty text isn't saved"
+        : !storable(text)
+          ? `too long to save (${LATER_LIMIT} bytes at most)`
+          : failed
+            ? `not saved (${failed}); trying again`
+            : "saving…";
 
   return (
     <li className="later-item">
@@ -207,10 +234,10 @@ export function LaterItem({
           onBlur={() => void save()}
         />
       ) : (
-        <div className="later-body">{m.body}</div>
+        <div className="later-body">{text}</div>
       )}
       <div className="later-meta">
-        <span className={failed && text !== stored ? "error-text" : "faint"} title={fullTime(m.created_at)}>
+        <span className={changed && (failed || m.retired) ? "error-text" : "faint"} title={fullTime(m.created_at)}>
           {status}
         </span>
         <span className="spacer" />
