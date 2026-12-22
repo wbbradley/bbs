@@ -5,6 +5,8 @@ vi.mock("./api", () => import("./test/fakeApi"));
 
 import * as api from "./test/fakeApi";
 import { LaterDrawer } from "./components/LaterDrawer";
+import { LATER_RETRY_MS, LATER_SAVE_MS } from "./components/LaterItem";
+import { LaterPage } from "./pages/Later";
 import { laterFor } from "./store";
 import { Board, INFO } from "./test/setup";
 import type { LaterMessage, ServerInfo } from "./types";
@@ -12,11 +14,14 @@ import { loadDraft } from "./util";
 
 const WITH_LATER = { ...INFO, capabilities: [...INFO.capabilities, "later-queue.v1"] } as unknown as ServerInfo;
 
-/** A server's queue: list, add, send and delete answered from `saved`. */
+const WITH_EDIT = { ...WITH_LATER, capabilities: [...WITH_LATER.capabilities, "later-edit.v1"] } as unknown as ServerInfo;
+
+/** A server's queue: list, add, edit, send and delete answered from `saved`. */
 function server(saved: LaterMessage[]) {
   let revision = 0;
   let next = 100;
   const sent: string[] = [];
+  const edits: string[] = [];
   const drop = (id: unknown) => {
     const i = saved.findIndex((m) => m.id === id);
     if (i < 0) throw new Error(`no saved message ${id}; it was already sent or discarded`);
@@ -35,6 +40,13 @@ function server(saved: LaterMessage[]) {
     saved.push(m);
     return { message: m, revision: ++revision };
   });
+  api.auto.set("update_later", (req) => {
+    edits.push(req.body as string);
+    const i = saved.findIndex((m) => m.id === req.id);
+    if (i < 0) throw new Error(`no saved message ${req.id}; it was already sent or discarded`);
+    saved[i] = { ...saved[i], body: req.body as string };
+    return { message: saved[i], revision: ++revision };
+  });
   api.auto.set("send_later", (req) => {
     sent.push(drop(req.id).body);
     return { sent: { to: "Mateo", id: 1 }, revision: ++revision };
@@ -43,7 +55,7 @@ function server(saved: LaterMessage[]) {
     drop(req.id);
     return { revision: ++revision };
   });
-  return { saved, sent };
+  return { saved, sent, edits };
 }
 
 const message = (id: number, body: string, agent_id = 7): LaterMessage => ({
@@ -156,5 +168,162 @@ describe("later queue", () => {
     expect(laterFor(later, 7)).toBe(2);
     expect(laterFor(later, null)).toBe(0);
     expect(laterFor(null, 7)).toBe(0);
+  });
+});
+
+describe("editing saved messages", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  const page = async () => {
+    const view = render(
+      <Board info={WITH_EDIT}>
+        <LaterPage openNav={() => {}} />
+      </Board>,
+    );
+    await settle();
+    return view;
+  };
+  const box = (text: string) => screen.getByDisplayValue(text) as HTMLTextAreaElement;
+  const type = (from: string, to: string) => fireEvent.change(box(from), { target: { value: to } });
+  const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+  it("lists every agent's messages, each naming its agent", async () => {
+    server([message(1, "for Mateo"), { ...message(2, "for Ana", 9), agent: "Ana" }]);
+    await page();
+    expect(box("for Mateo").closest("li")!.textContent).toContain("to Mateo");
+    expect(box("for Ana").closest("li")!.textContent).toContain("to Ana");
+    expect((screen.getByText("Ana") as HTMLAnchorElement).getAttribute("href")).toBe("/agents/Ana");
+    expect(screen.getAllByText("Send")).toHaveLength(2);
+    expect(screen.getAllByText("Delete")).toHaveLength(2);
+  });
+
+  it("stores an edit once, when typing pauses", async () => {
+    const s = server([message(1, "a")]);
+    await page();
+    type("a", "ab");
+    await pass(LATER_SAVE_MS - 1);
+    type("ab", "abc");
+    await pass(LATER_SAVE_MS - 1);
+    expect(s.saved[0].body).toBe("a");
+    expect(screen.getByText("saving…")).toBeTruthy();
+    await pass(1);
+    expect(s.saved[0].body).toBe("abc");
+    expect(s.edits).toEqual(["abc"]);
+    expect(screen.getByText("changes saved")).toBeTruthy();
+    expect(loadDraft("later-edit:1")).toBe("");
+  });
+
+  it("sends the text as shown, storing it first", async () => {
+    const s = server([message(1, "old")]);
+    await page();
+    type("old", "new");
+    fireEvent.click(screen.getByText("Send"));
+    await settle();
+    expect(s.sent).toEqual(["new"]);
+    expect(s.saved).toEqual([]);
+  });
+
+  it("does not send when the edit could not be stored, and tries again", async () => {
+    const s = server([message(1, "old")]);
+    const update = api.auto.get("update_later")!;
+    api.auto.set("update_later", () => {
+      throw new Error("unreachable");
+    });
+    await page();
+    type("old", "new");
+    fireEvent.click(screen.getByText("Send"));
+    await settle();
+    expect(s.sent).toEqual([]);
+    expect(box("new")).toBeTruthy();
+    expect(screen.getByText("unreachable")).toBeTruthy();
+    api.auto.set("update_later", update);
+    await pass(LATER_RETRY_MS);
+    expect(s.saved[0].body).toBe("new");
+    expect(screen.queryByText("unreachable")).toBeNull();
+  });
+
+  it("never stores or sends empty text", async () => {
+    const s = server([message(1, "old")]);
+    await page();
+    type("old", "");
+    await pass(LATER_SAVE_MS);
+    expect(s.saved[0].body).toBe("old");
+    expect((screen.getByText("Send") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByText("Delete") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("deletes an item with an unsaved edit without storing it", async () => {
+    const s = server([message(1, "old")]);
+    await page();
+    type("old", "new");
+    fireEvent.click(screen.getByText("Delete"));
+    await settle();
+    await pass(LATER_RETRY_MS);
+    expect(s.saved).toEqual([]);
+    expect(s.edits).toEqual([]);
+  });
+
+  it("stores a waiting edit on the way out, and keeps one that fails for next time", async () => {
+    const s = server([message(1, "old")]);
+    const first = await page();
+    type("old", "newer");
+    first.unmount();
+    await settle();
+    expect(s.saved[0].body).toBe("newer");
+    const update = api.auto.get("update_later")!;
+    api.auto.set("update_later", () => {
+      throw new Error("unreachable");
+    });
+    const second = await page();
+    type("newer", "newest");
+    second.unmount();
+    await settle();
+    expect(s.saved[0].body).toBe("newer");
+    api.auto.set("update_later", update);
+    await page();
+    expect(box("newest")).toBeTruthy();
+    expect(s.saved[0].body).toBe("newest");
+  });
+
+  it("follows a change from elsewhere, but not over an edit here", async () => {
+    const s = server([message(1, "one"), message(2, "two")]);
+    await page();
+    type("two", "two, edited here");
+    s.saved[0] = { ...s.saved[0], body: "one, from elsewhere" };
+    s.saved[1] = { ...s.saved[1], body: "two, from elsewhere" };
+    api.auto.set("list_later", () => ({ messages: [...s.saved], revision: 5 }));
+    await act(async () => api.stream("summary").push({ agents: [], notes_revision: 0, later_revision: 5 }));
+    expect(box("one, from elsewhere")).toBeTruthy();
+    expect(box("two, edited here")).toBeTruthy();
+    await pass(LATER_SAVE_MS);
+    expect(s.saved[1].body).toBe("two, edited here");
+  });
+
+  it("does not bring back old text from a list read before the edit", async () => {
+    const s = server([message(1, "old")]);
+    await page();
+    const list = api.auto.get("list_later")!;
+    api.auto.delete("list_later");
+    await act(async () => api.stream("summary").push({ agents: [], notes_revision: 0, later_revision: 1 }));
+    const stale = api.take("list_later");
+    api.auto.set("list_later", list);
+    type("old", "new");
+    await pass(LATER_SAVE_MS);
+    await act(async () => stale.resolve({ messages: [message(1, "old")], revision: 0 }));
+    expect(box("new")).toBeTruthy();
+    expect(s.saved[0].body).toBe("new");
+  });
+
+  it("shows a retired agent's message as plain text", async () => {
+    server([{ ...message(1, "too late"), retired: true }]);
+    await page();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByText("(retired)")).toBeTruthy();
   });
 });

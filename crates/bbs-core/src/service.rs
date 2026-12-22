@@ -41,7 +41,9 @@ pub use drain::{
 mod later;
 #[cfg(test)]
 mod send_key_tests;
-pub use later::{MAX_LATER_PER_AGENT, add_later, delete_later, list_later, send_later};
+pub use later::{
+    MAX_LATER_PER_AGENT, add_later, delete_later, list_later, send_later, update_later,
+};
 mod notes;
 pub use notes::{MAX_NOTE_BYTES, list_agent_notes, put_agent_note};
 

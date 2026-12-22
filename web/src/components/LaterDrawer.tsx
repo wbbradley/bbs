@@ -1,10 +1,9 @@
 import { useRef, useState } from "react";
 import { rpc } from "../api";
 import { useBoard } from "../store";
-import { ago, fullTime, loadDraft, saveDraft } from "../util";
+import { loadDraft, saveDraft } from "../util";
 import { MicButton } from "./Dictation";
-
-const LIMIT = 65536;
+import { LATER_LIMIT, LaterItem } from "./LaterItem";
 
 /**
  * Your "Later" queue for one agent: messages to send it once it is free. Kept
@@ -16,8 +15,7 @@ export function LaterDrawer({ agentId, agent, onClose }: { agentId: number; agen
   const saved = (board.later ?? []).filter((m) => m.agent_id === agentId);
   const draftKey = `later:${agentId}`;
   const [text, setText] = useState(() => loadDraft(draftKey));
-  // The message being sent or discarded, or "add" while saving one.
-  const [busy, setBusy] = useState<number | "add" | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Set at once, unlike `busy`, so a fast second click can't start another call.
   const running = useRef(false);
@@ -29,28 +27,21 @@ export function LaterDrawer({ agentId, agent, onClose }: { agentId: number; agen
     saveDraft(draftKey, value);
   };
 
-  const run = async (what: number | "add", call: () => Promise<unknown>) => {
-    if (running.current) return;
+  const add = async () => {
+    if (running.current || !text.trim() || bytes > LATER_LIMIT) return;
     running.current = true;
-    setBusy(what);
+    setBusy(true);
     setError(null);
     try {
-      await call();
-      return true;
+      await rpc("add_later", { agent_id: agentId, body: text });
+      edit("");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-      return false;
     } finally {
-      // Listed again whether it worked or not: another tab may have sent it.
       board.syncLater();
       running.current = false;
-      setBusy(null);
+      setBusy(false);
     }
-  };
-
-  const add = async () => {
-    if (!text.trim() || bytes > LIMIT) return;
-    if (await run("add", () => rpc("add_later", { agent_id: agentId, body: text }))) edit("");
   };
 
   return (
@@ -72,30 +63,7 @@ export function LaterDrawer({ agentId, agent, onClose }: { agentId: number; agen
         ) : (
           <ol className="later-list">
             {saved.map((m) => (
-              <li key={m.id} className="later-item">
-                <div className="later-body">{m.body}</div>
-                <div className="later-meta">
-                  <span className="faint" title={fullTime(m.created_at)}>
-                    saved {ago(m.created_at)}
-                  </span>
-                  <span className="spacer" />
-                  <button
-                    className="btn small primary"
-                    disabled={busy !== null || m.retired}
-                    title={m.retired ? `${m.agent} retired` : `Send to ${m.agent} now`}
-                    onClick={() => run(m.id, () => rpc("send_later", { id: m.id }))}
-                  >
-                    {busy === m.id ? "Sending…" : "Send"}
-                  </button>
-                  <button
-                    className="btn small ghost danger"
-                    disabled={busy !== null}
-                    onClick={() => run(m.id, () => rpc("delete_later", { id: m.id }))}
-                  >
-                    Delete
-                  </button>
-                </div>
-              </li>
+              <LaterItem key={m.id} message={m} onError={setError} />
             ))}
           </ol>
         )}
@@ -121,10 +89,10 @@ export function LaterDrawer({ agentId, agent, onClose }: { agentId: number; agen
           <span className="spacer" />
           <button
             className="btn small"
-            disabled={busy !== null || !text.trim() || bytes > LIMIT || board.later === null}
+            disabled={busy || !text.trim() || bytes > LATER_LIMIT || board.later === null}
             onClick={add}
           >
-            {busy === "add" ? "Saving…" : "Save for later"}
+            {busy ? "Saving…" : "Save for later"}
           </button>
         </div>
       </div>

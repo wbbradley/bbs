@@ -99,6 +99,17 @@ export function Nav({ onSearch }: { onSearch: () => void }) {
             "Blockers",
             blockers > 0 && <span className="badge warn">{blockers}</span>,
           )}
+          {board.has("later-queue.v1") &&
+            item(
+              paths.later,
+              "⏲",
+              "Later",
+              !!board.later?.length && (
+                <span className="badge quiet" title={`${board.later.length} saved to send later`}>
+                  {cap99(board.later.length)}
+                </span>
+              ),
+            )}
           {item(paths.timers, "◷", "Timers")}
           {item(paths.feed, "≡", "Feed")}
           {item(paths.settings, "⚙", "Settings")}

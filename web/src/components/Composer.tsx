@@ -9,7 +9,7 @@ import { CcField, useCc } from "./CcPicker";
  * A scrollbar shows only once max-height caps the box, so measuring never
  * narrows it (the stylesheet also reserves the gutter) and moves the wrap.
  */
-function fit(area: HTMLTextAreaElement) {
+export function fit(area: HTMLTextAreaElement) {
   area.style.overflowY = "hidden";
   area.style.height = "auto";
   if (area.value) area.style.height = `${area.scrollHeight}px`;

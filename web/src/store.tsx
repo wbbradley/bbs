@@ -52,6 +52,8 @@ interface Board {
   later: LaterMessage[] | null;
   laterError: string | null;
   syncLater: () => void;
+  /** Show an edited saved message at once, as the server stored it. */
+  putLater: (change: { message: LaterMessage; revision: number }) => void;
   has: (capability: string) => boolean;
   agent: (name: string) => LiveAgent | undefined;
   refreshAgents: () => void;
@@ -271,10 +273,17 @@ export function BoardProvider({
     }
     laterBusy.current = true;
     try {
+      let retried = false;
       do {
         laterAgain.current = false;
         const r = await rpc<{ messages: LaterMessage[]; revision: number }>("list_later", {});
         if (!live.current) return;
+        // Read before an edit already shown here: listed once more, so the
+        // old text never comes back. Once, as a restored server counts lower.
+        if (r.revision < laterRevision.current && !retried) {
+          retried = laterAgain.current = true;
+          continue;
+        }
         laterRevision.current = r.revision;
         setLater(r.messages);
         setLaterError(null);
@@ -285,6 +294,17 @@ export function BoardProvider({
       laterBusy.current = false;
     }
   }, []);
+
+  const putLater = useCallback(
+    ({ message, revision }: { message: LaterMessage; revision: number }) => {
+      setLater((old) => old && old.map((m) => (m.id === message.id ? message : m)));
+      const next = laterRevision.current + 1;
+      laterRevision.current = Math.max(laterRevision.current, revision);
+      // Past the next revision, something else changed too.
+      if (revision > next) syncLater();
+    },
+    [syncLater],
+  );
 
   const laterSupported = has("later-queue.v1");
   useEffect(() => {
@@ -410,6 +430,7 @@ export function BoardProvider({
     later,
     laterError,
     syncLater,
+    putLater,
     has,
     agent,
     refreshAgents,
