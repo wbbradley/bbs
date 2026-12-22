@@ -3,7 +3,7 @@ import { rpc } from "../api";
 import { NameLink, paths } from "../router";
 import { useBoard } from "../store";
 import type { LaterMessage } from "../types";
-import { ago, draftOwnerNow, fullTime, loadDraft, saveDraft } from "../util";
+import { ago, draftOwnerNow, fullTime, loadDraft, same, saveDraft } from "../util";
 import { useFit } from "./useFit";
 
 export const LATER_LIMIT = 65536;
@@ -36,6 +36,48 @@ export function loadLaterEdit(key: string): LaterEdit | null {
   }
 }
 
+/** Which agent a saved message is for: any live one that reads its mail. */
+function AgentSelect({
+  message: m,
+  disabled,
+  onChange,
+}: {
+  message: LaterMessage;
+  disabled: boolean;
+  onChange: (agentId: number) => void;
+}) {
+  const { agents, me } = useBoard();
+  const offered = agents
+    .filter((a) => a.id !== null && !a.send_only)
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  const mine = offered.filter((a) => same(a.owner, me.name));
+  const others = offered.filter((a) => !same(a.owner, me.name));
+  const options = (list: typeof offered) =>
+    list.map((a) => (
+      <option key={a.id} value={a.id!}>
+        {a.name}
+      </option>
+    ));
+  return (
+    <select
+      className="input later-agent"
+      aria-label="Agent this message is for"
+      value={m.agent_id}
+      disabled={disabled}
+      onChange={(e) => onChange(Number(e.target.value))}
+    >
+      {!offered.some((a) => a.id === m.agent_id) && (
+        <option value={m.agent_id}>
+          {m.agent}
+          {m.retired && " (retired)"}
+        </option>
+      )}
+      {mine.length > 0 && <optgroup label="Your agents">{options(mine)}</optgroup>}
+      {others.length > 0 && <optgroup label="Other agents">{options(others)}</optgroup>}
+    </select>
+  );
+}
+
 /**
  * One saved message: edited in place and stored by itself when typing pauses,
  * sent, or discarded. Send stores the text first, so what is shown is what is
@@ -47,15 +89,16 @@ export function LaterItem({
   onError,
 }: {
   message: LaterMessage;
-  /** Name the agent it is for, where the list spans agents. */
+  /** Show the agent it is for, to change, where the list spans agents. */
   showAgent?: boolean;
-  /** Told why the last Send or Delete failed, or null; it outlives this item. */
+  /** Told why the last Send, Delete or change of agent failed, or null; it outlives this item. */
   onError: (error: string | null) => void;
 }) {
   const board = useBoard();
   const { putLater, syncLater } = board;
   const { id, agent_id, agent } = m;
   const editable = board.has("later-edit.v1") && !m.retired;
+  const movable = board.has("later-move.v1");
   const [text, setText] = useState(() => {
     const kept = loadLaterEdit(laterEditKey(id));
     return kept?.stored === m.body ? kept.text : m.body;
@@ -64,7 +107,7 @@ export function LaterItem({
   const [saved, setSaved] = useState(false);
   // Why the last save failed; it matters only while the text is not stored.
   const [failed, setFailed] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"send" | "delete" | null>(null);
+  const [busy, setBusy] = useState<"send" | "delete" | "move" | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   // The same, as of now, for work that outlasts a render.
   const now = useRef({
@@ -75,7 +118,7 @@ export function LaterItem({
     owner: draftOwnerNow(),
     mounted: true,
     editable,
-    /** Being sent or discarded: a double click does nothing more. */
+    /** Being sent, discarded or moved: a double click does nothing more. */
     acting: false,
     timer: undefined as number | undefined,
     saving: null as Promise<boolean> | null,
@@ -173,7 +216,7 @@ export function LaterItem({
 
   useFit(area, text);
 
-  const act = async (what: "send" | "delete") => {
+  const act = async (what: "send" | "delete" | "move", to?: number) => {
     const s = now.current;
     if (s.acting) return;
     s.acting = true;
@@ -183,7 +226,14 @@ export function LaterItem({
       if (what === "send" && editable && !(await save())) return;
       window.clearTimeout(s.timer);
       if (s.saving) await s.saving;
-      await rpc(what === "send" ? "send_later" : "delete_later", { id });
+      if (what === "move") {
+        putLater(await rpc<{ message: LaterMessage; revision: number }>("move_later", { id, agent_id: to }));
+        if (s.text !== s.stored) s.timer = window.setTimeout(save, LATER_SAVE_MS);
+        return;
+      }
+      // Naming the agent shown, so one changed elsewhere is never sent to.
+      if (what === "send") await rpc("send_later", { id, agent_id });
+      else await rpc("delete_later", { id });
       // Gone, so nothing is left to store.
       s.text = s.stored;
       saveDraft(laterEditKey(id), "", s.owner);
@@ -218,7 +268,12 @@ export function LaterItem({
       {showAgent && (
         <div className="later-to">
           <span className="faint">to</span>{" "}
-          {m.retired ? (
+          {movable ? (
+            <>
+              <AgentSelect message={m} disabled={busy !== null} onChange={(to) => void act("move", to)} />{" "}
+              {!m.retired && <NameLink to={paths.agent(m.agent)} className="faint">open</NameLink>}
+            </>
+          ) : m.retired ? (
             <>
               <span className="agent">{m.agent}</span> <span className="faint">(retired)</span>
             </>

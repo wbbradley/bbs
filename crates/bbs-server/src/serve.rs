@@ -1640,6 +1640,14 @@ impl Bbs for Server {
             .await
     }
 
+    async fn move_later(
+        &self,
+        req: Request<proto::MoveLaterRequest>,
+    ) -> Result<Response<proto::LaterChange>, Status> {
+        self.unary("move_later", req, Effect::Write, service::move_later)
+            .await
+    }
+
     async fn delete_later(
         &self,
         req: Request<proto::DeleteLaterRequest>,

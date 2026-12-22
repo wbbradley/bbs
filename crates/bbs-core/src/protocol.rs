@@ -55,6 +55,7 @@ pub const CAPABILITIES: &[&str] = &[
     "activity-output.v1",
     "later-queue.v1",
     "later-edit.v1",
+    "later-move.v1",
     "send-request-key.v1",
     "group-read.v1",
     "client-notices.v1",

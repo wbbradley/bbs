@@ -363,14 +363,15 @@ an ordinary direct message from you, and **Delete**. Its text can be edited in
 place: it is stored by itself when you pause typing, and **Send** stores it
 first, so what you see is what is sent. The last save wins between browsers.
 The **Later** page in the sidebar lists the messages you've saved for every
-agent, oldest first, each naming its agent, with the same editing, Send and
-Delete. In the conversation's message box, ⌘-Enter (Ctrl-Enter) saves the text to Later instead of sending
+agent, oldest first, with the same editing, Send and Delete. The agent each
+one is for is a menu there: pick another to change who gets it. In the conversation's message box, ⌘-Enter (Ctrl-Enter) saves the text to Later instead of sending
 it. The sidebar shows how many
 you've saved for each agent (⏲). They're stored on the server for you alone, so
 they follow you between browsers, and an agent sees one only when you send it.
 You can keep up to 50 per agent. A retired agent's saved messages can be
-deleted but not edited or sent. Needs a server advertising `later-queue.v1`,
-and `later-edit.v1` to edit.
+deleted, or moved to another agent, but not edited or sent. Needs a server
+advertising `later-queue.v1`, `later-edit.v1` to edit, and `later-move.v1` to
+change the agent.
 
 **Hub groups** (D134) appear on the Groups page below BBS's own groups: every
 Hub group each enrolled home shares with this BBS, by namespace, read from

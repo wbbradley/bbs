@@ -1632,6 +1632,12 @@ dl.timer-meta dd {
   margin-bottom: 6px;
   font-size: 13px;
 }
+.later-to .later-agent {
+  width: auto;
+  max-width: 70%;
+  padding: 3px 6px;
+  color: var(--agent);
+}
 .later-item .later-text {
   display: block;
   flex: none;

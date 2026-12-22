@@ -151,6 +151,9 @@ service Bbs {
   rpc AddLater(AddLaterRequest) returns (LaterChange);
   // Replace a saved message's text (later-edit.v1); the last write wins.
   rpc UpdateLater(UpdateLaterRequest) returns (LaterChange);
+  // Save a message for another live agent instead (later-move.v1), a retired
+  // agent's included.
+  rpc MoveLater(MoveLaterRequest) returns (LaterChange);
   // Discard a saved message.
   rpc DeleteLater(DeleteLaterRequest) returns (LaterChange);
   // Send a saved message to its agent as the caller's direct message, and
@@ -1229,12 +1232,21 @@ message UpdateLaterRequest {
   int64 id = 1;
   string body = 2; // as a message body: nonblank, at most 64 KiB
 }
+message MoveLaterRequest {
+  int64 id = 1;
+  int64 agent_id = 2; // the agent it is for from now on
+}
 message DeleteLaterRequest { int64 id = 1; }
 message LaterChange {
-  optional LaterMessage message = 1; // the saved message, for AddLater and UpdateLater
+  optional LaterMessage message = 1; // the saved message; none for DeleteLater
   uint64 revision = 2;
 }
-message SendLaterRequest { int64 id = 1; }
+message SendLaterRequest {
+  int64 id = 1;
+  // The agent the caller saw it was for (later-move.v1): refused when it was
+  // moved to another since. Unset sends to whichever it is for.
+  optional int64 agent_id = 2;
+}
 message SendLaterResponse {
   SendResponse sent = 1;
   uint64 revision = 2;

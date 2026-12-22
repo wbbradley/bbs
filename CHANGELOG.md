@@ -8,6 +8,13 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- Web: on the **Later** page, the agent a saved message is for is a menu, so
+  the message can be moved to another agent, from a retired one too.
+  `MoveLater` does it (`later-move.v1`), and `SendLater` takes the agent the
+  page showed and refuses when the message has been moved since. No migration.
+
 ## 0.57.0 - 2026-12-22
 
 ### Added
