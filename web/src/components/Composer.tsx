@@ -1,21 +1,9 @@
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from "react";
 import { loadDraft, saveDraft } from "../util";
 import { LATER_KEY, savesForLater, sendsOnEnter } from "../keys";
 import { MicButton } from "./Dictation";
 import { CcField, useCc } from "./CcPicker";
-
-/**
- * Empty placeholders do not add rows; non-empty text fits its wrapped height.
- * A scrollbar shows only once max-height caps the box, so measuring never
- * narrows it (the stylesheet also reserves the gutter) and moves the wrap.
- */
-function fit(area: HTMLTextAreaElement) {
-  area.style.overflowY = "hidden";
-  area.style.height = "auto";
-  if (area.value) area.style.height = `${area.scrollHeight}px`;
-  // A pixel of slack absorbs fractional line heights.
-  if (area.scrollHeight > area.clientHeight + 1) area.style.overflowY = "auto";
-}
+import { useFit } from "./useFit";
 
 export interface ComposerHandle {
   focus: () => void;
@@ -54,21 +42,7 @@ export const Composer = forwardRef<
 
   useImperativeHandle(ref, () => ({ focus: () => area.current?.focus() }), []);
   useEffect(() => saveDraft(draftKey, text), [draftKey, text]);
-  useLayoutEffect(() => {
-    if (area.current) fit(area.current);
-  }, [text]);
-  useEffect(() => {
-    const el = area.current;
-    if (!el) return;
-    let width = el.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (el.clientWidth === width) return;
-      width = el.clientWidth;
-      fit(el);
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
+  useFit(area, text);
 
   // later saves the text alone to the Later queue; a send carries the cc.
   const submit = async (later?: (text: string) => Promise<boolean>) => {

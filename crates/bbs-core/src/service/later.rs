@@ -69,6 +69,38 @@ pub fn add_later(
     })
 }
 
+/// Replace the text of one of the caller's saved messages. The same text
+/// again changes nothing, the revision included.
+pub fn update_later(
+    conn: &mut Connection,
+    caller: &Caller,
+    req: proto::UpdateLaterRequest,
+) -> Result<proto::LaterChange> {
+    validate_body(&req.body)?;
+    with_ctx(conn, caller, |ctx| {
+        let me = ctx.human()?;
+        let Some(mut row) = store::get(ctx.conn, me.id, req.id)? else {
+            bail!(
+                "no saved message {}; it was already sent or discarded",
+                req.id
+            );
+        };
+        if row.retired {
+            bail!("{} retired; discard the message instead", row.agent);
+        }
+        let revision = if row.body == req.body {
+            store::revision(ctx.conn, me.id)?
+        } else {
+            store::update(ctx.conn, me.id, row.id, &req.body)?
+        };
+        row.body = req.body;
+        Ok(proto::LaterChange {
+            message: Some(message(row)),
+            revision: revision as u64,
+        })
+    })
+}
+
 /// Discard one of the caller's saved messages.
 pub fn delete_later(
     conn: &mut Connection,
@@ -188,6 +220,17 @@ mod tests {
             )
         }
 
+        fn update(&mut self, who: &Caller, id: i64, body: &str) -> Result<proto::LaterChange> {
+            update_later(
+                &mut self.conn,
+                who,
+                proto::UpdateLaterRequest {
+                    id,
+                    body: body.into(),
+                },
+            )
+        }
+
         fn list(&mut self, who: &Caller) -> proto::ListLaterResponse {
             list_later(&mut self.conn, who, proto::ListLaterRequest {}).unwrap()
         }
@@ -267,6 +310,37 @@ mod tests {
             "{again:#}"
         );
         assert!(b.inbox(&mateo).is_empty());
+    }
+
+    #[test]
+    fn editing_replaces_the_text_that_is_sent() {
+        let mut b = Board::new();
+        let (will, ada) = (b.will.clone(), b.ada.clone());
+        let (mateo, mateo_id) = b.mateo.clone();
+        let id = b.add(&will, mateo_id, "draft").unwrap().message.unwrap().id;
+        let kept = b.add(&will, mateo_id, "kept").unwrap().message.unwrap().id;
+        let change = b.update(&will, id, "final").unwrap();
+        assert_eq!(change.message.unwrap().body, "final");
+        assert_eq!(change.revision, 3);
+        assert_eq!(b.summary_revision(&will), Some(3));
+        // The same text again is no change.
+        assert_eq!(b.update(&will, id, "final").unwrap().revision, 3);
+        // Only its human may edit it, and never to a blank or oversized body.
+        assert!(b.update(&ada, id, "ada's").is_err());
+        assert!(b.update(&mateo, id, "mine").is_err());
+        assert!(b.update(&will, id, "  ").is_err());
+        let long = "x".repeat(service::MAX_BODY_BYTES + 1);
+        assert!(b.update(&will, id, &long).is_err());
+        let bodies: Vec<_> = b.list(&will).messages.into_iter().map(|m| m.body).collect();
+        assert_eq!(bodies, ["final", "kept"]);
+        b.send(&will, id).unwrap();
+        assert_eq!(b.inbox(&mateo), ["final"]);
+        // A late save finds a sent message gone.
+        let err = b.update(&will, id, "too late").unwrap_err();
+        assert!(format!("{err:#}").contains("already sent"), "{err:#}");
+        service::bye(&mut b.conn, &mateo).unwrap();
+        let err = b.update(&will, kept, "x").unwrap_err();
+        assert!(format!("{err:#}").contains("retired"), "{err:#}");
     }
 
     #[test]

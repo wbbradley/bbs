@@ -87,6 +87,15 @@ pub fn add(conn: &Connection, human: i64, agent: i64, body: &str, now: &str) -> 
     Ok((id, bump(conn, human)?))
 }
 
+/// Replace the text of one of the human's messages, returning the new revision.
+pub fn update(conn: &Connection, human: i64, id: i64, body: &str) -> Result<i64> {
+    conn.execute(
+        "UPDATE later_messages SET body = ?3 WHERE human_id = ?1 AND id = ?2",
+        params![human, id, body],
+    )?;
+    bump(conn, human)
+}
+
 /// Remove one of the human's messages, returning the new revision, or None
 /// when there is no such message.
 pub fn remove(conn: &Connection, human: i64, id: i64) -> Result<Option<i64>> {

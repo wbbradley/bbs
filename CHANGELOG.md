@@ -24,6 +24,12 @@ under the new package version and its publication date.
   Migration 0040 adds `messages.notice`; existing notices stay unmarked.
   **Schema 40**: rolling back needs the backup taken before it.
 
+- Web: a saved "Later" message can be edited in place, on the agent's page and
+  on the new **Later** page, which lists the messages you've saved for every
+  agent, each naming its agent, with Send and Delete. An edit is stored when
+  typing pauses, and Send stores it first. `UpdateLater` replaces a saved
+  message's text (`later-edit.v1`); no migration.
+
 ## 0.56.0 - 2026-12-21
 
 ### Added

@@ -149,6 +149,8 @@ service Bbs {
   rpc ListLater(ListLaterRequest) returns (ListLaterResponse);
   // Save a message for one live agent.
   rpc AddLater(AddLaterRequest) returns (LaterChange);
+  // Replace a saved message's text (later-edit.v1); the last write wins.
+  rpc UpdateLater(UpdateLaterRequest) returns (LaterChange);
   // Discard a saved message.
   rpc DeleteLater(DeleteLaterRequest) returns (LaterChange);
   // Send a saved message to its agent as the caller's direct message, and
@@ -1223,9 +1225,13 @@ message AddLaterRequest {
   int64 agent_id = 1;
   string body = 2; // as a message body: nonblank, at most 64 KiB
 }
+message UpdateLaterRequest {
+  int64 id = 1;
+  string body = 2; // as a message body: nonblank, at most 64 KiB
+}
 message DeleteLaterRequest { int64 id = 1; }
 message LaterChange {
-  optional LaterMessage message = 1; // the saved message, for AddLater
+  optional LaterMessage message = 1; // the saved message, for AddLater and UpdateLater
   uint64 revision = 2;
 }
 message SendLaterRequest { int64 id = 1; }

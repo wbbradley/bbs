@@ -699,6 +699,7 @@ async fn rpc(
         "put_agent_note" => put_agent_note,
         "list_later" => list_later,
         "add_later" => add_later,
+        "update_later" => update_later,
         "delete_later" => delete_later,
         "send_later" => send_later,
         "timer_list" => timer_list,

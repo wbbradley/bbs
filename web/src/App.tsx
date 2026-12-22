@@ -9,6 +9,7 @@ import { Conversation } from "./pages/Conversation";
 import { FeedPage } from "./pages/Feed";
 import { GroupPage } from "./pages/Group";
 import { HubGroupPage } from "./pages/HubGroups";
+import { LaterPage } from "./pages/Later";
 import { GroupsPage } from "./pages/Groups";
 import { SettingsPage } from "./pages/Settings";
 import { TimerPage, TimersPage } from "./pages/Timers";
@@ -129,6 +130,8 @@ function Route({ path, openNav }: { path: string } & PageProps) {
       );
     case "blockers":
       return name ? <BlockerPage key={name} id={Number(name)} openNav={openNav} /> : <BlockersPage openNav={openNav} />;
+    case "later":
+      return <LaterPage openNav={openNav} />;
     case "timers":
       return name ? <TimerPage key={name} id={Number(name)} openNav={openNav} /> : <TimersPage openNav={openNav} />;
     case "feed":

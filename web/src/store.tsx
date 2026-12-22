@@ -52,6 +52,11 @@ interface Board {
   later: LaterMessage[] | null;
   laterError: string | null;
   syncLater: () => void;
+  /**
+   * Show an edited saved message at once, as the server stored it; false when
+   * the list shown is already as new.
+   */
+  putLater: (change: { message: LaterMessage; revision: number }) => boolean;
   has: (capability: string) => boolean;
   agent: (name: string) => LiveAgent | undefined;
   refreshAgents: () => void;
@@ -262,6 +267,8 @@ export function BoardProvider({
   // The queue is listed whole; one listing runs at a time, and one asked
   // for meanwhile (a newer revision, a change here) runs after it.
   const laterRevision = useRef(-1);
+  // The revision of the list shown; replies to edits here may be past it.
+  const laterListed = useRef(-1);
   const laterBusy = useRef(false);
   const laterAgain = useRef(false);
   const syncLater = useCallback(async () => {
@@ -273,9 +280,16 @@ export function BoardProvider({
     try {
       do {
         laterAgain.current = false;
+        const before = laterRevision.current;
         const r = await rpc<{ messages: LaterMessage[]; revision: number }>("list_later", {});
         if (!live.current) return;
-        laterRevision.current = r.revision;
+        // An edit stored meanwhile is newer than this list: list again, so the
+        // old text never comes back. A lower count alone is a restored server.
+        if (laterRevision.current > before && r.revision < laterRevision.current) {
+          laterAgain.current = true;
+          continue;
+        }
+        laterRevision.current = laterListed.current = r.revision;
         setLater(r.messages);
         setLaterError(null);
       } while (laterAgain.current);
@@ -285,6 +299,21 @@ export function BoardProvider({
       laterBusy.current = false;
     }
   }, []);
+
+  const putLater = useCallback(
+    ({ message, revision }: { message: LaterMessage; revision: number }) => {
+      // The list shown already has this edit, or newer text. Replies for
+      // different messages can cross, so only a list says so.
+      if (revision <= laterListed.current) return false;
+      setLater((old) => old && old.map((m) => (m.id === message.id ? message : m)));
+      // Past the next revision, something else changed too.
+      const skipped = revision > laterRevision.current + 1;
+      laterRevision.current = Math.max(laterRevision.current, revision);
+      if (skipped) syncLater();
+      return true;
+    },
+    [syncLater],
+  );
 
   const laterSupported = has("later-queue.v1");
   useEffect(() => {
@@ -410,6 +439,7 @@ export function BoardProvider({
     later,
     laterError,
     syncLater,
+    putLater,
     has,
     agent,
     refreshAgents,

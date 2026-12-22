@@ -1604,7 +1604,8 @@ dl.timer-meta dd {
   white-space: normal;
 }
 
-/* An agent's "Later" queue, in the drawer beside its conversation. */
+/* The "Later" queue: one agent's in the drawer beside its conversation, and
+   every agent's on the Later page. */
 .drawer-body.later {
   gap: 10px;
 }
@@ -1626,6 +1627,17 @@ dl.timer-meta dd {
   overflow-wrap: anywhere;
   max-height: 12em;
   overflow-y: auto;
+}
+.later-to {
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+.later-item .later-text {
+  display: block;
+  flex: none;
+  min-height: 0;
+  max-height: 40vh;
+  resize: none;
 }
 .later-meta {
   display: flex;

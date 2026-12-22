@@ -63,9 +63,13 @@ it("hides the scrollbar until max-height caps the box", () => {
   vi.spyOn(HTMLTextAreaElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLTextAreaElement) {
     return Math.ceil(this.value.length / 60) * 20 + 4;
   });
+  // max-height, which jsdom does not apply. The border box is 2px taller than the client box.
+  const outer = (area: HTMLTextAreaElement) => Math.min(parseFloat(area.style.height) || 26, cap);
+  vi.spyOn(HTMLTextAreaElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLTextAreaElement) {
+    return outer(this);
+  });
   vi.spyOn(HTMLTextAreaElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLTextAreaElement) {
-    // max-height, which jsdom does not apply.
-    return Math.min(parseFloat(this.style.height) || 24, cap);
+    return outer(this) - 2;
   });
   try {
     render(<Composer draftKey="agent:Mateo" placeholder="reply" onSubmit={vi.fn(async () => true)} />);
