@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.57.1 - 2026-12-22
+
 ### Added
 
 - Web: on the **Later** page, the agent a saved message is for is a menu, so
