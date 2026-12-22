@@ -614,6 +614,7 @@ describe("new messages on the Later page", () => {
     // The form closes, and nothing is left to save again.
     expect(screen.queryByLabelText("New message")).toBeNull();
     expect(loadDraft("later-new")).toBe("");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "New" }));
     expect(sendButton().disabled).toBe(true);
     expect(screen.queryByText("open")).toBeNull();
     fireEvent.change(menus()[0], { target: { value: "7" } });
@@ -646,13 +647,34 @@ describe("new messages on the Later page", () => {
     expect(s.saved).toMatchObject([{ agent_id: 7, body: "hello" }]);
   });
 
+  it("can't be closed during a save, and keeps text written on the page opened anew", async () => {
+    server([]);
+    const first = await page();
+    api.auto.delete("add_later");
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    write("one");
+    fireEvent.click(screen.getByText("Save for later"));
+    await settle();
+    const close = screen.getByText("Close") as HTMLButtonElement;
+    expect(close.disabled).toBe(true);
+    const reply = api.take("add_later");
+    first.unmount();
+    await page();
+    write("one, and two");
+    await act(async () => reply.resolve({ message: message(1, "one", 0), revision: 1 }));
+    expect((screen.getByLabelText("New message") as HTMLTextAreaElement).value).toBe("one, and two");
+    expect(loadDraft("later-new")).toBe("one, and two");
+  });
+
   it("shows text left unsaved when the page is opened again", async () => {
     server([]);
     const first = await page();
     fireEvent.click(screen.getByRole("button", { name: "New" }));
+    fireEvent.change(menus()[0], { target: { value: "7" } });
     write("half a thought");
     first.unmount();
     await page();
+    expect(menus()[0].value).toBe("7");
     expect((screen.getByLabelText("New message") as HTMLTextAreaElement).value).toBe("half a thought");
     fireEvent.click(screen.getByText("Close"));
     expect(screen.queryByLabelText("New message")).toBeNull();

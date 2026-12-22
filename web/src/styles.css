@@ -1663,6 +1663,11 @@ dl.timer-meta dd {
 .later-new {
   margin-bottom: 12px;
 }
+.later-new .later-add .textarea {
+  display: block;
+  max-height: 40vh;
+  resize: none;
+}
 
 /* D134: Hub groups */
 .hub-groups { margin-top: 2rem; }
