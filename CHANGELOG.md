@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.57.0 - 2026-12-22
+
 ### Added
 
 - `bbs read --wait --skip-notices` (#92): membership notices in this
