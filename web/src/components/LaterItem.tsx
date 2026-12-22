@@ -25,10 +25,12 @@ export interface LaterEdit {
 }
 
 export const laterEditKey = (id: number) => `later-edit:${id}`;
+/** Where an edit goes when the text it started from changed elsewhere. */
+export const laterLostKey = (id: number) => `later-lost:${id}`;
 
-export function loadLaterEdit(id: number): LaterEdit | null {
+export function loadLaterEdit(key: string): LaterEdit | null {
   try {
-    return JSON.parse(loadDraft(laterEditKey(id)) || "null") as LaterEdit | null;
+    return JSON.parse(loadDraft(key) || "null") as LaterEdit | null;
   } catch {
     return null;
   }
@@ -55,7 +57,7 @@ export function LaterItem({
   const { id, agent_id, agent } = m;
   const editable = board.has("later-edit.v1") && !m.retired;
   const [text, setText] = useState(() => {
-    const kept = loadLaterEdit(id);
+    const kept = loadLaterEdit(laterEditKey(id));
     return kept?.stored === m.body ? kept.text : m.body;
   });
   const [stored, setStored] = useState(m.body);
@@ -147,6 +149,11 @@ export function LaterItem({
   useEffect(() => {
     const s = now.current;
     s.mounted = true;
+    // One kept for older text is not put over the newer: LaterList shows it.
+    const kept = loadLaterEdit(laterEditKey(id));
+    if (kept && kept.stored !== s.stored && kept.text !== s.stored) {
+      saveDraft(laterLostKey(id), JSON.stringify(kept), s.owner);
+    }
     keep({});
     return () => {
       s.mounted = false;
@@ -155,7 +162,7 @@ export function LaterItem({
       keep({});
       void save();
     };
-  }, [keep, save]);
+  }, [id, keep, save]);
 
   // A change from elsewhere shows unless this text was edited too.
   useEffect(() => {

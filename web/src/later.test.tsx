@@ -412,4 +412,59 @@ describe("editing saved messages", () => {
     expect(screen.queryByText("my edit")).toBeNull();
     expect(loadDraft("later-edit:1")).toBe("");
   });
+
+  it("keeps both edits when the replies to two saves cross", async () => {
+    server([message(1, "a"), message(2, "b")]);
+    await page();
+    api.auto.delete("update_later");
+    api.auto.delete("list_later");
+    type("a", "a2");
+    type("b", "b2");
+    await pass(LATER_SAVE_MS);
+    const [a, b] = [api.take("update_later"), api.take("update_later")];
+    await act(async () => b.resolve({ message: message(2, "b2"), revision: 2 }));
+    await act(async () => a.resolve({ message: message(1, "a2"), revision: 1 }));
+    expect(box("a2")).toBeTruthy();
+    expect(box("b2")).toBeTruthy();
+    expect(screen.getAllByText("changes saved")).toHaveLength(2);
+  });
+
+  it("takes another browser's text even when it is the old text again", async () => {
+    server([message(1, "old")]);
+    await page();
+    api.auto.delete("update_later");
+    type("old", "mine");
+    await pass(LATER_SAVE_MS);
+    const reply = api.take("update_later");
+    api.auto.set("list_later", () => ({ messages: [message(1, "old")], revision: 2 }));
+    await act(async () => api.stream("summary").push({ agents: [], notes_revision: 0, later_revision: 2 }));
+    await act(async () => reply.resolve({ message: message(1, "mine"), revision: 1 }));
+    expect(box("old")).toBeTruthy();
+  });
+
+  it("shows a kept edit whose message changed elsewhere, beside the newer text", async () => {
+    const s = server([message(1, "old")]);
+    const update = api.auto.get("update_later")!;
+    api.auto.set("update_later", () => {
+      throw new Error("unreachable");
+    });
+    const first = await page();
+    type("old", "my edit");
+    first.unmount();
+    await settle();
+    s.saved[0] = { ...s.saved[0], body: "theirs" };
+    api.auto.set("update_later", update);
+    await page();
+    expect(box("theirs")).toBeTruthy();
+    expect(screen.getByText("my edit")).toBeTruthy();
+    expect(screen.getByText(/was changed elsewhere/)).toBeTruthy();
+    // It stays while the message is edited, until dismissed.
+    type("theirs", "theirs, and mine");
+    await pass(LATER_SAVE_MS);
+    expect(s.saved[0].body).toBe("theirs, and mine");
+    expect(screen.getByText("my edit")).toBeTruthy();
+    fireEvent.click(screen.getByText("Dismiss"));
+    expect(screen.queryByText("my edit")).toBeNull();
+    expect(loadDraft("later-lost:1")).toBe("");
+  });
 });

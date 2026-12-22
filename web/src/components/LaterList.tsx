@@ -2,31 +2,45 @@ import { useEffect, useState } from "react";
 import { useBoard } from "../store";
 import type { LaterMessage } from "../types";
 import { ownedKey, saveDraft, storage } from "../util";
-import { LaterItem, laterEditKey, loadLaterEdit, type LaterEdit } from "./LaterItem";
+import { LaterItem, laterEditKey, laterLostKey, loadLaterEdit, type LaterEdit } from "./LaterItem";
 
-type LostEdit = LaterEdit & { id: number };
+interface LostEdit extends LaterEdit {
+  /** Its draft key. */
+  key: string;
+  /** What happened to the message elsewhere. */
+  fate: string;
+}
 
-/** Edits this browser keeps for messages no longer listed. */
-function lostEdits(later: LaterMessage[]): LostEdit[] {
-  const prefix = ownedKey("draft", "later-edit:");
-  if (prefix === null) return [];
-  const listed = new Set(later.map((m) => m.id));
+/** The ids with a draft kept under `prefix`. */
+function keptIds(prefix: string): number[] {
+  const owned = ownedKey("draft", prefix);
+  if (owned === null) return [];
   return storage
     .keys()
-    .filter((key) => key.startsWith(prefix))
-    .map((key) => Number(key.slice(prefix.length)))
-    .filter((id) => !listed.has(id))
-    .sort((a, b) => a - b)
-    .flatMap((id) => {
-      const edit = loadLaterEdit(id);
-      return edit ? [{ ...edit, id }] : [];
-    });
+    .filter((key) => key.startsWith(owned))
+    .map((key) => Number(key.slice(owned.length)))
+    .sort((a, b) => a - b);
+}
+
+/** Edits this browser keeps that can no longer be stored. */
+function lostEdits(later: LaterMessage[]): LostEdit[] {
+  const listed = new Set(later.map((m) => m.id));
+  const lost = [
+    ...keptIds("later-lost:").map((id) => ({ key: laterLostKey(id), fate: "changed" })),
+    ...keptIds("later-edit:")
+      .filter((id) => !listed.has(id))
+      .map((id) => ({ key: laterEditKey(id), fate: "sent or deleted" })),
+  ];
+  return lost.flatMap((l) => {
+    const edit = loadLaterEdit(l.key);
+    return edit ? [{ ...edit, ...l }] : [];
+  });
 }
 
 /**
  * Your saved messages, for one agent or for all. An edit whose message was
- * sent or deleted elsewhere before it was stored is shown, to copy, until it
- * is dismissed.
+ * changed, sent or deleted elsewhere before it was stored is shown, to copy,
+ * until it is dismissed.
  */
 export function LaterList({ agentId, onError }: { agentId?: number; onError: (error: string | null) => void }) {
   const { later } = useBoard();
@@ -42,9 +56,9 @@ export function LaterList({ agentId, onError }: { agentId?: number; onError: (er
   return (
     <ol className="later-list">
       {edits.map((e) => (
-        <li key={`lost-${e.id}`} className="later-item">
+        <li key={e.key} className="later-item">
           <div className="later-to error-text">
-            A message for {e.agent} was sent or deleted elsewhere before this edit was saved:
+            A message for {e.agent} was {e.fate} elsewhere before this edit was saved:
           </div>
           <div className="later-body">{e.text}</div>
           <div className="later-meta">
@@ -52,8 +66,8 @@ export function LaterList({ agentId, onError }: { agentId?: number; onError: (er
             <button
               className="btn small"
               onClick={() => {
-                saveDraft(laterEditKey(e.id), "");
-                setLost((old) => old.filter((o) => o.id !== e.id));
+                saveDraft(e.key, "");
+                setLost((old) => old.filter((o) => o.key !== e.key));
               }}
             >
               Dismiss

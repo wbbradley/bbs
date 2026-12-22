@@ -8,7 +8,9 @@ import { useEffect, useLayoutEffect, type RefObject } from "react";
 function fit(area: HTMLTextAreaElement) {
   area.style.overflowY = "hidden";
   area.style.height = "auto";
-  if (area.value) area.style.height = `${area.scrollHeight}px`;
+  // The height includes the borders; scrollHeight does not.
+  const borders = area.offsetHeight - area.clientHeight;
+  if (area.value) area.style.height = `${area.scrollHeight + borders}px`;
   // A pixel of slack absorbs fractional line heights.
   if (area.scrollHeight > area.clientHeight + 1) area.style.overflowY = "auto";
 }

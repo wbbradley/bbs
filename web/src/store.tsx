@@ -54,7 +54,7 @@ interface Board {
   syncLater: () => void;
   /**
    * Show an edited saved message at once, as the server stored it; false when
-   * a newer list is shown already.
+   * the list shown is already as new.
    */
   putLater: (change: { message: LaterMessage; revision: number }) => boolean;
   has: (capability: string) => boolean;
@@ -267,6 +267,8 @@ export function BoardProvider({
   // The queue is listed whole; one listing runs at a time, and one asked
   // for meanwhile (a newer revision, a change here) runs after it.
   const laterRevision = useRef(-1);
+  // The revision of the list shown; replies to edits here may be past it.
+  const laterListed = useRef(-1);
   const laterBusy = useRef(false);
   const laterAgain = useRef(false);
   const syncLater = useCallback(async () => {
@@ -287,7 +289,7 @@ export function BoardProvider({
           laterAgain.current = true;
           continue;
         }
-        laterRevision.current = r.revision;
+        laterRevision.current = laterListed.current = r.revision;
         setLater(r.messages);
         setLaterError(null);
       } while (laterAgain.current);
@@ -300,15 +302,13 @@ export function BoardProvider({
 
   const putLater = useCallback(
     ({ message, revision }: { message: LaterMessage; revision: number }) => {
-      // A newer list is already shown, perhaps with newer text.
-      if (revision < laterRevision.current) {
-        syncLater();
-        return false;
-      }
+      // The list shown already has this edit, or newer text. Replies for
+      // different messages can cross, so only a list says so.
+      if (revision <= laterListed.current) return false;
       setLater((old) => old && old.map((m) => (m.id === message.id ? message : m)));
       // Past the next revision, something else changed too.
       const skipped = revision > laterRevision.current + 1;
-      laterRevision.current = revision;
+      laterRevision.current = Math.max(laterRevision.current, revision);
       if (skipped) syncLater();
       return true;
     },
