@@ -51,15 +51,17 @@ option in both versions.
 
 ## Design
 
-**Configuration.** A harness gets `acp_version = 1 | 2 | "auto"`, with a
-default of `1` while v2 is in Preview. With `2` or `"auto"`, `run` asks for v2.
-If the agent answers v1, `"auto"` restarts the harness process and speaks v1
-(a v1 agent read the v2 `initialize` without v1's client capabilities, and
-may not take a second `initialize`). `2` fails instead. When v2 is
-stable, the default becomes `"auto"`.
+**Configuration.** A harness gets `acp_version = 1 | 2`, with a default of
+`1`. With `2`, `run` asks for v2 and fails if the agent answers v1. There is
+no automatic fallback: it would need a second start path (restart the harness
+process and speak v1, since a v1 agent may not take a second `initialize`)
+that is hard to test, for a choice whoever configures the harness already
+makes. The fleet's only ACP harness, Claude, serves both. Revisit when v2 is
+stable.
 
 **Code.** `acp.rs` becomes `acp/mod.rs`, shared JSON-RPC, MCP server and
-event plumbing, plus `acp/v1.rs` (today's code, unchanged) and `acp/v2.rs`.
+event plumbing, plus `acp/v1.rs` and `acp/v2.rs`. Moving today's code into
+`acp/v1.rs` is its own commit with no edits, so the review diff shows only v2.
 `Harness::Acp` holds either. Both stay hand-written over `serde_json`, as now
 and as `codex.rs` is. The Rust SDK (`agent-client-protocol` 5.10) has v2 only
 behind `unstable_protocol_v2`, and this client uses a small part of the
@@ -72,7 +74,7 @@ protocol.
 | `initialize` | `clientCapabilities`, `clientInfo`; caps `loadSession`, `sessionCapabilities.resume/systemPrompt` | `capabilities`, required `info`; `capabilities.session` implies new/resume/prompt/cancel; `session.systemPrompt` marker; markers are `{}` |
 | MCP server | `{name, command, args, env}` | adds `"type": "stdio"`; `command` must be absolute (resolve it from `PATH` first) |
 | Resume | `session/resume`, else `session/load` with replay suppressed | `session/resume` without `replayFrom` (no replay); `session/load` is gone |
-| Prompt | request returns `stopReason` | returns `messageId`; wait for `state_update` `idle` + `stopReason` (`error` is new); send `idempotencyKey` |
+| Prompt | request returns `stopReason` | returns `messageId`; wait for the parent session's `state_update` `idle` + `stopReason` (`error` is new); send `idempotencyKey` |
 | Steer | not possible | `session/prompt` during a running turn |
 | Cancel | `session/cancel`, then the prompt returns `cancelled` | same notification; turn ends with `idle` + `cancelled`; uninserted prompts get `-32800` |
 | Config options | `set_config_option {configId, value}`; option `id` | adds `"type": "id"`; options carry `configId` |
@@ -91,11 +93,25 @@ key. Steered mail is recorded as it is for Codex (`steer` records with
 `mail_ids`). If the agent answers `-32800` (the turn ended before it was
 inserted), the mail goes to the next turn, as a failed Codex steer does.
 
+Which turn the steered mail belongs to follows the rules Codex steering
+already has (HEADLESS.md, "Automatic owner replies" and "Turns"): when the
+owner's direct message is steered into a turn other mail started, the turn
+says so and its text is delivered to the owner from then on; other mail
+steered into an owner's turn does not stop its delivery; mail from an owner's
+reply mailbox is never steered and nothing is steered into its turn. Nothing
+here is specific to ACP.
+
+**Turn end and child sessions.** Turn state is taken only from the parent
+session id, as config, text and tool updates are today: a turn ends on the
+parent's `state_update` to `idle`. Child sessions (`subagent_update`, native
+subagents) report their own state, which does not end the turn.
+
 ## Tests and rollout
 
-- Fake-agent tests for v2 next to the v1 ones: negotiation, `"auto"`'s fallback
-  to v1, resume, prompt to `idle`, steer, cancel, permission and its
-  withdrawal, and the tool-call patches.
+- Fake-agent tests for v2 next to the v1 ones: negotiation (and failing on a
+  v1 answer), resume, prompt to `idle`, a child session going idle mid-turn,
+  steer (including an owner message steered into another turn), cancel,
+  permission and its withdrawal, and the tool-call patches.
 - Live check against claude-agent-acp with `acp_version = 2` on one agent
   (as the Opus 5.6 trial on theo-agent-0), comparing its activity log with a
   v1 agent's, then the fleet one agent at a time.
@@ -104,6 +120,4 @@ inserted), the mail goes to the next turn, as a failed Codex steer does.
 
 ## Open questions
 
-- Steer only for the owner's direct messages, as `mid_turn` decides today, or
-  for all mail? Unchanged by this design: it follows `mid_turn`.
 - Show `requires_action` in the web UI's agent status?
