@@ -1634,7 +1634,7 @@ dl.timer-meta dd {
 }
 .later-to .later-agent {
   width: auto;
-  max-width: 70%;
+  max-width: min(70%, 20rem);
   padding: 3px 6px;
   color: var(--agent);
 }

@@ -538,6 +538,31 @@ describe("changing the agent", () => {
     expect(screen.getByText(/already have 50/)).toBeTruthy();
   });
 
+  it("moves to the last agent picked, keeping the focus, when picks outrun the server", async () => {
+    const s = server([message(1, "hello")]);
+    const answer = api.auto.get("move_later")!;
+    await page();
+    api.auto.delete("move_later");
+    menu().focus();
+    pick(9);
+    await settle();
+    expect(menu().value).toBe("9");
+    expect(document.activeElement).toBe(menu());
+    pick(7);
+    pick(9);
+    pick(7);
+    await settle();
+    expect(menu().value).toBe("7");
+    api.auto.set("move_later", answer);
+    // The first pick fails, but it is no longer the one wanted.
+    await act(async () => api.take("move_later").reject(new Error("you already have 50 messages")));
+    expect(menu().value).toBe("7");
+    expect(s.saved[0].agent_id).toBe(7);
+    expect(screen.queryByText(/already have 50/)).toBeNull();
+    expect((screen.getByText("Send") as HTMLButtonElement).disabled).toBe(false);
+    expect(document.activeElement).toBe(menu());
+  });
+
   it("moves a retired agent's message, which can then be edited and sent", async () => {
     server([{ ...message(1, "orphan", 5), agent: "Old", retired: true }]);
     await page();
@@ -546,7 +571,8 @@ describe("changing the agent", () => {
     pick(7);
     await settle();
     expect(names()).toEqual(["Mateo", "Ana"]);
-    expect(screen.getByDisplayValue("orphan")).toBeTruthy();
+    // Fitted to its text, though the row was plain text before.
+    expect(screen.getByDisplayValue("orphan").style.height).not.toBe("");
     expect((screen.getByText("Send") as HTMLButtonElement).disabled).toBe(false);
   });
 });

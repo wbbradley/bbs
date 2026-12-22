@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentProps } from "react";
 import { rpc } from "../api";
 import { NameLink, paths } from "../router";
 import { useBoard } from "../store";
@@ -36,13 +36,23 @@ export function loadLaterEdit(key: string): LaterEdit | null {
   }
 }
 
+/** The editable text, fitted from the moment it replaces a retired agent's plain text. */
+function LaterText(props: ComponentProps<"textarea"> & { value: string }) {
+  const area = useRef<HTMLTextAreaElement>(null);
+  useFit(area, props.value);
+  return <textarea ref={area} rows={1} className="textarea later-text" {...props} />;
+}
+
 /** Which agent a saved message is for: any live one that reads its mail. */
 function AgentSelect({
   message: m,
+  picked,
   disabled,
   onChange,
 }: {
   message: LaterMessage;
+  /** The agent it is being moved to, if any. */
+  picked: number | null;
   disabled: boolean;
   onChange: (agentId: number) => void;
 }) {
@@ -62,7 +72,7 @@ function AgentSelect({
     <select
       className="input later-agent"
       aria-label="Agent this message is for"
-      value={m.agent_id}
+      value={picked ?? m.agent_id}
       disabled={disabled}
       onChange={(e) => onChange(Number(e.target.value))}
     >
@@ -108,7 +118,7 @@ export function LaterItem({
   // Why the last save failed; it matters only while the text is not stored.
   const [failed, setFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState<"send" | "delete" | "move" | null>(null);
-  const area = useRef<HTMLTextAreaElement>(null);
+  const [picked, setPicked] = useState<number | null>(null);
   // The same, as of now, for work that outlasts a render.
   const now = useRef({
     text,
@@ -120,6 +130,8 @@ export function LaterItem({
     editable,
     /** Being sent, discarded or moved: a double click does nothing more. */
     acting: false,
+    /** The agent last picked; a pick made during a move is moved to next. */
+    picked: agent_id,
     timer: undefined as number | undefined,
     saving: null as Promise<boolean> | null,
     again: false,
@@ -214,9 +226,27 @@ export function LaterItem({
     if (m.body !== s.stored) keep({ stored: m.body, text: s.text === s.stored ? m.body : s.text });
   }, [m.body, keep]);
 
-  useFit(area, text);
+  /** Move to the agent last picked, whatever became of the picks before it. */
+  const move = async () => {
+    const s = now.current;
+    for (;;) {
+      const to = s.picked;
+      try {
+        putLater(await rpc<{ message: LaterMessage; revision: number }>("move_later", { id, agent_id: to }));
+        if (s.picked === to) return;
+      } catch (e) {
+        if (s.picked === to) throw e;
+      }
+    }
+  };
 
-  const act = async (what: "send" | "delete" | "move", to?: number) => {
+  const pick = (to: number) => {
+    now.current.picked = to;
+    setPicked(to);
+    void act("move");
+  };
+
+  const act = async (what: "send" | "delete" | "move") => {
     const s = now.current;
     if (s.acting) return;
     s.acting = true;
@@ -227,7 +257,7 @@ export function LaterItem({
       window.clearTimeout(s.timer);
       if (s.saving) await s.saving;
       if (what === "move") {
-        putLater(await rpc<{ message: LaterMessage; revision: number }>("move_later", { id, agent_id: to }));
+        await move();
         if (s.text !== s.stored) s.timer = window.setTimeout(save, LATER_SAVE_MS);
         return;
       }
@@ -245,6 +275,7 @@ export function LaterItem({
       syncLater();
       s.acting = false;
       setBusy(null);
+      setPicked(null);
     }
   };
 
@@ -270,7 +301,13 @@ export function LaterItem({
           <span className="faint">to</span>{" "}
           {movable ? (
             <>
-              <AgentSelect message={m} disabled={busy !== null} onChange={(to) => void act("move", to)} />{" "}
+              {/* Still enabled during a move, which would otherwise drop the keyboard focus. */}
+              <AgentSelect
+                message={m}
+                picked={picked}
+                disabled={busy === "send" || busy === "delete"}
+                onChange={pick}
+              />{" "}
               {!m.retired && <NameLink to={paths.agent(m.agent)} className="faint">open</NameLink>}
             </>
           ) : m.retired ? (
@@ -285,10 +322,7 @@ export function LaterItem({
         </div>
       )}
       {editable ? (
-        <textarea
-          ref={area}
-          rows={1}
-          className="textarea later-text"
+        <LaterText
           aria-label={`Saved message for ${m.agent}`}
           value={text}
           readOnly={busy !== null}
