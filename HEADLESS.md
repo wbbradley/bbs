@@ -1009,6 +1009,8 @@ TODO: compaction settings.
 
 ## Roadmap
 
+- ACP v2 next to v1, chosen per harness; it lets ACP harnesses steer
+  ([proposal](ACP_V2.md)).
 - OpenCode (`opencode acp`).
 - Token budgets and quiet hours.
 - Interactive mode: a human talks to a headless agent directly.
