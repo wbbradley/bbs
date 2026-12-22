@@ -71,6 +71,7 @@ const POST_HUB_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0038_client_notices.sql"),
     include_str!("../migrations/0039_cc.sql"),
     include_str!("../migrations/0040_message_notices.sql"),
+    include_str!("../migrations/0041_later_unassigned.sql"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

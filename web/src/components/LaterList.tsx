@@ -58,7 +58,7 @@ export function LaterList({ agentId, onError }: { agentId?: number; onError: (er
       {edits.map((e) => (
         <li key={e.key} className="later-item">
           <div className="later-to error-text">
-            A message for {e.agent} was {e.fate} elsewhere before this edit was saved:
+            A message for {e.agent || "no agent yet"} was {e.fate} elsewhere before this edit was saved:
           </div>
           <div className="later-body">{e.text}</div>
           <div className="later-meta">

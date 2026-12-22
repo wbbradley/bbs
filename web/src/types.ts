@@ -275,7 +275,8 @@ export interface AgentNote {
   updated_at: string;
 }
 
-/** A message saved in your "Later" queue for one agent (later-queue.v1). */
+/** A message saved in your "Later" queue for one agent (later-queue.v1), or
+ * for none yet: agent_id 0, no name (later-unassigned.v1). */
 export interface LaterMessage {
   id: number;
   agent_id: number;

@@ -3,7 +3,8 @@ import { rpc } from "../api";
 import { NameLink, paths } from "../router";
 import { useBoard } from "../store";
 import type { LaterMessage } from "../types";
-import { ago, draftOwnerNow, fullTime, loadDraft, same, saveDraft } from "../util";
+import { ago, draftOwnerNow, fullTime, loadDraft, saveDraft } from "../util";
+import { AgentSelect } from "./AgentSelect";
 import { useFit } from "./useFit";
 
 export const LATER_LIMIT = 65536;
@@ -43,51 +44,6 @@ function LaterText(props: ComponentProps<"textarea"> & { value: string }) {
   return <textarea ref={area} rows={1} className="textarea later-text" {...props} />;
 }
 
-/** Which agent a saved message is for: any live one that reads its mail. */
-function AgentSelect({
-  message: m,
-  picked,
-  disabled,
-  onChange,
-}: {
-  message: LaterMessage;
-  /** The agent it is being moved to, if any. */
-  picked: number | null;
-  disabled: boolean;
-  onChange: (agentId: number) => void;
-}) {
-  const { agents, me } = useBoard();
-  const offered = agents
-    .filter((a) => a.id !== null && !a.send_only)
-    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
-  const mine = offered.filter((a) => same(a.owner, me.name));
-  const others = offered.filter((a) => !same(a.owner, me.name));
-  const options = (list: typeof offered) =>
-    list.map((a) => (
-      <option key={a.id} value={a.id!}>
-        {a.name}
-      </option>
-    ));
-  return (
-    <select
-      className="input later-agent"
-      aria-label="Agent this message is for"
-      value={picked ?? m.agent_id}
-      disabled={disabled}
-      onChange={(e) => onChange(Number(e.target.value))}
-    >
-      {!offered.some((a) => a.id === m.agent_id) && (
-        <option value={m.agent_id}>
-          {m.agent}
-          {m.retired && " (retired)"}
-        </option>
-      )}
-      {mine.length > 0 && <optgroup label="Your agents">{options(mine)}</optgroup>}
-      {others.length > 0 && <optgroup label="Other agents">{options(others)}</optgroup>}
-    </select>
-  );
-}
-
 /**
  * One saved message: edited in place and stored by itself when typing pauses,
  * sent, or discarded. Send stores the text first, so what is shown is what is
@@ -109,6 +65,7 @@ export function LaterItem({
   const { id, agent_id, agent } = m;
   const editable = board.has("later-edit.v1") && !m.retired;
   const movable = board.has("later-move.v1");
+  const unassigned = agent_id === 0;
   const [text, setText] = useState(() => {
     const kept = loadLaterEdit(laterEditKey(id));
     return kept?.stored === m.body ? kept.text : m.body;
@@ -303,12 +260,12 @@ export function LaterItem({
             <>
               {/* Still enabled during a move, which would otherwise drop the keyboard focus. */}
               <AgentSelect
-                message={m}
+                agent={m}
                 picked={picked}
                 disabled={busy === "send" || busy === "delete"}
                 onChange={pick}
               />{" "}
-              {!m.retired && <NameLink to={paths.agent(m.agent)} className="faint">open</NameLink>}
+              {!m.retired && !unassigned && <NameLink to={paths.agent(m.agent)} className="faint">open</NameLink>}
             </>
           ) : m.retired ? (
             <>
@@ -323,7 +280,7 @@ export function LaterItem({
       )}
       {editable ? (
         <LaterText
-          aria-label={`Saved message for ${m.agent}`}
+          aria-label={unassigned ? "Saved message for no agent yet" : `Saved message for ${m.agent}`}
           value={text}
           readOnly={busy !== null}
           onChange={(e) => edit(e.target.value)}
@@ -339,8 +296,8 @@ export function LaterItem({
         <span className="spacer" />
         <button
           className="btn small primary"
-          disabled={busy !== null || m.retired || !storable(text)}
-          title={m.retired ? `${m.agent} retired` : `Send to ${m.agent} now`}
+          disabled={busy !== null || m.retired || unassigned || !storable(text)}
+          title={m.retired ? `${m.agent} retired` : unassigned ? "Pick an agent first" : `Send to ${m.agent} now`}
           onClick={() => act("send")}
         >
           {busy === "send" ? "Sending…" : "Send"}

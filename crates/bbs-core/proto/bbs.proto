@@ -147,12 +147,12 @@ service Bbs {
   // send when it is free. All require a human caller, and only that human
   // sees them; an agent sees a message only once it is sent.
   rpc ListLater(ListLaterRequest) returns (ListLaterResponse);
-  // Save a message for one live agent.
+  // Save a message for one live agent, or for none yet (later-unassigned.v1).
   rpc AddLater(AddLaterRequest) returns (LaterChange);
   // Replace a saved message's text (later-edit.v1); the last write wins.
   rpc UpdateLater(UpdateLaterRequest) returns (LaterChange);
-  // Save a message for another live agent instead (later-move.v1), a retired
-  // agent's included.
+  // Save a message for another live agent instead (later-move.v1), or for none
+  // (later-unassigned.v1), a retired agent's included.
   rpc MoveLater(MoveLaterRequest) returns (LaterChange);
   // Discard a saved message.
   rpc DeleteLater(DeleteLaterRequest) returns (LaterChange);
@@ -1213,8 +1213,8 @@ message PutAgentNoteResponse { AgentNote note = 1; }
 // A message saved in a human's "Later" queue.
 message LaterMessage {
   int64 id = 1;
-  int64 agent_id = 2;
-  string agent = 3;      // display name; the id is the identity
+  int64 agent_id = 2;    // 0: for no agent yet (later-unassigned.v1); it can't be sent
+  string agent = 3;      // display name, empty for none; the id is the identity
   bool retired = 4;      // the agent retired: it can be discarded, not sent
   string body = 5;
   string created_at = 6; // RFC 3339 UTC
@@ -1225,7 +1225,7 @@ message ListLaterResponse {
   uint64 revision = 2;
 }
 message AddLaterRequest {
-  int64 agent_id = 1;
+  int64 agent_id = 1; // 0: for no agent yet (later-unassigned.v1)
   string body = 2; // as a message body: nonblank, at most 64 KiB
 }
 message UpdateLaterRequest {
@@ -1234,7 +1234,7 @@ message UpdateLaterRequest {
 }
 message MoveLaterRequest {
   int64 id = 1;
-  int64 agent_id = 2; // the agent it is for from now on
+  int64 agent_id = 2; // the agent it is for from now on; 0: none (later-unassigned.v1)
 }
 message DeleteLaterRequest { int64 id = 1; }
 message LaterChange {

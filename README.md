@@ -364,14 +364,17 @@ place: it is stored by itself when you pause typing, and **Send** stores it
 first, so what you see is what is sent. The last save wins between browsers.
 The **Later** page in the sidebar lists the messages you've saved for every
 agent, oldest first, with the same editing, Send and Delete. The agent each
-one is for is a menu there: pick another to change who gets it. In the conversation's message box, ⌘-Enter (Ctrl-Enter) saves the text to Later instead of sending
-it. The sidebar shows how many
-you've saved for each agent (⏲). They're stored on the server for you alone, so
+one is for is a menu there: pick another to change who gets it, or
+**Unassigned** for none yet. **New** there saves a message for an agent you
+pick, or unassigned; it can be sent once it has an agent.
+
+In the conversation's message box, ⌘-Enter (Ctrl-Enter) saves the text to Later
+instead of sending it. The sidebar shows how many you've saved for each agent (⏲). They're stored on the server for you alone, so
 they follow you between browsers, and an agent sees one only when you send it.
-You can keep up to 50 per agent. A retired agent's saved messages can be
+You can keep up to 50 per agent, and 50 unassigned. A retired agent's saved messages can be
 deleted, or moved to another agent, but not edited or sent. Needs a server
-advertising `later-queue.v1`, `later-edit.v1` to edit, and `later-move.v1` to
-change the agent.
+advertising `later-queue.v1`, `later-edit.v1` to edit, `later-move.v1` to
+change the agent, and `later-unassigned.v1` for **New** and unassigned messages.
 
 **Hub groups** (D134) appear on the Groups page below BBS's own groups: every
 Hub group each enrolled home shares with this BBS, by namespace, read from
@@ -1214,7 +1217,8 @@ to schema 37, which keeps request keys for `Send`, and releases after 0.54.0
 to schema 38, which keeps each human's client-notice setting, and releases
 after 0.55.0 to schema 39, which keeps each message's cc and one integration
 handoff per destination namespace, and releases after 0.56.0 to schema 40,
-which marks membership notices; older binaries refuse them.
+which marks membership notices, and releases after 0.57.1 to schema 41,
+which lets a saved "Later" message have no agent; older binaries refuse them.
 
 Version 0.25.0 moves to the Hub entity/address model (schema 27)
 and protocol epoch 3. It creates new databases at schema 27 but never
