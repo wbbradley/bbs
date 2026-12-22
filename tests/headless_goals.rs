@@ -306,14 +306,16 @@ async fn cancelling_between_turns_pauses_the_goal_and_releases_the_prompt() {
             .any(|r| r["event"] == "turn_end" && r["stop_reason"] == "interrupted")
     })
     .await;
-    let wire = rig.rows("goal-wire.jsonl");
-    assert_eq!(wire.iter().filter(|r| r["kind"] == "paused").count(), 1);
-    assert!(!wire.iter().any(|r| r["kind"] == "interrupted"));
     rig.send("AFTER_GOAL", None).await;
     rig.wait("goal-wire.jsonl", |r| {
         r.iter().any(|r| r["kind"] == "fresh-finished")
     })
     .await;
+    // The log and the wire are read apart, so the log's `turn_end` doesn't
+    // mean the wire's earlier rows were read; a later row on the wire does.
+    let wire = rig.rows("goal-wire.jsonl");
+    assert_eq!(wire.iter().filter(|r| r["kind"] == "paused").count(), 1);
+    assert!(!wire.iter().any(|r| r["kind"] == "interrupted"));
 }
 
 #[tokio::test]
@@ -337,11 +339,11 @@ async fn resume_does_not_use_a_foreign_goal_or_overwrite_a_newer_notification() 
         rig.send("START", None).await;
         rig.wait(LOG, |r| r.iter().any(|r| r["event"] == "turn_end"))
             .await;
-        assert!(
-            rig.rows("goal-wire.jsonl")
-                .iter()
-                .any(|r| r["kind"] == "goal-read")
-        );
+        // The log and the wire are read apart, so this row may come later.
+        rig.wait("goal-wire.jsonl", |r| {
+            r.iter().any(|r| r["kind"] == "goal-read")
+        })
+        .await;
     }
 }
 
