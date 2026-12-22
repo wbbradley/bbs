@@ -700,6 +700,7 @@ async fn rpc(
         "list_later" => list_later,
         "add_later" => add_later,
         "update_later" => update_later,
+        "move_later" => move_later,
         "delete_later" => delete_later,
         "send_later" => send_later,
         "timer_list" => timer_list,

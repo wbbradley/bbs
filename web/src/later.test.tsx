@@ -47,6 +47,13 @@ function server(saved: LaterMessage[]) {
     saved[i] = { ...saved[i], body: req.body as string };
     return { message: saved[i], revision: ++revision };
   });
+  api.auto.set("move_later", (req) => {
+    const i = saved.findIndex((m) => m.id === req.id);
+    if (i < 0) throw new Error(`no saved message ${req.id}; it was already sent or discarded`);
+    const agent = { 7: "Mateo", 9: "Ana" }[req.agent_id as number]!;
+    saved[i] = { ...saved[i], agent_id: req.agent_id as number, agent, retired: false };
+    return { message: saved[i], revision: ++revision };
+  });
   api.auto.set("send_later", (req) => {
     sent.push(drop(req.id).body);
     return { sent: { to: "Mateo", id: 1 }, revision: ++revision };
@@ -466,5 +473,106 @@ describe("editing saved messages", () => {
     fireEvent.click(screen.getByText("Dismiss"));
     expect(screen.queryByText("my edit")).toBeNull();
     expect(loadDraft("later-lost:1")).toBe("");
+  });
+});
+
+describe("changing the agent", () => {
+  const WITH_MOVE = { ...WITH_EDIT, capabilities: [...WITH_EDIT.capabilities, "later-move.v1"] } as unknown as ServerInfo;
+  const live = (id: number, name: string, owner: string, more = {}) => ({ id, name, owner, retired: false, groups: [], ...more });
+
+  const page = async () => {
+    api.auto.set("list_agents", () => ({
+      agents: [
+        live(9, "Ana", "bob"),
+        live(7, "Mateo", "ada"),
+        live(8, "Bot", "ada", { send_only: true }),
+      ],
+      humans: [],
+    }));
+    render(
+      <Board info={WITH_MOVE}>
+        <LaterPage openNav={() => {}} />
+      </Board>,
+    );
+    await settle();
+  };
+  const menu = () => screen.getByLabelText("Agent this message is for") as HTMLSelectElement;
+  const pick = (id: number) => fireEvent.change(menu(), { target: { value: String(id) } });
+  const names = () => [...menu().options].map((o) => o.text);
+
+  it("moves a message to the agent picked, storing a waiting edit, and sends it there", async () => {
+    const s = server([message(1, "hello")]);
+    const requests: unknown[] = [];
+    const send = api.auto.get("send_later")!;
+    api.auto.set("send_later", (req) => {
+      requests.push(req);
+      return send(req);
+    });
+    await page();
+    // Your own agents first, and none that never reads its mail.
+    expect(names()).toEqual(["Mateo", "Ana"]);
+    expect(menu().value).toBe("7");
+    fireEvent.change(screen.getByDisplayValue("hello"), { target: { value: "hello Ana" } });
+    pick(9);
+    await settle();
+    expect(menu().value).toBe("9");
+    expect(s.saved[0]).toMatchObject({ agent_id: 9, body: "hello Ana" });
+    expect(screen.getByText("open").getAttribute("href")).toBe("/agents/Ana");
+    fireEvent.click(screen.getByText("Send"));
+    await settle();
+    expect(requests).toEqual([{ id: 1, agent_id: 9 }]);
+  });
+
+  it("can't be sent while the change is on its way, and keeps the agent if it fails", async () => {
+    const s = server([message(1, "hello")]);
+    await page();
+    api.auto.delete("move_later");
+    pick(9);
+    await settle();
+    fireEvent.click(screen.getByText("Send"));
+    await settle();
+    expect(s.sent).toEqual([]);
+    await act(async () => api.take("move_later").reject(new Error("you already have 50 messages")));
+    expect(menu().value).toBe("7");
+    expect(menu().disabled).toBe(false);
+    expect(screen.getByText(/already have 50/)).toBeTruthy();
+  });
+
+  it("moves to the last agent picked, keeping the focus, when picks outrun the server", async () => {
+    const s = server([message(1, "hello")]);
+    const answer = api.auto.get("move_later")!;
+    await page();
+    api.auto.delete("move_later");
+    menu().focus();
+    pick(9);
+    await settle();
+    expect(menu().value).toBe("9");
+    expect(document.activeElement).toBe(menu());
+    pick(7);
+    pick(9);
+    pick(7);
+    await settle();
+    expect(menu().value).toBe("7");
+    api.auto.set("move_later", answer);
+    // The first pick fails, but it is no longer the one wanted.
+    await act(async () => api.take("move_later").reject(new Error("you already have 50 messages")));
+    expect(menu().value).toBe("7");
+    expect(s.saved[0].agent_id).toBe(7);
+    expect(screen.queryByText(/already have 50/)).toBeNull();
+    expect((screen.getByText("Send") as HTMLButtonElement).disabled).toBe(false);
+    expect(document.activeElement).toBe(menu());
+  });
+
+  it("moves a retired agent's message, which can then be edited and sent", async () => {
+    server([{ ...message(1, "orphan", 5), agent: "Old", retired: true }]);
+    await page();
+    expect(names()).toEqual(["Old (retired)", "Mateo", "Ana"]);
+    expect((screen.getByText("Send") as HTMLButtonElement).disabled).toBe(true);
+    pick(7);
+    await settle();
+    expect(names()).toEqual(["Mateo", "Ana"]);
+    // Fitted to its text, though the row was plain text before.
+    expect(screen.getByDisplayValue("orphan").style.height).not.toBe("");
+    expect((screen.getByText("Send") as HTMLButtonElement).disabled).toBe(false);
   });
 });

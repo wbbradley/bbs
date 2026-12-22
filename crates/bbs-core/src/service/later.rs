@@ -42,6 +42,21 @@ pub fn list_later(
     })
 }
 
+/// Refuse to save another message for an agent that is not live or has the most
+/// already.
+fn check_agent(conn: &Connection, human: i64, agent: i64) -> Result<()> {
+    if agent <= 0 || !db::agent_is_live(conn, agent)? {
+        bail!("a message for later needs a live agent; this one is unknown or retired");
+    }
+    if store::count(conn, human, agent)? >= MAX_LATER_PER_AGENT {
+        bail!(
+            "you already have {MAX_LATER_PER_AGENT} messages saved for this agent; \
+             send or discard one first"
+        );
+    }
+    Ok(())
+}
+
 /// Save a message for one live agent.
 pub fn add_later(
     conn: &mut Connection,
@@ -51,15 +66,7 @@ pub fn add_later(
     validate_body(&req.body)?;
     with_ctx(conn, caller, |ctx| {
         let me = ctx.human()?;
-        if req.agent_id <= 0 || !db::agent_is_live(ctx.conn, req.agent_id)? {
-            bail!("a message for later needs a live agent; this one is unknown or retired");
-        }
-        if store::count(ctx.conn, me.id, req.agent_id)? >= MAX_LATER_PER_AGENT {
-            bail!(
-                "you already have {MAX_LATER_PER_AGENT} messages saved for this agent; \
-                 send or discard one first"
-            );
-        }
+        check_agent(ctx.conn, me.id, req.agent_id)?;
         let (id, revision) = store::add(ctx.conn, me.id, req.agent_id, &req.body, &ctx.now_s)?;
         let row = store::get(ctx.conn, me.id, id)?.expect("just saved");
         Ok(proto::LaterChange {
@@ -94,6 +101,35 @@ pub fn update_later(
             store::update(ctx.conn, me.id, row.id, &req.body)?
         };
         row.body = req.body;
+        Ok(proto::LaterChange {
+            message: Some(message(row)),
+            revision: revision as u64,
+        })
+    })
+}
+
+/// Save one of the caller's messages for another live agent instead. The same
+/// agent again changes nothing, the revision included.
+pub fn move_later(
+    conn: &mut Connection,
+    caller: &Caller,
+    req: proto::MoveLaterRequest,
+) -> Result<proto::LaterChange> {
+    with_ctx(conn, caller, |ctx| {
+        let me = ctx.human()?;
+        let Some(row) = store::get(ctx.conn, me.id, req.id)? else {
+            bail!(
+                "no saved message {}; it was already sent or discarded",
+                req.id
+            );
+        };
+        let revision = if row.agent_id == req.agent_id {
+            store::revision(ctx.conn, me.id)?
+        } else {
+            check_agent(ctx.conn, me.id, req.agent_id)?;
+            store::set_agent(ctx.conn, me.id, row.id, req.agent_id)?
+        };
+        let row = store::get(ctx.conn, me.id, row.id)?.expect("read above");
         Ok(proto::LaterChange {
             message: Some(message(row)),
             revision: revision as u64,
@@ -140,6 +176,9 @@ pub fn send_later(
         };
         if row.retired {
             bail!("{} retired; discard the message instead", row.agent);
+        }
+        if req.agent_id.is_some_and(|seen| seen != row.agent_id) {
+            bail!("not sent: this message is for {} now", row.agent);
         }
         let target = db::Principal {
             kind: db::Kind::Agent,
@@ -236,7 +275,19 @@ mod tests {
         }
 
         fn send(&mut self, who: &Caller, id: i64) -> Result<proto::SendLaterResponse> {
-            send_later(&mut self.conn, who, proto::SendLaterRequest { id })
+            send_later(
+                &mut self.conn,
+                who,
+                proto::SendLaterRequest { id, agent_id: None },
+            )
+        }
+
+        fn move_to(&mut self, who: &Caller, id: i64, agent_id: i64) -> Result<proto::LaterChange> {
+            move_later(
+                &mut self.conn,
+                who,
+                proto::MoveLaterRequest { id, agent_id },
+            )
         }
 
         fn delete(&mut self, who: &Caller, id: i64) -> Result<proto::LaterChange> {
@@ -341,6 +392,79 @@ mod tests {
         service::bye(&mut b.conn, &mateo).unwrap();
         let err = b.update(&will, kept, "x").unwrap_err();
         assert!(format!("{err:#}").contains("retired"), "{err:#}");
+    }
+
+    #[test]
+    fn a_moved_message_goes_to_its_new_agent_only() {
+        let mut b = Board::new();
+        let (will, ada) = (b.will.clone(), b.ada.clone());
+        let (mateo, mateo_id) = b.mateo.clone();
+        // Another human's agent will do, as when saving.
+        let (ines, ines_id) = agent(&mut b.conn, &ada, "Ines");
+        let id = b.add(&will, mateo_id, "hello").unwrap().message.unwrap().id;
+        let change = b.move_to(&will, id, ines_id).unwrap();
+        let moved = change.message.unwrap();
+        assert_eq!((moved.id, moved.agent_id), (id, ines_id));
+        assert_eq!(
+            (moved.agent.as_str(), moved.body.as_str()),
+            ("Ines", "hello")
+        );
+        assert_eq!(change.revision, 2);
+        assert_eq!(b.summary_revision(&will), Some(2));
+        // The same agent again is no change.
+        assert_eq!(b.move_to(&will, id, ines_id).unwrap().revision, 2);
+        // Only its human may move it, and only to an agent that exists.
+        assert!(b.move_to(&ada, id, mateo_id).is_err());
+        assert!(b.move_to(&mateo, id, mateo_id).is_err());
+        assert!(b.move_to(&will, id, 0).is_err());
+        assert!(b.move_to(&will, id, 999).is_err());
+        // A page still showing the old agent can't send it to the new one.
+        let stale = proto::SendLaterRequest {
+            id,
+            agent_id: Some(mateo_id),
+        };
+        let err = send_later(&mut b.conn, &will, stale).unwrap_err();
+        assert!(format!("{err:#}").contains("for Ines now"), "{err:#}");
+        let seen = proto::SendLaterRequest {
+            id,
+            agent_id: Some(ines_id),
+        };
+        send_later(&mut b.conn, &will, seen).unwrap();
+        assert_eq!(b.inbox(&ines), ["hello"]);
+        assert!(b.inbox(&mateo).is_empty());
+        let err = b.move_to(&will, id, mateo_id).unwrap_err();
+        assert!(format!("{err:#}").contains("already sent"), "{err:#}");
+    }
+
+    #[test]
+    fn moving_rescues_a_retired_agents_message_and_keeps_the_limit() {
+        let mut b = Board::new();
+        let will = b.will.clone();
+        let (mateo, mateo_id) = b.mateo.clone();
+        let (_, ines_id) = agent(&mut b.conn, &will, "Ines");
+        let id = b
+            .add(&will, mateo_id, "rescued")
+            .unwrap()
+            .message
+            .unwrap()
+            .id;
+        let theirs = b.add(&will, ines_id, "stays").unwrap().message.unwrap().id;
+        service::bye(&mut b.conn, &mateo).unwrap();
+        assert!(b.move_to(&will, theirs, mateo_id).is_err());
+        assert!(
+            !b.move_to(&will, id, ines_id)
+                .unwrap()
+                .message
+                .unwrap()
+                .retired
+        );
+        let (_, full_id) = agent(&mut b.conn, &will, "Full");
+        for i in 0..MAX_LATER_PER_AGENT {
+            b.add(&will, full_id, &format!("m{i}")).unwrap();
+        }
+        let err = b.move_to(&will, id, full_id).unwrap_err();
+        assert!(format!("{err:#}").contains("already have"), "{err:#}");
+        assert_eq!(b.list(&will).messages[0].agent_id, ines_id);
     }
 
     #[test]

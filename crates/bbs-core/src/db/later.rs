@@ -96,6 +96,16 @@ pub fn update(conn: &Connection, human: i64, id: i64, body: &str) -> Result<i64>
     bump(conn, human)
 }
 
+/// Save one of the human's messages for `agent` instead, returning the new
+/// revision.
+pub fn set_agent(conn: &Connection, human: i64, id: i64, agent: i64) -> Result<i64> {
+    conn.execute(
+        "UPDATE later_messages SET agent_id = ?3 WHERE human_id = ?1 AND id = ?2",
+        params![human, id, agent],
+    )?;
+    bump(conn, human)
+}
+
 /// Remove one of the human's messages, returning the new revision, or None
 /// when there is no such message.
 pub fn remove(conn: &Connection, human: i64, id: i64) -> Result<Option<i64>> {
