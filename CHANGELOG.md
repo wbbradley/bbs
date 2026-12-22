@@ -8,6 +8,15 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- Web: **New** on the **Later** page saves a message there, for an agent you
+  pick or for none yet. One without an agent can be edited and is sent once
+  you pick one; any saved message can be set back to unassigned.
+  `AddLater` and `MoveLater` take agent 0 for none (`later-unassigned.v1`).
+  Migration 0041 lets `later_messages.agent_id` be NULL. **Schema 41**:
+  rolling back needs the backup taken before it.
+
 ## 0.57.1 - 2026-12-22
 
 ### Added

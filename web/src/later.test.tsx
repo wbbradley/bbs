@@ -16,6 +16,8 @@ const WITH_LATER = { ...INFO, capabilities: [...INFO.capabilities, "later-queue.
 
 const WITH_EDIT = { ...WITH_LATER, capabilities: [...WITH_LATER.capabilities, "later-edit.v1"] } as unknown as ServerInfo;
 
+const AGENTS: Record<number, string> = { 0: "", 7: "Mateo", 9: "Ana" };
+
 /** A server's queue: list, add, edit, send and delete answered from `saved`. */
 function server(saved: LaterMessage[]) {
   let revision = 0;
@@ -32,7 +34,7 @@ function server(saved: LaterMessage[]) {
     const m: LaterMessage = {
       id: next++,
       agent_id: req.agent_id as number,
-      agent: "Mateo",
+      agent: AGENTS[req.agent_id as number],
       retired: false,
       body: req.body as string,
       created_at: "2026-12-11T12:00:00Z",
@@ -50,7 +52,7 @@ function server(saved: LaterMessage[]) {
   api.auto.set("move_later", (req) => {
     const i = saved.findIndex((m) => m.id === req.id);
     if (i < 0) throw new Error(`no saved message ${req.id}; it was already sent or discarded`);
-    const agent = { 7: "Mateo", 9: "Ana" }[req.agent_id as number]!;
+    const agent = AGENTS[req.agent_id as number];
     saved[i] = { ...saved[i], agent_id: req.agent_id as number, agent, retired: false };
     return { message: saved[i], revision: ++revision };
   });
@@ -574,5 +576,128 @@ describe("changing the agent", () => {
     // Fitted to its text, though the row was plain text before.
     expect(screen.getByDisplayValue("orphan").style.height).not.toBe("");
     expect((screen.getByText("Send") as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe("new messages on the Later page", () => {
+  const WITH_NEW = {
+    ...WITH_EDIT,
+    capabilities: [...WITH_EDIT.capabilities, "later-move.v1", "later-unassigned.v1"],
+  } as unknown as ServerInfo;
+  const page = async () => {
+    api.auto.set("list_agents", () => ({
+      agents: [{ id: 7, name: "Mateo", owner: "ada", retired: false, groups: [] }],
+      humans: [],
+    }));
+    const view = render(
+      <Board info={WITH_NEW}>
+        <LaterPage openNav={() => {}} />
+      </Board>,
+    );
+    await settle();
+    return view;
+  };
+  const menus = () => screen.getAllByLabelText("Agent this message is for") as HTMLSelectElement[];
+  const write = (text: string) => fireEvent.change(screen.getByLabelText("New message"), { target: { value: text } });
+  const sendButton = () => screen.getByText("Send") as HTMLButtonElement;
+
+  it("saves an unassigned message, which can be sent once it has an agent", async () => {
+    const s = server([]);
+    await page();
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    expect([...menus()[0].options].map((o) => o.text)).toEqual(["Unassigned", "Mateo"]);
+    expect(menus()[0].value).toBe("0");
+    write("for whom?");
+    fireEvent.click(screen.getByText("Save for later"));
+    await settle();
+    expect(s.saved).toMatchObject([{ agent_id: 0, body: "for whom?" }]);
+    // The form closes, and nothing is left to save again.
+    expect(screen.queryByLabelText("New message")).toBeNull();
+    expect(loadDraft("later-new")).toBe("");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "New" }));
+    expect(sendButton().disabled).toBe(true);
+    expect(screen.queryByText("open")).toBeNull();
+    fireEvent.change(menus()[0], { target: { value: "7" } });
+    await settle();
+    expect(sendButton().disabled).toBe(false);
+    fireEvent.change(menus()[0], { target: { value: "0" } });
+    await settle();
+    expect(s.saved[0].agent_id).toBe(0);
+    expect(sendButton().disabled).toBe(true);
+  });
+
+  it("saves for the agent picked, and keeps the text when that fails", async () => {
+    const s = server([]);
+    const add = api.auto.get("add_later")!;
+    api.auto.set("add_later", () => {
+      throw new Error("unreachable");
+    });
+    await page();
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    fireEvent.change(menus()[0], { target: { value: "7" } });
+    write("hello");
+    fireEvent.click(screen.getByText("Save for later"));
+    await settle();
+    expect(screen.getByText("unreachable")).toBeTruthy();
+    expect((screen.getByLabelText("New message") as HTMLTextAreaElement).value).toBe("hello");
+    expect(menus()[0].value).toBe("7");
+    api.auto.set("add_later", add);
+    fireEvent.click(screen.getByText("Save for later"));
+    await settle();
+    expect(s.saved).toMatchObject([{ agent_id: 7, body: "hello" }]);
+  });
+
+  it("can't be closed during a save, and keeps text written on the page opened anew", async () => {
+    server([]);
+    const first = await page();
+    api.auto.delete("add_later");
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    write("one");
+    fireEvent.click(screen.getByText("Save for later"));
+    await settle();
+    const close = screen.getByText("Close") as HTMLButtonElement;
+    expect(close.disabled).toBe(true);
+    const reply = api.take("add_later");
+    first.unmount();
+    await page();
+    write("one, and two");
+    await act(async () => reply.resolve({ message: message(1, "one", 0), revision: 1 }));
+    expect((screen.getByLabelText("New message") as HTMLTextAreaElement).value).toBe("one, and two");
+    expect(loadDraft("later-new")).toBe("one, and two");
+  });
+
+  it("shows the agent picked before any text was written, then and later", async () => {
+    server([]);
+    const first = await page();
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    fireEvent.change(menus()[0], { target: { value: "7" } });
+    fireEvent.click(screen.getByText("Close"));
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    expect(menus()[0].value).toBe("7");
+    write("hi");
+    first.unmount();
+    await page();
+    expect(menus()[0].value).toBe("7");
+    fireEvent.click(screen.getByText("Save for later"));
+    await settle();
+    // The next message starts unassigned.
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    expect(menus()[0].value).toBe("0");
+  });
+
+  it("shows text left unsaved when the page is opened again", async () => {
+    server([]);
+    const first = await page();
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    fireEvent.change(menus()[0], { target: { value: "7" } });
+    write("half a thought");
+    first.unmount();
+    await page();
+    expect(menus()[0].value).toBe("7");
+    expect((screen.getByLabelText("New message") as HTMLTextAreaElement).value).toBe("half a thought");
+    fireEvent.click(screen.getByText("Close"));
+    expect(screen.queryByLabelText("New message")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    expect((screen.getByLabelText("New message") as HTMLTextAreaElement).value).toBe("half a thought");
   });
 });

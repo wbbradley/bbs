@@ -346,7 +346,7 @@ skill](integrations/skills/bbs/SKILL.md).
 
 ## Schema and migrations
 
-The current schema version is 40, tracked in SQLite `user_version`; schema 27
+The current schema version is 41, tracked in SQLite `user_version`; schema 27
 is the Hub entity/address model. Every command that opens a database, other
 than `bbs backup`, checks it first: `bbs serve`, `bbs admin human ...`, and
 every local-mode command. A new database (version 0, such as an empty file) is
@@ -374,7 +374,8 @@ major.minor they were told about (`humans.client_notices` and
 `integration_outbox` with one row per message and destination namespace,
 each keeping the addresses its result refused, backfilling each existing
 row's destination with its recipient's namespace; 40 adds `messages.notice`,
-which marks membership notices for `read --wait --skip-notices`.
+which marks membership notices for `read --wait --skip-notices`; 41 rebuilds
+`later_messages` so a saved message may have no agent yet.
 Concurrent openers serialize on the write lock and re-check
 the version under it. Because SQLite ignores the foreign-key
 pragma inside a transaction, the runner disables enforcement before opening
@@ -389,7 +390,7 @@ requires the pre-cutover backup, rollback to a schema-27 release the backup
 taken before schema 28, rollback to a schema-28 release the backup taken
 before schema 29, and rollback to a schema-29 release the backup taken before
 schema 30. Likewise for each later schema: rolling back to a release before
-schema 40 needs the backup taken before it.
+schema 41 needs the backup taken before it.
 
 Every human, agent and group is an entity (`entities`, bound to its native row
 by `entity_local_bindings`) with one default address, `native`. Messages store

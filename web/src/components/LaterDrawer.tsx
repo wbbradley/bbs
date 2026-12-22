@@ -1,9 +1,6 @@
-import { useRef, useState } from "react";
-import { rpc } from "../api";
+import { useState } from "react";
 import { useBoard } from "../store";
-import { loadDraft, saveDraft } from "../util";
-import { MicButton } from "./Dictation";
-import { LATER_LIMIT } from "./LaterItem";
+import { LaterAdd } from "./LaterAdd";
 import { LaterList } from "./LaterList";
 
 /**
@@ -14,36 +11,7 @@ import { LaterList } from "./LaterList";
 export function LaterDrawer({ agentId, agent, onClose }: { agentId: number; agent: string; onClose: () => void }) {
   const board = useBoard();
   const saved = (board.later ?? []).filter((m) => m.agent_id === agentId);
-  const draftKey = `later:${agentId}`;
-  const [text, setText] = useState(() => loadDraft(draftKey));
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Set at once, unlike `busy`, so a fast second click can't start another call.
-  const running = useRef(false);
-  const area = useRef<HTMLTextAreaElement>(null);
-  const bytes = new TextEncoder().encode(text).length;
-
-  const edit = (value: string) => {
-    setText(value);
-    saveDraft(draftKey, value);
-  };
-
-  const add = async () => {
-    if (running.current || !text.trim() || bytes > LATER_LIMIT) return;
-    running.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      await rpc("add_later", { agent_id: agentId, body: text });
-      edit("");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      board.syncLater();
-      running.current = false;
-      setBusy(false);
-    }
-  };
 
   return (
     <aside className="drawer">
@@ -65,34 +33,7 @@ export function LaterDrawer({ agentId, agent, onClose }: { agentId: number; agen
           )
         )}
         <LaterList agentId={agentId} onError={setError} />
-        <div className="dictate later-add">
-          <textarea
-            ref={area}
-            className="textarea"
-            value={text}
-            onChange={(e) => edit(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                e.preventDefault();
-                add();
-              }
-            }}
-            placeholder="A message to send later. Only you see it until you send it."
-            autoFocus
-          />
-          <MicButton target={area} value={text} onChange={edit} />
-        </div>
-        <div className="composer-hint">
-          <span className={error ? "error-text" : ""}>{error ?? `${saved.length} saved`}</span>
-          <span className="spacer" />
-          <button
-            className="btn small"
-            disabled={busy || !text.trim() || bytes > LATER_LIMIT || board.later === null}
-            onClick={add}
-          >
-            {busy ? "Saving…" : "Save for later"}
-          </button>
-        </div>
+        <LaterAdd agentId={agentId} status={`${saved.length} saved`} error={error} onError={setError} />
       </div>
     </aside>
   );

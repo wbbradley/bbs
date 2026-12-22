@@ -1653,11 +1653,20 @@ dl.timer-meta dd {
   font-size: 12px;
 }
 .later-meta .spacer,
-.drawer-body.later .composer-hint .spacer {
+.drawer-body.later .composer-hint .spacer,
+.later-new .composer-hint .spacer {
   flex: 1;
 }
 .drawer-body.later .later-add .textarea {
   min-height: 120px;
+}
+.later-new {
+  margin-bottom: 12px;
+}
+.later-new .later-add .textarea {
+  display: block;
+  max-height: 40vh;
+  resize: none;
 }
 
 /* D134: Hub groups */
