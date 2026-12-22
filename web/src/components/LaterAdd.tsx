@@ -9,7 +9,7 @@ import { useFit } from "./useFit";
 
 /** Text kept in this browser for a new message whose agent is picked here. */
 export const LATER_NEW_DRAFT = "later-new";
-/** The agent picked for that text. */
+/** The agent picked for that message, kept from before any text is written. */
 const LATER_NEW_AGENT = "later-new-agent";
 
 const NOBODY = { agent_id: 0, agent: "", retired: false };
@@ -46,7 +46,7 @@ export function LaterAdd({
   const board = useBoard();
   const draftKey = agentId === undefined ? LATER_NEW_DRAFT : `later:${agentId}`;
   const [text, setText] = useState(() => loadDraft(draftKey));
-  const [to, setTo] = useState(() => (text ? loadAgent() : NOBODY));
+  const [to, setTo] = useState(loadAgent);
   const [busy, setBusy] = useState(false);
   // Set at once, unlike `busy`, so a fast second click can't start another call.
   const running = useRef(false);

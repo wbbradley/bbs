@@ -666,6 +666,25 @@ describe("new messages on the Later page", () => {
     expect(loadDraft("later-new")).toBe("one, and two");
   });
 
+  it("shows the agent picked before any text was written, then and later", async () => {
+    server([]);
+    const first = await page();
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    fireEvent.change(menus()[0], { target: { value: "7" } });
+    fireEvent.click(screen.getByText("Close"));
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    expect(menus()[0].value).toBe("7");
+    write("hi");
+    first.unmount();
+    await page();
+    expect(menus()[0].value).toBe("7");
+    fireEvent.click(screen.getByText("Save for later"));
+    await settle();
+    // The next message starts unassigned.
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    expect(menus()[0].value).toBe("0");
+  });
+
   it("shows text left unsaved when the page is opened again", async () => {
     server([]);
     const first = await page();
