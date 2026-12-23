@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.57.2 - 2026-12-23
+
 ### Added
 
 - Web: **New** on the **Later** page saves a message there, for an agent you
