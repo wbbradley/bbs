@@ -4,7 +4,7 @@ import { NameLink, paths } from "../router";
 import { useBoardIfAny } from "../store";
 import { ReplyAll } from "./ReplyAll";
 import { Kind, type Message } from "../types";
-import { clock, fullTime, isRemoteName, same, withMailbox } from "../util";
+import { clock, fullTime, isRemoteName, remoteAddress, same, withMailbox } from "../util";
 
 export type MessageMode =
   /** An agent conversation: mail with the viewer is unadorned. */
@@ -14,10 +14,17 @@ export type MessageMode =
   /** The board feed: every message as a card. */
   | { kind: "feed" };
 
-/** Agents link to their conversation; humans have no page. */
+/** Agents and remote correspondents link to their conversation; humans have no page. */
 function Name({ name, kind }: { name: string; kind: number }) {
-  // Another installation's entity has no page here.
-  if (kind === Kind.Remote) return <span className="remote">{name}</span>;
+  const board = useBoardIfAny();
+  if (kind === Kind.Remote) {
+    if (!board?.has("remote-mail.v1")) return <span className="remote">{name}</span>;
+    return (
+      <NameLink to={paths.agent(remoteAddress(name))} className="remote">
+        {name}
+      </NameLink>
+    );
+  }
   if (kind !== Kind.Agent) return <span className="human">{name}</span>;
   return (
     <NameLink to={paths.agent(name)} className="agent">
@@ -104,19 +111,24 @@ export const MessageView = memo(function MessageView({
   // viewer's own chat.
   const mailbox = !!(m.from_mailbox || m.to_mailbox);
   if (mode.kind === "agent" && !mailbox) {
-    const toAgent = !m.to_group && same(m.to_name, mode.agent);
-    const fromAgent = m.from_kind === Kind.Agent && same(m.from_name, mode.agent);
+    const remote = isRemoteName(mode.agent);
+    const is = (name: string | null) => (remote ? !!name && remoteAddress(name) === mode.agent : same(name, mode.agent));
+    const toAgent = !m.to_group && is(m.to_name);
+    const fromAgent = m.from_kind === (remote ? Kind.Remote : Kind.Agent) && is(m.from_name);
     if (fromMe && toAgent) {
       return (
         <div className={`msg mine${hl}`} id={id} title={fullTime(m.created_at)}>
           <div className="msg-body">
             <Markdown text={m.body} />
           </div>
-          {!m.read_at && <span className="unread">unread</span>}
+          {/* Another installation never says when its entity reads mail. */}
+          {!remote && !m.read_at && <span className="unread">unread</span>}
         </div>
       );
     }
-    if (fromAgent && !m.to_group && same(m.to_name, me) && !m.cc?.length && !m.thread_group) {
+    // A group's copy is a card, which names its author.
+    const plain = !m.cc?.length && !m.thread_group && !m.original_from;
+    if (fromAgent && !m.to_group && same(m.to_name, me) && plain) {
       return (
         <div className={`msg reply${hl}`} id={id} title={fullTime(m.created_at)}>
           <div className="msg-body">
@@ -153,6 +165,12 @@ export const MessageView = memo(function MessageView({
       <div className="msg-head">
         <span className="names">
           <span className="faint">• </span>
+          {m.original_from && (
+            <>
+              <Name name={m.original_from} kind={Kind.Remote} />
+              <span className="faint"> via </span>
+            </>
+          )}
           <Name name={withMailbox(m.from_name, m.from_mailbox)} kind={m.from_kind} />
           {showTo && (
             <>

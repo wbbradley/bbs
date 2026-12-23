@@ -1859,6 +1859,7 @@ mod tests {
                             unread_messages: n as u32,
                             ..Default::default()
                         }],
+                        remotes: Vec::new(),
                         notes_revision: None,
                         blockers_revision: None,
                         later_revision: None,

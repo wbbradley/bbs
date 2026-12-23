@@ -11,6 +11,7 @@ import {
   type LaterMessage,
   type ListBlockersResponse,
   type Principal,
+  type RemoteCorrespondent,
   type ServerInfo,
 } from "./types";
 import { same, storage } from "./util";
@@ -28,6 +29,8 @@ interface Board {
   agents: LiveAgent[];
   humans: Human[];
   agentsLoaded: boolean;
+  /** Senders on other installations; none from a server without remote-mail.v1. */
+  remotes: RemoteCorrespondent[];
   summary: WatchState;
   groups: Group[];
   groupsLoaded: boolean;
@@ -141,6 +144,7 @@ export function BoardProvider({
   const [humans, setHumans] = useState<Human[]>([]);
   const [agentsLoaded, setAgentsLoaded] = useState(false);
   const [summaries, setSummaries] = useState<Map<string, AgentSummary>>(new Map());
+  const [remotes, setRemotes] = useState<RemoteCorrespondent[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
   const [groupsLoaded, setGroupsLoaded] = useState(false);
   const [blockers, setBlockers] = useState<ListBlockersResponse | null>(null);
@@ -331,6 +335,7 @@ export function BoardProvider({
 
   const summary = useWatch<{
     agents: AgentSummary[];
+    remotes?: RemoteCorrespondent[];
     notes_revision: number | null;
     blockers_revision?: number | null;
     later_revision?: number | null;
@@ -341,6 +346,7 @@ export function BoardProvider({
       const map = new Map<string, AgentSummary>();
       for (const s of snap.agents) map.set(s.agent.toLowerCase(), s);
       setSummaries(map);
+      setRemotes(snap.remotes ?? []);
       // A new or retired agent changes the set; list again for its details.
       const names = [...map.keys()].sort().join("\n");
       if (names !== knownNames.current) {
@@ -425,6 +431,7 @@ export function BoardProvider({
     agents,
     humans,
     agentsLoaded,
+    remotes,
     summary,
     groups,
     groupsLoaded,

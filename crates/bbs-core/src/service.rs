@@ -2229,7 +2229,6 @@ pub fn set_focus(
     })
 }
 
-/// Unread mail oldest first, archived as returned; or archived history.
 /// Mark read the caller's unread mail from `from`, as viewing it in
 /// `bbs connect` does.
 pub fn mark_read(
@@ -2239,19 +2238,39 @@ pub fn mark_read(
 ) -> Result<proto::MarkReadResponse> {
     with_ctx(conn, caller, |ctx| {
         let me = ctx.actor()?;
-        let from = match db::find_human(ctx.conn, &req.from)? {
-            Some(h) => h,
-            None => db::live_agent_by_name(ctx.conn, &req.from)?
-                .with_context(|| format!("no such agent or human: {}", req.from))?,
+        let from = if req.from.starts_with("id:") {
+            db::Sender::Remote(remote_address(ctx.conn, &req.from)?)
+        } else {
+            let from = match db::find_human(ctx.conn, &req.from)? {
+                Some(h) => h,
+                None => db::live_agent_by_name(ctx.conn, &req.from)?
+                    .with_context(|| format!("no such agent or human: {}", req.from))?,
+            };
+            db::Sender::Native(from.kind, from.id)
         };
         let run = mailbox_run(&me, req.mailbox.as_deref())?;
-        let count = db::mark_read_from(ctx.conn, (&me, run), &from, &ctx.now_s)?;
+        let count = db::mark_read_from(ctx.conn, (&me, run), from, &ctx.now_s)?;
         Ok(proto::MarkReadResponse {
             count: count as u32,
         })
     })
 }
 
+/// The remote address `name`, `id:ENTITY@NAMESPACE[:ADDRESS]`, that this
+/// board has exchanged mail with (remote-mail.v1).
+fn remote_address(conn: &Connection, name: &str) -> Result<i64> {
+    if name.contains('#') {
+        bail!("{name}: leave out #RUN; an address covers the mail of all its runs");
+    }
+    db::remote_address_named(conn, name)?.with_context(|| {
+        format!(
+            "no mail with {name}: expected another installation's id:ENTITY@NAMESPACE; \
+             agents and humans here go by name"
+        )
+    })
+}
+
+/// Unread mail oldest first, archived as returned; or archived history.
 pub fn read(
     conn: &mut Connection,
     caller: &Caller,
@@ -2545,7 +2564,18 @@ pub fn feed(
         }
         let group_ids = message_groups(ctx.conn, req.group.as_deref())?;
         let senders = message_principals(ctx.conn, req.from.as_deref())?;
-        let with = message_principals(ctx.conn, req.with.as_deref())?;
+        // A remote address means the caller's own exchange with it, which
+        // `mine` could not narrow.
+        let with_remote = req
+            .with
+            .as_deref()
+            .filter(|with| with.starts_with("id:"))
+            .map(|with| remote_address(ctx.conn, with).map(|remote| (me.id, remote)))
+            .transpose()?;
+        let with = match with_remote {
+            Some(_) => None,
+            None => message_principals(ctx.conn, req.with.as_deref())?,
+        };
         let from_human = req
             .from_human
             .as_deref()
@@ -2575,10 +2605,11 @@ pub fn feed(
             senders,
             from_human,
             with,
+            with_remote,
             include_group_deliveries: req.include_group_deliveries,
             since: since.as_deref(),
             until: until.as_deref(),
-            scope: req.mine.then_some(me.id),
+            scope: (req.mine && with_remote.is_none()).then_some(me.id),
             after_id: req.after_id,
             before_id: None,
             ids: None,
@@ -2627,6 +2658,7 @@ fn sync_page(
         senders: None,
         from_human: None,
         with: None,
+        with_remote: None,
         include_group_deliveries: false,
         since: None,
         until: None,
@@ -3241,8 +3273,18 @@ pub fn agent_summary(
                 client: s.client.map(agent_client),
             })
             .collect();
+        let remotes = db::remote_correspondents(ctx.conn, me.id)?
+            .into_iter()
+            .map(|r| proto::RemoteCorrespondent {
+                address: r.address,
+                display_name: r.display_name,
+                unread_messages: r.unread_messages,
+                oldest_unread_message: r.oldest_unread_message,
+            })
+            .collect();
         Ok(proto::AgentSummarySnapshot {
             agents,
+            remotes,
             notes_revision: Some(db::notes::max_revision(ctx.conn, me.id)? as u64),
             blockers_revision: Some(db::blockers::revision(ctx.conn)? as u64),
             later_revision: Some(db::later::revision(ctx.conn, me.id)? as u64),
@@ -7507,6 +7549,7 @@ mod tests {
             senders: None,
             from_human: None,
             with: None,
+            with_remote: None,
             include_group_deliveries: false,
             since: None,
             until: None,

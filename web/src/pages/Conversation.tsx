@@ -20,7 +20,7 @@ import { SeekNote } from "../components/SeekNote";
 import { useMessages } from "../useMessages";
 import { laterFor, useBoard, usePrefs } from "../store";
 import { Control, ContextSource, InputStatus, Kind, type Activity, type SideReport } from "../types";
-import { ago, same } from "../util";
+import { ago, isRemoteName, remoteAddress, remoteLabel, same } from "../util";
 
 const FEED_BACKLOG = 300;
 const ACTIVITY_BACKLOG = 200;
@@ -30,12 +30,21 @@ const RUNNING_FRESH_MS = 60000;
 
 type Show = "all" | "messages" | "activity";
 
+/**
+ * Your conversation with an agent of this board, or with a correspondent on
+ * another installation, named by its `id:` address: mail alone, since nothing
+ * else of it is known here.
+ */
 export function Conversation({ agent, openNav }: { agent: string } & PageProps) {
   const board = useBoard();
   const [prefs, setPrefs] = usePrefs();
   const info = board.agent(agent);
   const owned = same(info?.owner, board.me.name);
   const me = board.me.name;
+  const remote = isRemoteName(agent);
+  const correspondent = remote ? board.remotes.find((r) => r.address === agent) : undefined;
+  const name = remote ? remoteLabel(agent) : agent;
+  const readable = !remote || board.has("remote-mail.v1");
   const search = useSearch();
   const focusMessage = search.get("m");
 
@@ -83,7 +92,10 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
   }, []);
 
   const seekId = focusMessage !== null && /^\d+$/.test(focusMessage) ? Number(focusMessage) : null;
-  const feedReq = useMemo(() => ({ with: agent, include_group_deliveries: true }), [agent]);
+  const feedReq = useMemo(
+    () => (readable ? { with: agent, include_group_deliveries: true } : null),
+    [agent, readable],
+  );
   const {
     held,
     loaded: feedLoaded,
@@ -99,7 +111,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
   newestActivity.current = activityHeld.rows.at(-1)?.id ?? 0;
   const activity = useWatch<{ events: Activity[] }>(
     "activity",
-    board.has("agent-activity.v1") ? { backlog: ACTIVITY_BACKLOG, agent } : null,
+    !remote && board.has("agent-activity.v1") ? { backlog: ACTIVITY_BACKLOG, agent } : null,
     (snap, fresh) => setActivityHeld((h) => mergeWindow(h, snap.events, fresh ? ACTIVITY_BACKLOG : Infinity)),
     () => (newestActivity.current > 0 ? { backlog: ACTIVITY_BACKLOG, agent, after_id: newestActivity.current } : null),
   );
@@ -146,13 +158,14 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
   const markedRead = useRef(0);
   useEffect(() => {
     if (!reading || !feedLoaded || feed.state !== "live") return;
+    // `read_at` is the recipient's: whether you have read a cc isn't known
+    // here, so one always asks.
     const unread = messages.filter(
       (m) =>
-        !m.read_at &&
         !m.to_group &&
         !m.to_mailbox &&
-        same(m.to_name, me) &&
-        same(m.from_name, agent),
+        ((!m.read_at && same(m.to_name, me)) || !!m.cc?.some((c) => same(c, me))) &&
+        (remote ? remoteAddress(m.from_name) === agent : same(m.from_name, agent)),
     );
     const newest = Math.max(0, ...unread.map((m) => m.id));
     // Asked again now: an overlay may have opened in this very commit.
@@ -160,7 +173,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
       markedRead.current = newest;
       rpc("mark_read", { from: agent }).catch(() => (markedRead.current = 0));
     }
-  }, [reading, feedLoaded, feed.state, messages, me, agent]);
+  }, [reading, feedLoaded, feed.state, messages, me, agent, remote]);
   const markedSeen = useRef(0);
   useEffect(() => {
     if (!reading || records.length === 0 || activity.state !== "live") return;
@@ -171,7 +184,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
     }
   }, [reading, records, activity.state, agent]);
 
-  const compact = prefs.compact;
+  const compact = prefs.compact && !remote;
   const rows = useMemo(() => {
     // Activity places mail where it was delivered even when only messages show.
     const items = mergeTimeline(show === "activity" ? [] : messages, entries, agent).filter(
@@ -309,7 +322,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
         openNav={openNav}
         title={
           <>
-            <span className="agent">{agent}</span> <FocusMark owner={info?.owner ?? null} since={info?.focused_at ?? null} turnEvent={info?.turn_event} />
+            <span className={remote ? "remote" : "agent"}>{name}</span> <FocusMark owner={info?.owner ?? null} since={info?.focused_at ?? null} turnEvent={info?.turn_event} />
           </>
         }
         sub={
@@ -319,11 +332,13 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
               {info.groups.length > 0 && <span className="group"> {info.groups.map((g) => `@${g}`).join(" ")}</span>}
               {info.status && <span> · {info.status}</span>}
             </>
+          ) : remote ? (
+            `${correspondent ? `${correspondent.display_name}, ` : ""}on another installation`
           ) : board.agentsLoaded ? (
             "not live"
           ) : undefined
         }
-        controls={
+        controls={remote ? undefined : (
           <>
             {info && <EffortControl agent={agent} report={info.effort} owned={owned} />}
             <div className="segmented" title="What the timeline shows">
@@ -374,7 +389,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
               </button>
             )}
           </>
-        }
+        )}
       />
       <div className="split">
         <div className="conversation">
@@ -387,13 +402,13 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
               if (f && seekId !== null) go(location.pathname, true);
             }}
             scrollTo={seekId !== null ? `msg-${seekId}` : null}
-            empty={<div className="empty">{feedLoaded ? `No conversation with ${agent} yet.` : "Loading…"}</div>}
+            empty={<div className="empty">{feedLoaded ? `No conversation with ${name} yet.` : "Loading…"}</div>}
           />
           <Composer
             ref={composer}
             draftKey={`agent:${agent.toLowerCase()}`}
-            placeholder={info?.send_only ? `${agent} is send-only` : `Message ${agent}`}
-            disabled={(!info && board.agentsLoaded) || !!info?.send_only}
+            placeholder={info?.send_only ? `${agent} is send-only` : `Message ${name}`}
+            disabled={remote ? !readable : (!info && board.agentsLoaded) || !!info?.send_only}
             onSubmit={send}
             onLater={noteId !== null && board.has("later-queue.v1") ? later : undefined}
             cc={board.has("cc.v1")}
@@ -439,9 +454,11 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
             }
           />
           <div className="statusbar">
-            <span>
-              <TurnMark turn={turn} /> {turn.label}
-            </span>
+            {!remote && (
+              <span>
+                <TurnMark turn={turn} /> {turn.label}
+              </span>
+            )}
             {info && <span>active {ago(info.last_sent_at)}</span>}
             {context && <span>{context}</span>}
             {compact && <span>compact</span>}
@@ -451,7 +468,8 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
             {streamTrouble && <span className="error-text">{streamTrouble}</span>}
             {seekId !== null && <SeekNote seek={seek} />}
             {!board.info && <span>checking what the server offers…</span>}
-            {board.info && !board.has("agent-activity.v1") && <span>activity needs a newer server</span>}
+            {board.info && !readable && <span>mail from other installations needs a newer server</span>}
+            {!remote && board.info && !board.has("agent-activity.v1") && <span>activity needs a newer server</span>}
           </div>
         </div>
         {noteOpen && noteId !== null && (

@@ -16,6 +16,22 @@ under the new package version and its publication date.
   `AddLater` and `MoveLater` take agent 0 for none (`later-unassigned.v1`).
   Migration 0041 lets `later_messages.agent_id` be NULL. **Schema 41**:
   rolling back needs the backup taken before it.
+- Web: mail to you from others' agents, and from senders on other
+  installations, shows in the sidebar by itself. Whoever has unread mail to
+  you is listed under **Others' agents** even while it is collapsed, and its
+  heading counts it. A remote sender (`ENTITY@NAMESPACE`; a Hub group for its
+  copies) now counts in the Agents badge and **Next unread**, and has a
+  conversation page, linked from its name in the feed, with mail both ways, a
+  composer and marking read. The summary stream carries `remotes`, and
+  `FeedRequest.with` (so `bbs view --with`) and `MarkReadRequest.from` take
+  `id:ENTITY@NAMESPACE`, for the caller's own mail with it
+  (`remote-mail.v1`). No migration.
+
+### Fixed
+
+- Web: opening the conversation of an agent that only cc'd you now marks that
+  mail read.
+- Web: a Hub group's copy names its author, as `AUTHOR via GROUP`.
 
 ## 0.57.1 - 2026-12-22
 

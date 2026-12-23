@@ -2156,23 +2156,33 @@ fn message_view(r: &rusqlite::Row) -> rusqlite::Result<MessageView> {
     copy_view(view, r, 11)
 }
 
+/// Whose mail [`mark_read_from`] marks.
+#[derive(Debug, Clone, Copy)]
+pub enum Sender {
+    /// The native human or agent with this id.
+    Native(Kind, i64),
+    /// Another installation's address, an `entity_addresses` row.
+    Remote(i64),
+}
+
 /// Mark read unread mail from one sender in `me`'s inbox `run` (a reply
 /// mailbox, or `''`); returns how many.
 pub fn mark_read_from(
     conn: &Connection,
     (me, run): (&Principal, &str),
-    from: &Principal,
+    from: Sender,
     now: &str,
 ) -> Result<usize> {
+    let (Sender::Native(_, id) | Sender::Remote(id)) = from;
     Ok(conn.execute(
-        &mark_read_from_sql(me.kind, from.kind),
-        params![now, me.kind.as_str(), me.id, from.id, run],
+        &mark_read_from_sql(me.kind, from),
+        params![now, me.kind.as_str(), me.id, id, run],
     )?)
 }
 
 /// [`mark_read_from`]'s update: ?1 the time, ?2 and ?3 the reader's kind and
 /// id, ?4 the sender's id, ?5 the reader's run.
-fn mark_read_from_sql(me: Kind, from: Kind) -> String {
+fn mark_read_from_sql(me: Kind, from: Sender) -> String {
     format!(
             "UPDATE deliveries SET archived_at = ?1
              WHERE recipient_address_id = {} AND recipient_run_id = ?5 AND archived_at IS NULL
@@ -2184,7 +2194,10 @@ fn mark_read_from_sql(me: Kind, from: Kind) -> String {
                  SELECT r.watermark FROM agent_drains r JOIN agent_owners o ON o.human_id = r.human_id
                  WHERE o.agent_id = ?3), 9223372036854775807))",
             address_sql(me.into(), "?3"),
-            address_sql(from.into(), "?4"),
+            match from {
+                Sender::Native(kind, _) => address_sql(kind.into(), "?4"),
+                Sender::Remote(_) => "?4".into(),
+            },
         )
 }
 
@@ -2296,6 +2309,83 @@ pub fn agent_summaries(conn: &Connection, human: i64) -> Result<Vec<AgentSummary
         })?
         .collect::<Result<_, _>>()?;
     Ok(rows)
+}
+
+/// Another installation's address that has sent a human mail.
+#[derive(Debug, PartialEq)]
+pub struct RemoteCorrespondent {
+    /// `id:ENTITY@NAMESPACE[:ADDRESS]`, which a send can name.
+    pub address: String,
+    pub display_name: String,
+    pub unread_messages: u32,
+    pub oldest_unread_message: Option<String>,
+}
+
+/// How many of a remote sender's newest messages are searched for mail to a
+/// human, so a busy sender's history never makes the summary slow.
+const CORRESPONDENT_WINDOW: u32 = 200;
+
+/// Unread mail through the human's inbox index, as [`AGENT_SUMMARIES`]; then
+/// each foreign address with unread mail, or mail among its newest messages.
+static REMOTE_CORRESPONDENTS: LazyLock<String> = LazyLock::new(|| {
+    let me = address_sql(EntityKind::Human, "?1");
+    format!(
+        "WITH unread AS MATERIALIZED (
+            SELECT m.sender_address_id AS address, count(*) AS n, min(m.created_at) AS oldest
+            FROM deliveries d JOIN messages m ON m.id = d.message_id
+            WHERE d.recipient_address_id = {me} AND d.recipient_run_id = ''
+              AND d.archived_at IS NULL AND d.direct = 1
+            GROUP BY m.sender_address_id)
+        SELECT {}, e.display_name, coalesce(u.n, 0), u.oldest
+        FROM entity_addresses a JOIN entities e ON e.id = a.entity_id
+        LEFT JOIN unread u ON u.address = a.id
+        WHERE NOT EXISTS (SELECT 1 FROM entity_local_bindings b WHERE b.entity_id = a.entity_id)
+          AND (u.n IS NOT NULL OR EXISTS (
+            SELECT 1 FROM (SELECT id FROM messages WHERE sender_address_id = a.id
+                           ORDER BY id DESC LIMIT {CORRESPONDENT_WINDOW}) r
+            CROSS JOIN deliveries d ON d.message_id = r.id AND d.recipient_address_id = {me}
+              AND d.recipient_run_id = ''
+            WHERE d.direct = 1))
+        ORDER BY e.namespace, e.entity_id, a.address_id",
+        remote_display_sql("e", "a", "''"),
+    )
+});
+
+/// Other installations' addresses with mail to `human`, unread or among
+/// their newest [`CORRESPONDENT_WINDOW`] messages. A Hub group's copies come
+/// from the group. Retired senders and namespaces no integration reaches
+/// stay: their mail does.
+pub fn remote_correspondents(conn: &Connection, human: i64) -> Result<Vec<RemoteCorrespondent>> {
+    Ok(conn
+        .prepare_cached(&REMOTE_CORRESPONDENTS)?
+        .query_map([human], |r| {
+            Ok(RemoteCorrespondent {
+                address: r.get(0)?,
+                display_name: r.get(1)?,
+                unread_messages: r.get(2)?,
+                oldest_unread_message: r.get(3)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?)
+}
+
+/// The `entity_addresses` row of another installation's address, given as
+/// [`crate::entity::remote_display`] shows it without a run; None when this
+/// board has none, or the address is native.
+pub fn remote_address_named(conn: &Connection, name: &str) -> Result<Option<i64>> {
+    let Some((entity, rest)) = name.strip_prefix("id:").and_then(|n| n.split_once('@')) else {
+        return Ok(None);
+    };
+    let (namespace, address) = rest.split_once(':').unwrap_or((rest, NATIVE_ADDRESS));
+    Ok(conn
+        .query_row(
+            "SELECT a.id FROM entities e JOIN entity_addresses a ON a.entity_id = e.id
+             WHERE e.namespace = ?1 AND e.entity_id = ?2 AND a.address_id = ?3
+               AND NOT EXISTS (SELECT 1 FROM entity_local_bindings b WHERE b.entity_id = e.id)",
+            params![namespace, entity, address],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 /// Record that `human` has seen `agent`'s activity through `through_id`, kept
@@ -2485,6 +2575,10 @@ pub struct FeedFilter<'a> {
     pub from_human: Option<i64>,
     /// Sent by any of these principals, or sent directly to one of them.
     pub with: Option<Vec<(Kind, i64)>>,
+    /// One human's own exchange with another installation's address (an
+    /// `entity_addresses` row): mail either sent the other, cc included, and
+    /// notices that the human's was not delivered.
+    pub with_remote: Option<(i64, i64)>,
     /// Include broadcasts delivered to agents in `with`, at send time.
     pub include_group_deliveries: bool,
     /// `created_at >= since`.
@@ -2611,6 +2705,15 @@ enum Term {
     DirectToAgent(i64),
     /// A broadcast to this group.
     ToGroup(i64),
+    /// Sent by this remote address to this human, cc included.
+    RemoteTo { human: i64, remote: i64 },
+    /// Sent by this human to this remote address.
+    ToRemote { human: i64, remote: i64 },
+    /// Sent by this human with this remote address in cc.
+    CcRemote { human: i64, remote: i64 },
+    /// A notice that this human's message to this remote address was not
+    /// delivered.
+    NoticeOf { human: i64, remote: i64 },
 }
 
 /// Which any-of filter is expanded into terms; the others stay predicates.
@@ -2824,6 +2927,47 @@ fn term_sql(term: Term, limit: u32, filter: &FeedFilter, expanded: Expanded) -> 
             ),
             vec![Value::Integer(human)],
         ),
+        Term::RemoteTo { human, remote } => (
+            format!(
+                "SELECT m.id FROM messages m
+                 WHERE m.sender_address_id = ? AND EXISTS (SELECT 1 FROM deliveries d
+                     WHERE d.message_id = m.id AND d.recipient_address_id = {}
+                       AND d.recipient_run_id = '' AND d.direct = 1){predicates}
+                 ORDER BY m.id {dir} LIMIT ?",
+                address_sql(EntityKind::Human, "?")
+            ),
+            vec![Value::Integer(remote), Value::Integer(human)],
+        ),
+        Term::ToRemote { human, remote } => (
+            format!(
+                "SELECT m.id FROM messages m INDEXED BY messages_recipient
+                 WHERE m.recipient_address_id = ? AND m.sender_address_id = {}{predicates}
+                 ORDER BY m.id {dir} LIMIT ?",
+                address_sql(EntityKind::Human, "?")
+            ),
+            vec![Value::Integer(remote), Value::Integer(human)],
+        ),
+        Term::CcRemote { human, remote } => (
+            format!(
+                "SELECT m.id FROM message_cc c CROSS JOIN messages m ON m.id = c.message_id
+                 WHERE c.address_id = ? AND m.sender_address_id = {}{predicates}
+                 ORDER BY c.message_id {dir} LIMIT ?",
+                address_sql(EntityKind::Human, "?")
+            ),
+            vec![Value::Integer(remote), Value::Integer(human)],
+        ),
+        Term::NoticeOf { human, remote } => (
+            format!(
+                "SELECT m.id FROM messages o INDEXED BY messages_recipient
+                 CROSS JOIN messages m ON m.in_reply_to_namespace = o.origin_namespace
+                   AND m.in_reply_to_message_id = o.origin_message_id
+                 WHERE o.recipient_address_id = ? AND m.sender_address_id = {}
+                   AND m.kind = 'delivery_error'{predicates}
+                 ORDER BY m.id {dir} LIMIT ?",
+                address_sql(EntityKind::Human, "?")
+            ),
+            vec![Value::Integer(remote), Value::Integer(human)],
+        ),
     };
     args.extend(rest);
     args.push(Value::Integer(limit.into()));
@@ -2844,6 +2988,14 @@ pub(crate) fn page_ids(conn: &Connection, limit: u32, filter: &FeedFilter) -> Re
                 Kind::Agent => Term::DirectToAgent(id),
             });
         }
+        (Expanded::With, terms)
+    } else if let Some((human, remote)) = filter.with_remote {
+        let terms = vec![
+            Term::RemoteTo { human, remote },
+            Term::ToRemote { human, remote },
+            Term::CcRemote { human, remote },
+            Term::NoticeOf { human, remote },
+        ];
         (Expanded::With, terms)
     } else if let Some(senders) = &filter.senders {
         let terms = senders.iter().map(|&(k, id)| Term::Sent(k, id)).collect();
@@ -3482,6 +3634,55 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_remote_senders_history_never_slows_the_correspondents() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn).unwrap();
+        let will = insert_human(&conn, "will", "t").unwrap();
+        let zoe = insert_human(&conn, "zoe", "t").unwrap();
+        integration::insert(&conn, "hub").unwrap();
+        let entity = integration::foreign_entity(&conn, "hub", "bot", "unknown", "t").unwrap();
+        let bot = integration::foreign_address(&conn, entity, NATIVE_ADDRESS, "hub").unwrap();
+        // The bot's mail all goes to zoe.
+        let inbox = native_address_row(&conn, EntityKind::Human, zoe).unwrap();
+        let fill = |n: usize| {
+            for _ in 0..n {
+                conn.execute(
+                    "INSERT INTO messages (origin_namespace, origin_message_id,
+                         sender_address_id, recipient_address_id, body, created_at, authored_at)
+                     VALUES ('hub', 'm' || coalesce((SELECT max(id) FROM messages), 0),
+                         ?1, ?2, 'x', 't', 't')",
+                    [bot, inbox],
+                )
+                .unwrap();
+                integration::insert_delivery(&conn, conn.last_insert_rowid(), inbox).unwrap();
+            }
+        };
+        let ops = || {
+            let ops = Arc::new(AtomicUsize::new(0));
+            let counting = ops.clone();
+            conn.progress_handler(
+                1,
+                Some(move || {
+                    counting.fetch_add(1, Ordering::Relaxed);
+                    false
+                }),
+            )
+            .unwrap();
+            assert_eq!(remote_correspondents(&conn, will).unwrap(), []);
+            conn.progress_handler(0, None::<fn() -> bool>).unwrap();
+            ops.load(Ordering::Relaxed)
+        };
+        fill(CORRESPONDENT_WINDOW as usize);
+        let small = ops();
+        fill(5_000);
+        let large = ops();
+        assert!(large < small * 2, "small={small} large={large}");
+        assert_eq!(remote_correspondents(&conn, zoe).unwrap().len(), 1);
+    }
+
+    #[test]
     fn activity_keeps_each_agents_newest_and_goes_when_it_retires() {
         let mut conn = Connection::open_in_memory().unwrap();
         migrate(&mut conn).unwrap();
@@ -3783,6 +3984,17 @@ mod tests {
             since: Some("2026-01-01T00:00:00.000000Z"),
             ..Default::default()
         };
+        let human = 1;
+        let remote = |term| term_sql(term, 200, &FeedFilter::default(), Expanded::With);
+        // Notices sort, over only those that answer mail to the address.
+        let notices = plan(remote(Term::NoticeOf { human, remote: 9 }));
+        for index in ["messages_recipient", "messages_reply"] {
+            assert!(notices.iter().any(|l| l.contains(index)), "{notices:?}");
+        }
+        assert!(
+            !notices.iter().any(|l| l.starts_with("SCAN")),
+            "{notices:?}"
+        );
         let cases = [
             (page_sql(200, &group), "messages_group"),
             (page_sql(200, &group_cursor), "messages_group"),
@@ -3810,6 +4022,18 @@ mod tests {
             (
                 term_sql(Term::ToGroup(1), 200, &mine, Expanded::Groups),
                 "messages_group",
+            ),
+            (
+                remote(Term::RemoteTo { human, remote: 9 }),
+                "messages_sender",
+            ),
+            (
+                remote(Term::ToRemote { human, remote: 9 }),
+                "messages_recipient",
+            ),
+            (
+                remote(Term::CcRemote { human, remote: 9 }),
+                "message_cc_address",
             ),
         ];
         for (sql, index) in cases {
@@ -4579,7 +4803,16 @@ mod tests {
                 .len(),
             1
         );
-        assert_eq!(mark_read_from(&conn, (&will, ""), &scout, "t3").unwrap(), 1);
+        assert_eq!(
+            mark_read_from(
+                &conn,
+                (&will, ""),
+                Sender::Native(Kind::Agent, scout.id),
+                "t3"
+            )
+            .unwrap(),
+            1
+        );
     }
 
     #[test]
@@ -4913,11 +5146,16 @@ mod tests {
         for kind in [Kind::Agent, Kind::Human] {
             cases.push(("take_unread", take_unread_sql(kind)));
             cases.push(("has_unread", has_unread_sql(kind)));
-            for from in [Kind::Agent, Kind::Human] {
+            for from in [
+                Sender::Native(Kind::Agent, 1),
+                Sender::Native(Kind::Human, 1),
+                Sender::Remote(1),
+            ] {
                 cases.push(("mark_read_from", mark_read_from_sql(kind, from)));
             }
         }
         cases.push(("agent_summaries", AGENT_SUMMARIES.to_string()));
+        cases.push(("remote_correspondents", REMOTE_CORRESPONDENTS.to_string()));
         for (name, sql) in cases {
             let plan = plan_of(&conn, &sql);
             assert!(plan.iter().any(|l| l.contains(inbox)), "{name}: {plan:#?}");

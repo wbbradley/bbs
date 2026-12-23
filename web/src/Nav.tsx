@@ -4,8 +4,8 @@ import { Link, navigate, paths, usePath } from "./router";
 import { laterFor, sortAgents, useBoard, type LiveAgent } from "./store";
 import { betweenTurns, FocusMark } from "./components/Focus";
 import { GoalMark } from "./components/Goal";
-import { ago, cap99, same } from "./util";
-import type { AgentClient } from "./types";
+import { ago, cap99, remoteLabel, same } from "./util";
+import type { AgentClient, RemoteCorrespondent } from "./types";
 
 /** How often the agents' ages are drawn again; nothing is asked of the server. */
 const AGE_TICK_MS = 30000;
@@ -60,14 +60,31 @@ export function Nav({ onSearch }: { onSearch: () => void }) {
     board.agents.filter((a) => !same(a.owner, board.me.name)),
     created,
   );
+  const remotes = [...board.remotes].sort((a, b) => remoteLabel(a.address).localeCompare(remoteLabel(b.address)));
+  // Collapsed, the section still shows whoever has unread mail to you, and
+  // the page that is open.
+  const collapsedOthers = others.filter((a) => a.unread > 0 || same(path, paths.agent(a.name)));
+  const collapsedRemotes = remotes.filter((r) => r.unread_messages > 0 || path === paths.agent(r.address));
+  const moreOthers = others.length + remotes.length - collapsedOthers.length - collapsedRemotes.length;
+  const othersUnread =
+    others.reduce((n, a) => n + a.unread, 0) + remotes.reduce((n, r) => n + r.unread_messages, 0);
   const blockers = board.blockers?.active_count ?? 0;
-  const unread = board.agents.reduce((n, a) => n + a.unread, 0);
-  const oldestUnread = board.agents
-    .filter((a) => a.unread > 0)
+  const senders = [
+    ...board.agents.map((a) => ({ name: a.name, label: a.name, unread: a.unread, oldest: a.oldestUnread })),
+    ...remotes.map((r) => ({
+      name: r.address,
+      label: remoteLabel(r.address),
+      unread: r.unread_messages,
+      oldest: r.oldest_unread_message,
+    })),
+  ];
+  const unread = senders.reduce((n, s) => n + s.unread, 0);
+  const oldestUnread = senders
+    .filter((s) => s.unread > 0)
     .sort(
       (a, b) =>
-        (a.oldestUnread ?? "").localeCompare(b.oldestUnread ?? "") ||
-        a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+        (a.oldest ?? "").localeCompare(b.oldest ?? "") ||
+        a.label.localeCompare(b.label, undefined, { sensitivity: "base" }),
     )[0];
 
   const item = (to: string, glyph: string, label: string, badge?: ReactNode) => (
@@ -119,7 +136,7 @@ export function Nav({ onSearch }: { onSearch: () => void }) {
               style={{ margin: "8px 8px 0", width: "calc(100% - 16px)" }}
               onClick={() => navigate(paths.agent(oldestUnread.name))}
             >
-              Next unread: {oldestUnread.name}
+              Next unread: {oldestUnread.label}
             </button>
           )}
         </div>
@@ -147,26 +164,36 @@ export function Nav({ onSearch }: { onSearch: () => void }) {
           ))}
         </div>
 
-        {others.length > 0 && (
+        {others.length + remotes.length > 0 && (
           <>
             <div className="nav-heading">
-              <span>Others' agents</span>
-              <button onClick={() => setShowOthers(!showOthers)}>{showOthers ? "hide" : `show ${others.length}`}</button>
+              <span>
+                Others' agents{" "}
+                {othersUnread > 0 && (
+                  <span className="badge mail" title={`${othersUnread} unread from others' agents`}>
+                    ✉{cap99(othersUnread)}
+                  </span>
+                )}
+              </span>
+              {moreOthers > 0 && (
+                <button onClick={() => setShowOthers(!showOthers)}>{showOthers ? "hide" : `show ${moreOthers}`}</button>
+              )}
             </div>
-            {showOthers && (
-              <div className="nav-section">
-                {others.map((a) => (
-                  <AgentLink
-                    key={a.name}
-                    agent={a}
-                    blockers={created(a)}
-                    later={laterFor(board.later, a.id)}
-                    active={same(path, paths.agent(a.name))}
-                    qualify
-                  />
-                ))}
-              </div>
-            )}
+            <div className="nav-section">
+              {(showOthers ? others : collapsedOthers).map((a) => (
+                <AgentLink
+                  key={a.name}
+                  agent={a}
+                  blockers={created(a)}
+                  later={laterFor(board.later, a.id)}
+                  active={same(path, paths.agent(a.name))}
+                  qualify
+                />
+              ))}
+              {(showOthers ? remotes : collapsedRemotes).map((r) => (
+                <RemoteLink key={r.address} remote={r} active={path === paths.agent(r.address)} />
+              ))}
+            </div>
           </>
         )}
 
@@ -264,6 +291,22 @@ function AgentLink({
   );
 }
 
+/** A sender on another installation, as `ENTITY@NAMESPACE`, with its unread mail. */
+function RemoteLink({ remote, active }: { remote: RemoteCorrespondent; active: boolean }) {
+  return (
+    <Link
+      to={paths.agent(remote.address)}
+      className={`nav-item${active ? " active" : ""}`}
+      title={`${remote.display_name}, on another installation`}
+    >
+      <span className="nav-glyph">{REMOTE_GLYPH}</span>
+      <span className="label remote">{remoteLabel(remote.address)}</span>
+      {remote.unread_messages > 0 && <span className="badge mail">✉{cap99(remote.unread_messages)}</span>}
+    </Link>
+  );
+}
+
+export const REMOTE_GLYPH = "↗";
 /** The sidebar mark for how an agent runs: its last known client. */
 export const HEADLESS_GLYPH = "🤖";
 export const CLI_GLYPH = "$";

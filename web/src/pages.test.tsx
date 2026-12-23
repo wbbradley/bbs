@@ -104,6 +104,83 @@ describe("reading", () => {
   });
 });
 
+describe("a correspondent on another installation", () => {
+  const BOT = "id:scott/scottbot@hub";
+  const WITH_REMOTE = { ...INFO, capabilities: [...INFO.capabilities, "remote-mail.v1"] } as unknown as ServerInfo;
+  const theirs = (id: number, extra: Partial<Message> = {}) => mail(id, BOT, "ada", { from_kind: 3, ...extra });
+  const page = async (info: ServerInfo, children = <Conversation agent={BOT} openNav={() => {}} />) => {
+    go("/agents/" + encodeURIComponent(BOT));
+    render(
+      <Board info={info}>
+        <Cover />
+        {children}
+      </Board>,
+    );
+    await act(async () => {});
+  };
+  const itsFeed = () => api.streams.filter((s) => s.open && s.kind === "feed").at(-1)!;
+
+  it("shows mail both ways, sends to its address, and marks it read as an agent's", async () => {
+    await page(WITH_REMOTE);
+    act(() =>
+      api.stream("summary").push({
+        agents: [],
+        remotes: [{ address: BOT, display_name: "Scott's bot", unread_messages: 1, oldest_unread_message: "x" }],
+      }),
+    );
+    expect(screen.getByText("Scott's bot, on another installation")).toBeTruthy();
+    expect(itsFeed().req.with).toBe(BOT);
+    // It shares no activity here, and has none of an agent's controls.
+    expect(api.streams.some((s) => s.kind === "activity")).toBe(false);
+    expect(screen.queryByText("Compact")).toBeNull();
+
+    // Not under an overlay; then once shown, whichever run sent it.
+    fireEvent.click(screen.getByText("cover"));
+    await act(async () => itsFeed().push({ messages: [mail(1, "ada", BOT), theirs(2, { from_name: `${BOT}#r9` })] }, true));
+    expect(api.pending("mark_read")).toHaveLength(0);
+    fireEvent.keyDown(window, { key: "Escape" });
+    await act(async () => {});
+    expect(api.take("mark_read").req).toEqual({ from: BOT });
+    expect(document.getElementById("msg-1")!.className).toContain("mine");
+    // Whether it has read yours is never known.
+    expect(document.getElementById("msg-1")!.querySelector(".unread")).toBeNull();
+    expect(document.getElementById("msg-2")!.className).toContain("reply");
+    // Mail you are only cc'd on is read here too.
+    await act(async () => itsFeed().push({ messages: [theirs(3, { to_name: "bob", cc: ["ada"], read_at: "x" })] }));
+    expect(api.take("mark_read").req).toEqual({ from: BOT });
+    // A group's copy names its author.
+    await act(async () => itsFeed().push({ messages: [theirs(4, { original_from: "id:carol@hub" })] }));
+    expect(document.getElementById("msg-4")!.textContent).toContain(`id:carol@hub via ${BOT}`);
+
+    const box = screen.getByPlaceholderText("Message scott/scottbot@hub");
+    fireEvent.change(box, { target: { value: "hello" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await act(async () => {});
+    expect(api.take("send").req).toEqual({ to: BOT, body: "hello" });
+  });
+
+  it("asks an older server for nothing it lacks", async () => {
+    await page(INFO);
+    expect(api.streams.some((s) => s.kind === "feed")).toBe(false);
+    expect((screen.getByPlaceholderText("Message scott/scottbot@hub") as HTMLTextAreaElement).disabled).toBe(true);
+    expect(screen.getByText("mail from other installations needs a newer server")).toBeTruthy();
+  });
+
+  it("is linked from its name in the feed, where the server can show it", async () => {
+    const view = <MessageView m={theirs(1, { from_name: `${BOT}#r9` })} me="ada" mode={{ kind: "feed" }} />;
+    const shown = async (info: ServerInfo) => {
+      go("/feed");
+      render(<Board info={info}>{view}</Board>);
+      await act(async () => {});
+      const link = screen.getByText(`${BOT}#r9`).closest("a")?.getAttribute("href");
+      cleanup();
+      return link;
+    };
+    expect(await shown(WITH_REMOTE)).toBe("/agents/" + encodeURIComponent(BOT));
+    expect(await shown(INFO)).toBeUndefined();
+  });
+});
+
 describe("send-only agents", () => {
   it("can't be messaged from their page", async () => {
     go("/agents/Mateo");

@@ -57,6 +57,7 @@ pub const CAPABILITIES: &[&str] = &[
     "later-edit.v1",
     "later-move.v1",
     "later-unassigned.v1",
+    "remote-mail.v1",
     "send-request-key.v1",
     "group-read.v1",
     "client-notices.v1",

@@ -175,7 +175,6 @@ describe("the sidebar's agents", () => {
     expect(rows()).toEqual(["Frank⚑12h36m ago", "Jefe⚑2now", "Zed"]);
     // Others' agents keep their mail counts; their flags are their own too.
     act(() => api.stream("summary").push({ agents: [summary(MATEO, { unread_messages: 3 }), summary(ZED, { unread_messages: 4 })] }));
-    fireEvent.click(screen.getByText("show 1"));
     expect(rows()).toEqual(["Frank⚑12h36m ago", "Jefe⚑2now", "Zed", "Mateo@bob⚑1✉3"]);
   });
 
@@ -286,6 +285,50 @@ describe("the sidebar's agents", () => {
     act(() => api.stream("summary").push({ agents: [summary(mail, { unread_messages: 1 })] }));
     expect(rows().map((r) => r.replace(/[^A-Za-z].*$/, ""))).toEqual(["Asking", "Mail", "Viewed"]);
     expect(screen.getByText("show 1 inactive")).toBeTruthy();
+    history.pushState(null, "", "/");
+  });
+
+  it("always show others' agents and remote senders with unread mail, though collapsed", async () => {
+    listings(new Map([[0, page([])]]));
+    const quiet = agent(40, "Quiet", "bob");
+    api.auto.set("list_agents", () => ({ agents: [JEFE, MATEO, quiet], humans: [] }));
+    const remote = (address: string, unread: number, oldest: string | null = null) => ({
+      address,
+      display_name: "Scott's bot",
+      unread_messages: unread,
+      oldest_unread_message: oldest,
+    });
+    const bot = "id:scott/scottbot@hub";
+    const heading = () => screen.getByText(/^Others' agents/).textContent!.trim();
+    const push = (mateo: number, remotes?: unknown[]) =>
+      act(() =>
+        api.stream("summary").push({
+          agents: [summary(MATEO, { unread_messages: mateo, oldest_unread_message: mateo ? before(60) : null })],
+          remotes,
+        }),
+      );
+    await show();
+    // A server that reports no remote senders: local agents alone.
+    push(0);
+    expect(rows()).toEqual(["Jefenow"]);
+    expect(heading()).toBe("Others' agents");
+    expect(screen.getByText("show 2")).toBeTruthy();
+
+    push(3, [remote(bot, 2, before(120)), remote("id:team@hub", 0)]);
+    expect(rows()).toEqual(["Jefenow", "Mateo@bob✉3", "scott/scottbot@hub✉2"]);
+    expect(heading()).toBe("Others' agents ✉5");
+    expect(document.querySelector('a[href="/agents"]')!.textContent).toContain("✉ 5");
+    fireEvent.click(screen.getByText("show 2"));
+    expect(rows()).toEqual(["Jefenow", "Mateo@bob✉3", "Quiet@bob", "scott/scottbot@hub✉2", "team@hub"]);
+    fireEvent.click(screen.getByText("hide"));
+
+    // The oldest unread is the remote sender's; its page stays listed once read.
+    await act(async () => fireEvent.click(screen.getByText("Next unread: scott/scottbot@hub")));
+    expect(location.pathname).toBe(paths.agent(bot));
+    push(0, [remote(bot, 0), remote("id:team@hub", 0)]);
+    expect(rows()).toEqual(["Jefenow", "scott/scottbot@hub"]);
+    expect(heading()).toBe("Others' agents");
+    expect(screen.queryByText(/Next unread/)).toBeNull();
     history.pushState(null, "", "/");
   });
 
