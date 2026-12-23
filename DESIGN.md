@@ -558,8 +558,9 @@ other target (unknown, retired, a group, another namespace) gets the same
 `recipient_unknown`, "no such recipient", so the answer reveals nothing, and
 an agent in focus mode gets `sender_not_permitted` with a generic detail.
 Then one transaction binds the namespace, records the sender as a foreign
-entity and address (kind `group` for a group copy, else `unknown` until an
-observation says), the message with its exact bytes, `in_reply_to`, the group
+entity and address (kind `unknown` until an observation says, for a copy's
+sender too: a group sends copies, and so does a home that forwards a person's
+mail), the message with its exact bytes, `in_reply_to`, the group
 copy's original and original sender, and one direct delivery, and the result
 is RECEIVED. Results use Hub's transfer reason names. Observations update only
 foreign entities' kind, display name and lifecycle, and only in namespaces
@@ -581,10 +582,10 @@ The web lists them with others' agents and gives each a conversation page at
 `/agents/` and its percent-encoded address. It marks mail read when the
 summary's unread count or oldest unread changes, not from the messages it
 holds, so older unread mail is included and a call that changes nothing is not
-repeated. `remotes` also gives each entity's stored `kind`: `group` from its
-first copy on, `unknown` for an ordinary sender until an observation (a
-directory answer, say) names it. The page offers no composer for a group, and
-for `unknown` asks `RemoteDirectory` first. Directory queries are answered from the published
+repeated. `remotes` also gives each entity's stored `kind`, `unknown` until an
+observation (a directory answer, say) names it. For `unknown` the page asks
+`RemoteDirectory` before it offers a composer; a group gets a link to its page
+instead, and is asked about too, so an outdated `group` is corrected. Directory queries are answered from the published
 catalog only (nothing while publication is off), by exact ID or in pages of at
 most 100 keyed by entity ID. A top-level entity answers to its own ID as an
 alias, lowercased as Hub normalizes aliases (Hub's default, so `hub send
@@ -621,8 +622,9 @@ window, keeps the resolved window, and records where each source resumes.
 Pages keep within `max_text_bytes` as Hub's bounds require: room is kept for
 the token, and a first hit that does not fit is shortened around its match,
 then sent without an excerpt. Context around a message is the conversation
-between its two addresses, both ways, or for a message to a group (or a copy
-from one) everything to (or from) that group, by row, each direction of a
+between its two addresses, both ways, or for a message to a group (a remote
+one once its home's directory has said so) everything to that group, or for a
+copy every copy from its sender, by row, each direction of a
 two-party conversation read on its own index and then merged; around a
 blocker, its chain of replacements; a status has no neighbors. A read past
 either end returns no records and the query's cursor for the way back.

@@ -2320,8 +2320,9 @@ pub struct RemoteCorrespondent {
     /// `id:ENTITY@NAMESPACE[:ADDRESS]`, which a send can name.
     pub address: String,
     pub display_name: String,
-    /// `group` once a copy or its integration says so, `unknown` until one
-    /// says anything.
+    /// As its integration last observed it, a directory answer included;
+    /// `unknown` until then. A copy doesn't say: a group sends copies, and so
+    /// does a home that forwards a person's mail.
     pub kind: String,
     pub unread_messages: u32,
     pub oldest_unread_message: Option<String>,
@@ -3649,7 +3650,7 @@ mod tests {
         let will = insert_human(&conn, "will", "t").unwrap();
         let zoe = insert_human(&conn, "zoe", "t").unwrap();
         integration::insert(&conn, "hub").unwrap();
-        let entity = integration::foreign_entity(&conn, "hub", "bot", "unknown", "t").unwrap();
+        let entity = integration::foreign_entity(&conn, "hub", "bot", "t").unwrap();
         let bot = integration::foreign_address(&conn, entity, NATIVE_ADDRESS, "hub").unwrap();
         // The bot's mail all goes to zoe.
         let inbox = native_address_row(&conn, EntityKind::Human, zoe).unwrap();

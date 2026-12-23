@@ -380,13 +380,12 @@ pub fn native_target(
 }
 
 /// The entity `entity_id` in another installation's `namespace`, recorded on
-/// first sight with `kind` (`unknown` when nothing says) and its ID as display
-/// name; a known `kind` replaces `unknown`. Returns its `entities` row.
+/// first sight with its ID as display name and kind `unknown`, which only an
+/// observation ([`observe`]) replaces. Returns its `entities` row.
 pub fn foreign_entity(
     conn: &Connection,
     namespace: &str,
     entity_id: &str,
-    kind: &str,
     now: &str,
 ) -> Result<i64> {
     if namespace == super::namespace(conn)? {
@@ -394,10 +393,9 @@ pub fn foreign_entity(
     }
     conn.execute(
         "INSERT INTO entities (namespace, entity_id, kind, display_name, lifecycle, created_at)
-         VALUES (?1, ?2, ?3, ?2, 'active', ?4)
-         ON CONFLICT(namespace, entity_id) DO UPDATE SET kind = excluded.kind
-           WHERE entities.kind = 'unknown' AND excluded.kind != 'unknown'",
-        params![namespace, entity_id, kind, now],
+         VALUES (?1, ?2, 'unknown', ?2, 'active', ?3)
+         ON CONFLICT(namespace, entity_id) DO NOTHING",
+        params![namespace, entity_id, now],
     )?;
     let (id, native): (i64, bool) = conn.query_row(
         "SELECT e.id, EXISTS (SELECT 1 FROM entity_local_bindings b WHERE b.entity_id = e.id)

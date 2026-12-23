@@ -950,7 +950,12 @@ async fn imports_reach_the_inbox_with_the_foreign_sender_shown() {
         .unwrap();
     assert_eq!(
         stored,
-        ("hub".into(), "orig".into(), "carol".into(), "group".into())
+        (
+            "hub".into(),
+            "orig".into(),
+            "carol".into(),
+            "unknown".into()
+        )
     );
     // A copy carrying in_reply_to is malformed.
     let mut bad = copy.clone();
@@ -1128,8 +1133,8 @@ async fn remote_correspondents_are_counted_read_and_marked_per_human() {
     assert!(shown[4].starts_with("Not delivered"), "{shown:?}");
     assert_eq!(with(&zoe, bot, false).unwrap().len(), 2);
 
-    // Copies show the group for what it is; an ordinary sender's kind is
-    // unknown until its home says.
+    // A sender's kind is unknown until its home says, a copy's too: a home
+    // may forward a person's mail as copies.
     let kinds = || -> Vec<String> {
         service::agent_summary(&mut rig.conn(), &human(), proto::AgentSummaryRequest {})
             .unwrap()
@@ -1138,7 +1143,7 @@ async fn remote_correspondents_are_counted_read_and_marked_per_human() {
             .map(|r| r.kind)
             .collect()
     };
-    assert_eq!(kinds(), ["unknown", "group"]);
+    assert_eq!(kinds(), ["unknown", "unknown"]);
     let err = with(&human(), "id:nobody@hub", false).unwrap_err();
     assert_eq!(err.to_string(), "there is no mail with id:nobody@hub here");
 
@@ -1151,7 +1156,16 @@ async fn remote_correspondents_are_counted_read_and_marked_per_human() {
     // Marking reads the caller's own mail from that one address. A retired
     // sender in a namespace nothing reaches keeps its mail, still markable.
     observe(&mut adapter, "scott/scottbot", mp::Lifecycle::Retired).await;
-    assert_eq!(kinds(), ["human", "group"]);
+    assert_eq!(kinds(), ["human", "unknown"]);
+    // What its home says replaces a kind already stored.
+    rig.conn()
+        .execute(
+            "UPDATE entities SET kind = 'group' WHERE entity_id = 'team'",
+            [],
+        )
+        .unwrap();
+    observe(&mut adapter, "team", mp::Lifecycle::Active).await;
+    assert_eq!(kinds(), ["human", "human"]);
     db::integration::unbind_namespace(&rig.conn(), "hub").unwrap();
     assert_eq!(remotes(&human())[0], row(bot, "scott/scottbot", 2));
     assert_eq!(mark(&human(), bot).unwrap(), 2);

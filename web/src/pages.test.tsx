@@ -232,6 +232,19 @@ describe("a correspondent on another installation", () => {
     expect(box()).toBeNull();
     expect(screen.getByText(/a post goes to all its members/)).toBeTruthy();
     expect(screen.getByText("Open the group").getAttribute("href")).toBe("/hub-groups/hub/scott%2Fscottbot");
+    // Its home still says so, or can't be asked.
+    await act(async () => api.take("remote_directory").reject(new Error("home_offline")));
+    expect(screen.getByText("Open the group")).toBeTruthy();
+  });
+
+  it("lets you write to an address stored as a group that its home says is a person", async () => {
+    await page(WITH_REMOTE);
+    await act(async () => itsFeed().push({ messages: [theirs(1, { original_from: "id:carol@hub" })] }, true));
+    await known("group");
+    expect(box()).toBeNull();
+    await act(async () => api.take("remote_directory").resolve({ entities: [{ kind: "human" }] }));
+    expect(box()!.disabled).toBe(false);
+    expect(screen.queryByText("Open the group")).toBeNull();
   });
 
   it("asks its home what an unknown address is before you can write to it", async () => {

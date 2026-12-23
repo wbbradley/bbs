@@ -269,13 +269,8 @@ pub(super) fn deliver(
                     }
                 };
                 store::bind_namespace(ctx.conn, ns, &integration)?;
-                let entity = store::foreign_entity(
-                    ctx.conn,
-                    ns,
-                    &entity_ref.entity_id,
-                    "unknown",
-                    &ctx.now_s,
-                )?;
+                let entity =
+                    store::foreign_entity(ctx.conn, ns, &entity_ref.entity_id, &ctx.now_s)?;
                 store::foreign_address(ctx.conn, entity, &r.address.address_id, &integration)?
             }
         };

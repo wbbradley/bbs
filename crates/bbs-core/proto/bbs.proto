@@ -1185,8 +1185,8 @@ message RemoteCorrespondent {
   string display_name = 2;  // as its integration last reported it; else its entity ID
   uint32 unread_messages = 3;                 // to the caller, cc included
   optional string oldest_unread_message = 4;  // RFC 3339 UTC
-  // "group" for a Hub group, else as its home's directory last said, or
-  // "unknown" until it has: such an address may be a group.
+  // As its home's directory last said, or "unknown" until it has: such an
+  // address may be a group, or a person whose home forwards their mail.
   string kind = 5;
 }
 // Every live agent, by name.

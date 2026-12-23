@@ -248,12 +248,13 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
 
   // Writing to a group reaches every member, so a remote address is written
   // to here only once it is known to be none: by the summary, else by its
-  // home's directory, else by your word.
+  // home's directory, else by your word. A stored "group" is checked too, since
+  // a stored kind may be out of date.
   const reported = correspondent && correspondent.kind !== "unknown" ? correspondent.kind : null;
   const [checked, setChecked] = useState<{ kind: string } | { failed: string } | null>(null);
   const [writeAnyway, setWriteAnyway] = useState(false);
   const checking = useRef(false);
-  const mustCheck = remote && feedLoaded && board.summary.state === "live" && reported === null;
+  const mustCheck = remote && feedLoaded && board.summary.state === "live" && (reported === null || reported === "group");
   useEffect(() => {
     if (!mustCheck || checking.current) return;
     checking.current = true;
@@ -265,7 +266,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
       })
       .catch((e) => setChecked({ failed: e instanceof Error ? e.message : String(e) }));
   }, [mustCheck, agent]);
-  const kind = reported ?? (checked && "kind" in checked ? checked.kind : null);
+  const kind = (checked && "kind" in checked ? checked.kind : null) ?? reported;
   const uncertain = remote && readable && feed.state !== "failed" && kind === null && !writeAnyway;
 
   const turn = turnState(entries);

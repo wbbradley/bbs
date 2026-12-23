@@ -793,7 +793,7 @@ pub(super) fn send_remote(
     super::cc::check(cc, &sender_ref, &recipient_ref)?;
     super::cc::check_remote_recipient(cc, &integration)?;
     store::bind_namespace(ctx.conn, namespace, &integration)?;
-    let entity = store::foreign_entity(ctx.conn, namespace, entity_id, "unknown", &ctx.now_s)?;
+    let entity = store::foreign_entity(ctx.conn, namespace, entity_id, &ctx.now_s)?;
     let recipient = store::foreign_address(ctx.conn, entity, address_id, &integration)?;
     let message_id = db::new_message_id();
     let expires = ctx.now + DELIVERY_LIFETIME;
@@ -1050,8 +1050,7 @@ fn shown_row(ctx: &Ctx, local: &str, a: &mp::AddressRef) -> Result<Option<i64>> 
             store::native_target(ctx.conn, local, &e.entity_id, &a.address_id)?.map(|t| t.address),
         );
     }
-    let entity =
-        store::foreign_entity(ctx.conn, &e.namespace, &e.entity_id, "unknown", &ctx.now_s)?;
+    let entity = store::foreign_entity(ctx.conn, &e.namespace, &e.entity_id, &ctx.now_s)?;
     Ok(Some(store::known_address(ctx.conn, entity, &a.address_id)?))
 }
 
@@ -1282,15 +1281,8 @@ fn import_in(
 
     let sender = m.sender.as_ref().unwrap();
     let from = sender.entity.as_ref().unwrap();
-    // A group copy's sender is the group; nothing else says what a sender is.
-    let kind = if m.group_copy.is_some() {
-        "group"
-    } else {
-        "unknown"
-    };
     store::bind_namespace(ctx.conn, &id.namespace, integration)?;
-    let entity =
-        store::foreign_entity(ctx.conn, &from.namespace, &from.entity_id, kind, &ctx.now_s)?;
+    let entity = store::foreign_entity(ctx.conn, &from.namespace, &from.entity_id, &ctx.now_s)?;
     let sender_address = store::foreign_address(ctx.conn, entity, &sender.address_id, integration)?;
     let recipient_row = match recipient_row {
         Some(row) => row,
@@ -1310,7 +1302,6 @@ fn import_in(
                         ctx.conn,
                         &by_entity.namespace,
                         &by_entity.entity_id,
-                        "unknown",
                         &ctx.now_s,
                     )?;
                     store::foreign_address(ctx.conn, e, &by.address_id, integration)?

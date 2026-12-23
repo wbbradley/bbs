@@ -901,8 +901,9 @@ pub fn failed_context(query_id: &str, f: Failure, max_text_bytes: u32) -> mp::Fi
 
 /// The records around a cursor (D130 item 5). Around a message: the
 /// conversation between its two ends, both ways, or for a message to a group
-/// (or a copy from one) everything to (or from) that group, in the order this
-/// board stored them. Around a blocker: its chain of replacements. Around a
+/// (a remote one once its home's directory has said so) everything to that
+/// group, or for a copy every copy from its sender, in the order this board
+/// stored them. Around a blocker: its chain of replacements. Around a
 /// status: only that status, which has no neighbors. Records are oldest
 /// first, with a cursor each way whenever more may exist that way.
 pub fn context(
