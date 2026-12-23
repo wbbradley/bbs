@@ -1673,16 +1673,23 @@ dl.timer-meta dd {
 .hub-groups { margin-top: 2rem; }
 .hub-namespace { margin: 1rem 0; }
 .hub-group section { margin-bottom: 1.5rem; }
-.hub-history { list-style: none; padding: 0; }
-.hub-history li { padding: 0.5rem 0; border-bottom: 1px solid var(--border, #ddd); }
-.hub-body { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* D133: a thread's follow-ups sit under its root, one level. */
-.hub-history ol { list-style: none; padding: 0; }
-.hub-history .hub-thread > ol > li:last-child,
-.hub-history .hub-follow-ups li:last-child { border-bottom: none; }
-.hub-follow-ups { margin-left: 1.25rem; padding-left: 0.75rem; border-left: 2px solid var(--border, #ddd); }
-.hub-history button.link { background: none; border: none; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
-.hub-posts { list-style: none; padding: 0; }
+.hub-history { margin-bottom: 12px; }
+.hub-thread { margin: 18px 0; }
+.hub-follow-ups:not(:empty) { margin-left: 10px; padding-left: 12px; border-left: 2px solid var(--selection); }
+.hub-history .msg-body { overflow-wrap: anywhere; }
+.hub-history .msg.own { background: var(--surface); }
+.hub-history .msg.own .msg-head { background: var(--selection); }
+.hub-cc { padding: 4px 14px 0; font-size: 12px; overflow-wrap: anywhere; }
+.hub-older { font-size: 12px; margin: 10px 0; }
+.hub-history button.link { background: none; border: none; padding: 0; color: var(--agent); cursor: pointer; font: inherit; }
+.hub-history button.link:hover { text-decoration: underline; }
+/* A reply is written under the message it answers. */
+.hub-reply { margin: 0 0 14px 10px; padding-left: 12px; border-left: 2px solid var(--orange); }
+.hub-group .composer { border-top: 0; padding: 0; }
+.hub-post-as, .hub-post-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 6px; font-size: 12px; }
+.hub-post-as select { width: auto; max-width: 16rem; }
+.hub-post-as > .btn, .hub-post-note > .btn { margin-left: auto; }
 /* D138: people to cc after `@`, and the cc chips of a message being written. */
 .cc-options { list-style: none; padding: 0.25rem 0; margin: 0 0 0.5rem; border: 1px solid var(--border, #ddd); border-radius: 4px; max-width: 32rem; }
 .cc-options li { padding: 0.15rem 0.5rem; }
