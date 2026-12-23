@@ -240,7 +240,10 @@ function Queue({ thread, setThread }: { thread: number | null; setThread: (id: n
   // An informational reply being read: reading it closed it, so it left the
   // open rows, and it stays in view until something else is chosen.
   const [informed, setInformed] = useState<Blocker | null>(null);
-  const [unread, setUnread] = useState<string | null>(null);
+  // The version the human chose to read, so it needs no other sign of them.
+  const [picked, setPicked] = useState<number | null>(null);
+  // What went wrong with reading or writing in a thread.
+  const [problem, setProblem] = useState<string | null>(null);
   const read = reading === null ? null
     : informed?.root_id === reading ? informed
     : (closedRows.find((b) => b.root_id === reading) ?? null);
@@ -259,7 +262,7 @@ function Queue({ thread, setThread }: { thread: number | null; setThread: (id: n
   const asked = wanted.current !== null && roots.includes(wanted.current) ? wanted.current : null;
   const target = asked ?? reopened ?? nearest(selected, order.current, roots);
   const chosen = rows.find((b) => b.root_id === target) ?? null;
-  // An informational reply is read by being shown; the rest is answered.
+  // An informational reply is only read; the rest is answered.
   const news = chosen?.informational ? chosen : null;
   const current = news ? null : chosen;
   const active = !read && !news && following === null;
@@ -271,17 +274,40 @@ function Queue({ thread, setThread }: { thread: number | null; setThread: (id: n
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, []);
   const showsNews = !read && following === null && visible && !covered ? news : null;
+  // Being on an open page is no sign that someone saw it: it counts as read
+  // once chosen, or at the first key, click or scroll while it is shown.
   useEffect(() => {
     if (!showsNews) return;
-    setUnread(null);
-    setInformed(showsNews);
-    setReading(showsNews.root_id);
-    setClosedIds((ids) => new Set(ids).add(showsNews.id));
-    rpc("read_blocker", { id: showsNews.id })
-      .then(() => mounted.current && board.refreshBlockers())
-      .catch((e) => mounted.current && setUnread(`Could not mark #${showsNews.id} read: ${e instanceof Error ? e.message : e}`));
+    const { id, root_id } = showsNews;
+    const read = () => {
+      setPicked(null);
+      setProblem(null);
+      setInformed(showsNews);
+      setReading(root_id);
+      setClosedIds((ids) => new Set(ids).add(id));
+      rpc("read_blocker", { id })
+        .then(() => mounted.current && board.refreshBlockers())
+        .catch((e) => {
+          if (!mounted.current) return;
+          setClosedIds((ids) => new Set([...ids].filter((i) => i !== id)));
+          setProblem(`Could not mark #${id} read: ${e instanceof Error ? e.message : e}`);
+        });
+    };
+    if (picked === id || asked === root_id) return read();
+    const onKey = (e: KeyboardEvent) => {
+      // Alone they may only be leaving the window, as in Alt-Tab.
+      if (!["Alt", "Control", "Meta", "Shift"].includes(e.key)) read();
+    };
+    // Not `scroll`, which the page's own scrolling fires too. Captured, so
+    // that it is read before a click on another row replaces it.
+    document.addEventListener("keydown", onKey, true);
+    for (const type of ["click", "wheel", "touchmove"]) document.addEventListener(type, read, { capture: true, passive: true });
+    return () => {
+      document.removeEventListener("keydown", onKey, true);
+      for (const type of ["click", "wheel", "touchmove"]) document.removeEventListener(type, read, true);
+    };
     // Once per version, whatever else changes.
-  }, [showsNews?.id]);
+  }, [showsNews?.id, picked]);
   const answerInput = useRef<HTMLTextAreaElement>(null);
   const detail = useRef<HTMLDivElement>(null);
   // Only a copy scrolls the box into view: the copied command's output is
@@ -394,9 +420,13 @@ function Queue({ thread, setThread }: { thread: number | null; setThread: (id: n
                 key={b.root_id}
                 className={`blocker-row open${!read && following === null && chosen?.root_id === b.root_id ? " sel" : ""}`}
                 onClick={() => {
+                  // Shown already, so this click has just marked it read.
+                  if (b.id === showsNews?.id) return revealDetail(detail.current);
                   setReading(null);
                   setThread(null);
                   setSelected(b.root_id);
+                  setPicked(b.id);
+                  setProblem(null);
                   setDone(null);
                   revealDetail(detail.current);
                   if (b.root_id === target) focusAnswer();
@@ -413,13 +443,16 @@ function Queue({ thread, setThread }: { thread: number | null; setThread: (id: n
             {board.blockers?.has_more && <div className="blocker-row faint">More beyond the first 50…</div>}
             {threads.length > 0 && <div className="blocker-list-title">Waiting for an agent</div>}
             {threads.map((t) => {
-              const last = t.current?.follow_ups?.at(-1) ?? t.opening.at(-1);
+              const answer = t.current?.outcome;
+              const last = t.current?.follow_ups?.at(-1)
+                ?? (answer?.answer ? { body: answer.answer, created_at: answer.created_at } : t.opening.at(-1));
               return (
                 <button type="button" key={`t${t.id}`}
                   className={`blocker-row closed${following === t.id ? " sel" : ""}`}
                   aria-pressed={following === t.id}
                   onClick={() => {
                     setReading(null);
+                    setProblem(null);
                     setThread(t.id);
                     revealDetail(detail.current);
                   }}>
@@ -446,6 +479,7 @@ function Queue({ thread, setThread }: { thread: number | null; setThread: (id: n
                 onClick={() => {
                   setThread(null);
                   setInformed(null);
+                  setProblem(null);
                   setReading(b.root_id);
                   revealDetail(detail.current);
                 }}>
@@ -460,12 +494,12 @@ function Queue({ thread, setThread }: { thread: number | null; setThread: (id: n
           </div>
           <div className="blocker-detail" ref={detail}>
             {following !== null
-              ? <OpenThread key={`t${following}`} id={following} onSent={setThread} />
-              : (read ?? news) && <ChainView key={(read ?? news)!.id} b={(read ?? news)!} onSent={(id) => {
+              ? <OpenThread key={`t${following}`} id={following} onSent={setThread} onRefused={setProblem} />
+              : (read ?? news) && <ChainView key={(read ?? news)!.id} b={(read ?? news)!} onRefused={setProblem} onSent={(id) => {
                 setReading(null);
                 setThread(id);
               }} />}
-            {!active && unread && <div className="notice error" role="alert">{unread}</div>}
+            {!active && problem && <div className="notice error" role="alert">{problem}</div>}
             <div hidden={!active}>
             {done && <div className="notice info">{done}</div>}
             {current ? (

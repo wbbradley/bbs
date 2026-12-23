@@ -16,7 +16,8 @@ export const THREADS = "threads.v1";
 /** What the blockers page is called: a server with threads keeps both there. */
 export const threadsName = (has: (capability: string) => boolean) => (has(THREADS) ? "Threads" : "Blockers");
 
-type Target = { agent: string } | { thread_id: number } | { blocker_id: number };
+/** `seen_blocker_id` is the version shown, 0 for none: a newer one refuses the message. */
+type Target = { agent: string } | ({ thread_id: number } | { blocker_id: number }) & { seen_blocker_id: number };
 
 /**
  * Writes in a thread and returns its id. The same text sent again after a
@@ -29,7 +30,9 @@ export function useSendThread() {
     async (to: Target, body: string): Promise<number> => {
       const what = JSON.stringify([to, body]);
       if (last.current?.what !== what) last.current = { what, key: randomKey() };
-      const r = await rpc<{ thread_id: number }>("send_thread", { ...to, body, request_key: last.current.key });
+      const r = await rpc<{ thread_id: number }>("send_thread", { ...to, body, request_key: last.current.key })
+        // Refused for a reply not shown yet: show it.
+        .catch((e) => { refreshBlockers(); throw e; });
       last.current = null;
       refreshBlockers();
       return r.thread_id;
@@ -70,8 +73,8 @@ export function Written({ messages }: { messages: ThreadMessage[] | undefined })
   );
 }
 
-/** Whose turn it is, while it is the agent's. */
-function Waiting({ agent, thread }: { agent: string; thread: number }) {
+/** Whose turn it is, while it is the agent's; `through` is the last message shown. */
+function Waiting({ agent, thread, through }: { agent: string; thread: number; through?: number | null }) {
   const board = useBoard();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -79,7 +82,7 @@ function Waiting({ agent, thread }: { agent: string; thread: number }) {
     setBusy(true);
     setError(null);
     try {
-      await rpc("dismiss_thread", { id: thread });
+      await rpc("dismiss_thread", { id: thread, through_message_id: through });
       board.refreshBlockers();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -100,11 +103,15 @@ function Waiting({ agent, thread }: { agent: string; thread: number }) {
   );
 }
 
-function FollowUp({ agent, draftKey, to, onSent }: {
+/** Shows why a message was not sent where a reply arriving can't remove it. */
+type Refused = (error: string | null) => void;
+
+function FollowUp({ agent, draftKey, to, onSent, onRefused }: {
   agent: string;
   draftKey: string;
   to: Target;
   onSent: (thread: number) => void;
+  onRefused?: Refused;
 }) {
   const send = useSendThread();
   return (
@@ -113,7 +120,15 @@ function FollowUp({ agent, draftKey, to, onSent }: {
         draftKey={draftKey}
         placeholder={`Write to ${agent} in this thread`}
         onSubmit={async (text) => {
-          const thread = await send(to, text);
+          onRefused?.(null);
+          let thread: number;
+          try {
+            thread = await send(to, text);
+          } catch (e) {
+            if (!onRefused) throw e;
+            onRefused(e instanceof Error ? e.message : String(e));
+            return false;
+          }
           // The composer clears once this returns; the view may change first.
           saveDraft(draftKey, "");
           onSent(thread);
@@ -128,7 +143,7 @@ function FollowUp({ agent, draftKey, to, onSent }: {
  * A chain that needs no answer now, read as a conversation: its versions,
  * what was written after each, whose turn it is, and a box to write more.
  */
-export function ChainView({ b, onSent }: { b: Blocker; onSent: (thread: number) => void }) {
+export function ChainView({ b, onSent, onRefused }: { b: Blocker; onSent: (thread: number) => void; onRefused?: Refused }) {
   const board = useBoard();
   useState(() => carryDraft(b));
   const agent = b.creator?.name ?? "";
@@ -143,16 +158,19 @@ export function ChainView({ b, onSent }: { b: Blocker; onSent: (thread: number) 
         <BlockerReply v={b} label="Blocker outcome" />
       )}
       <Written messages={b.follow_ups} />
-      {b.waiting && b.thread_id != null && <Waiting agent={agent} thread={b.thread_id} />}
+      {b.waiting && b.thread_id != null && (
+        <Waiting agent={agent} thread={b.thread_id} through={b.follow_ups?.at(-1)?.message_id ?? b.outcome?.message_id} />
+      )}
       {writable && (
-        <FollowUp agent={agent} draftKey={`blocker:${b.root_id}`} to={{ blocker_id: b.id }} onSent={onSent} />
+        <FollowUp agent={agent} draftKey={`blocker:${b.root_id}`} to={{ blocker_id: b.id, seen_blocker_id: b.id }}
+          onSent={onSent} onRefused={onRefused} />
       )}
     </>
   );
 }
 
 /** A thread by its id, as last listed or fetched; loaded again as threads change. */
-export function OpenThread({ id, onSent }: { id: number; onSent: (thread: number) => void }) {
+export function OpenThread({ id, onSent, onRefused }: { id: number; onSent: (thread: number) => void; onRefused?: Refused }) {
   const board = useBoard();
   const listed = board.threads?.find((t) => t.id === id);
   const [thread, setThread] = useState<Thread | null>(listed ?? null);
@@ -172,13 +190,14 @@ export function OpenThread({ id, onSent }: { id: number; onSent: (thread: number
     <>
       {error && <div className="notice error" role="alert">{error}</div>}
       {thread.current ? (
-        <ChainView key={thread.current.root_id} b={thread.current} onSent={onSent} />
+        <ChainView key={thread.current.root_id} b={thread.current} onSent={onSent} onRefused={onRefused} />
       ) : (
         <>
           <Written messages={thread.opening} />
-          {thread.waiting && <Waiting agent={agent} thread={id} />}
+          {thread.waiting && <Waiting agent={agent} thread={id} through={thread.opening.at(-1)?.message_id} />}
           {reachable(board.agent(agent), board.me.name) && (
-            <FollowUp agent={agent} draftKey={`thread:${id}`} to={{ thread_id: id }} onSent={onSent} />
+            <FollowUp agent={agent} draftKey={`thread:${id}`} to={{ thread_id: id, seen_blocker_id: 0 }}
+              onSent={onSent} onRefused={onRefused} />
           )}
         </>
       )}
