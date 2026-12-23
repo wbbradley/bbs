@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.58.1 - 2026-12-23
+
 ### Changed
 
 - Web: a Hub group's history reads like a conversation. Messages are cards
