@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.58.0 - 2026-12-23
+
 ### Added
 
 - Web: mail to you from others' agents, and from senders on other
