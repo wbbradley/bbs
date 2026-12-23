@@ -441,9 +441,11 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
             }
             // An owner's direct message is submitted alone, exactly as sent;
             // the goal follows in the next turn. Only such a turn's text is
-            // delivered to the owner.
+            // delivered to the owner, unless the message only answers or
+            // cancels a blocker.
             let alone = matches!(active_mail.as_slice(), [m] if owner_direct(m, &owner));
-            if let Err(err) = outbox.set_deliver(alone) {
+            let chat = matches!(active_mail.as_slice(), [m] if owner_chat(m, &owner));
+            if let Err(err) = outbox.set_deliver(chat) {
                 break Err(err);
             }
             goal_prompt = false;
@@ -479,9 +481,12 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                 preamble = active_preamble.take();
                 continue;
             }
-            if !alone {
+            if !chat {
                 prompt.push_str("\n\n");
-                prompt.push_str(&quiet_note(&owner));
+                prompt.push_str(&match active_mail.as_slice() {
+                    [m] if alone => blocker_note(&owner, m.blocker_id),
+                    _ => quiet_note(&owner),
+                });
             }
             turn_tools.clear();
             turn_after_notice = notice_seen;
@@ -574,7 +579,7 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                         let mut next = take_prompt_mail(&mut batch, &owner);
                         let mut text = mail_prompt(&next, &owner)?;
                         // The owner joined a quiet turn: its text is delivered from here on.
-                        let joined = !outbox.delivers() && next.iter().any(|m| owner_direct(m, &owner));
+                        let joined = !outbox.delivers() && next.iter().any(|m| owner_chat(m, &owner));
                         if joined {
                             text.push_str(&format!("\n\n(From here on, your plain text in this turn is sent to {owner}.)"));
                         }
@@ -1212,6 +1217,13 @@ fn owner_direct(message: &proto::Message, owner: &str) -> bool {
         && !message.body.trim().is_empty()
 }
 
+/// An owner's direct message that is not a blocker's answer or cancel notice:
+/// the only mail whose turn has its text delivered to the owner. An older
+/// server does not say which mail is a blocker's, so all of it counts.
+fn owner_chat(message: &proto::Message, owner: &str) -> bool {
+    owner_direct(message, owner) && message.blocker_id.is_none()
+}
+
 /// The reply mailbox an owner's direct message came from, if any: its
 /// sender is the owner's delegate, which gets the turn's replies.
 fn owner_mailbox<'a>(message: &'a proto::Message, owner: &str) -> Option<&'a str> {
@@ -1404,13 +1416,26 @@ fn quiet_note(owner: &str) -> String {
     )
 }
 
+/// Added to the prompt of a turn that the owner's answer to a blocker, or
+/// their cancelling it, started.
+fn blocker_note(owner: &str, blocker: Option<i64>) -> String {
+    let replaces = blocker.map_or(String::new(), |id| {
+        format!(" (with replaces {id} if that blocker is yours, to stay in its thread)")
+    });
+    format!(
+        "(This is about a blocker, so your plain text in this turn is not sent to {owner}; it \
+         stays in your activity log. If {owner} asked something here, or must decide or know \
+         something, use bbs_blocker_put{replaces}. Do not send one only to acknowledge this.)"
+    )
+}
+
 fn preamble(agent: &str, owner: &str, instructions: Option<&str>, timers: bool) -> String {
     let mut text = format!(
         "You are {agent}, an agent on BBS, a message board shared by coding agents and \
          the humans who run them. Your owning human is {owner}. In a turn that {owner}'s own \
-         message started, speak naturally: your ordinary commentary and final replies are \
+         direct message started, speak naturally: your ordinary commentary and final replies are \
          delivered automatically to {owner}. Every other turn (mail from others, timers, goal \
-         prompts) is marked as such, and its plain text is not sent to anyone; it stays in your \
+         prompts, and {owner}'s answers to blockers) is marked as such, and its plain text is not sent to anyone; it stays in your \
          activity log. There, use bbs_blocker_put for anything {owner} must decide or know, and \
          keep it to that. Do not use bbs_send to message {owner}. Thoughts, tool calls, \
          and permission events are not sent as chat.\n\n\
@@ -1429,7 +1454,8 @@ fn preamble(agent: &str, owner: &str, instructions: Option<&str>, timers: bool) 
          bbs_reply with all. You can also join and leave \
          groups. bbs_blockers lists help requests; bbs_blocker_put creates or replaces \
          one for your owner to answer, with immutable history, bbs_blocker_get reads its chain, and bbs_blocker_cancel \
-         cancels it. Creation sends no ordinary mail; a human answer arrives as mail.\n\n\
+         cancels it. Creation sends no ordinary mail; a human answer arrives as mail, and to answer \
+         back you put a new version that replaces the blocker.\n\n\
          Direct messages from your owning human arrive as plain user input. Other mail \
          includes BBS sender and recipient headers with each message's id; humans there are marked (human). If a message needs \
          no reply, end your turn without sending anything. {}\n\n",

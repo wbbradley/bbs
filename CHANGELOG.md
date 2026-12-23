@@ -8,6 +8,16 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Changed
+
+- Headless: a turn started by your answer to a blocker, or by your cancelling
+  one, no longer sends the agent's plain text to you. The text stays in the
+  agent's activity log. The agent is told to put a new version of the blocker
+  if you asked something or need to know something, so the exchange stays in
+  the blocker's thread. Turns your own direct messages start are delivered as
+  before. Needs both the server and the runner upgraded: the server now marks
+  a blocker's mail (`Message.blocker_id`).
+
 ## 0.58.1 - 2026-12-23
 
 ### Changed

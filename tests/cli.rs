@@ -5722,6 +5722,73 @@ fn headless_text_of_turns_others_start_is_not_delivered(mode: Mode) {
     assert_eq!(delivered, 0);
 }
 
+fn headless_text_of_a_blocker_answers_turn_is_not_delivered(mode: Mode) {
+    let bbs = Bbs::with_mode("quiet-answers", mode);
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_mailbox.py");
+    headless_config(&bbs, &["python3", fake]);
+    let run = RunGuard::start(&bbs, "Zed");
+    bbs.logged("session", 1);
+    let tz = headless_state(&bbs, "Zed")["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let put = |key: &str| {
+        let out = bbs.ok(&[
+            "--token",
+            &tz,
+            "blocker",
+            "put",
+            "--json",
+            "--request-key",
+            key,
+            "Ship it?",
+        ]);
+        let out: serde_json::Value = serde_json::from_str(&out).unwrap();
+        out["blocker"]["id"].as_i64().unwrap().to_string()
+    };
+    let (answered, cancelled) = (put("one"), put("two"));
+    bbs.ok(&["blocker", "answer", &answered, "yes"]);
+    bbs.logged("turn_end", 1);
+    bbs.ok(&["blocker", "cancel", &cancelled]);
+    bbs.logged("turn_end", 2);
+    // Words that only look like an answer are the owner's own message.
+    let lookalike = format!("Blocker #{answered} was answered by will.");
+    bbs.ok(&["send", "--to", "Zed", &lookalike]);
+    bbs.logged("turn_end", 3);
+    bbs.logged("owner_delivery", 1);
+    run.stop();
+    let log = bbs.home.join(".local/state/bbs/headless/zed/log.jsonl");
+    let records: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let at = |event: &str| -> Vec<usize> {
+        (0..records.len())
+            .filter(|&i| records[i]["event"] == event)
+            .collect()
+    };
+    let prompts = at("prompt");
+    let text = |i: usize| records[prompts[i]]["text"].as_str().unwrap();
+    for (i, id, what) in [(0, &answered, "answered"), (1, &cancelled, "cancelled")] {
+        assert!(
+            text(i).contains(&format!("Blocker #{id} was {what} by will.")),
+            "{}",
+            text(i)
+        );
+        assert!(
+            text(i).contains(&format!("bbs_blocker_put (with replaces {id} ")),
+            "{}",
+            text(i)
+        );
+    }
+    assert_eq!(text(2), lookalike);
+    // Only the owner's own message has its turn's text delivered.
+    let deliveries = at("owner_delivery");
+    assert!(!deliveries.is_empty());
+    assert!(deliveries.iter().all(|&i| i > prompts[2]), "{records:?}");
+}
+
 fn connect_is_for_humans_at_a_terminal(mode: Mode) {
     let bbs = Bbs::with_mode("connect", mode);
     let (_, token) = bbs.register();
@@ -6009,6 +6076,7 @@ both_modes!(
     headless_new_session_skips_resume,
     headless_acp_takes_the_preamble_as_a_system_prompt,
     headless_text_of_turns_others_start_is_not_delivered,
+    headless_text_of_a_blocker_answers_turn_is_not_delivered,
     connect_is_for_humans_at_a_terminal,
     control_messages_are_for_owned_agents_only,
     goal_controls_are_for_owned_agents_only,

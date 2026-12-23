@@ -242,6 +242,7 @@ fn message(m: db::MessageView, reader: Option<&str>) -> proto::Message {
         thread_root: m.thread.map(|t| t.1),
         pair_key: m.pair.as_ref().map(|p| p.0.clone()),
         pair_digest: m.pair.map(|p| p.1),
+        blocker_id: m.blocker_id,
     }
 }
 
