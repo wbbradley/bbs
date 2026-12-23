@@ -15,6 +15,18 @@ use crate::proto;
 use crate::service::Caller;
 use bbs_core::blocker_limits::MAX_STORED_BODY_BYTES as MAX_REPLY;
 
+/// An error quoted in closing text has no bound of its own.
+const MAX_NOTICE: usize = 1024;
+
+/// At most `max` bytes of `text`.
+fn cut(text: &str, max: usize) -> &str {
+    let mut end = max.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// Saved in the runner's state from the message's arrival until the thread has
 /// a reply, so that a restart in between does not lose it.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -87,22 +99,24 @@ impl Pending {
         said.dedup();
         let nothing = format!("{agent} ended its turn without a reply.");
         let notice = notice.or(said.is_empty().then_some(nothing.as_str()));
-        let tail = notice.map_or(String::new(), |n| format!("\n\n{n}"));
+        let tail = notice.map_or(String::new(), |n| {
+            let kept = cut(n, MAX_NOTICE);
+            let more = if kept.len() < n.len() { "…" } else { "" };
+            format!("\n\n{kept}{more}")
+        });
         let mut body = said.join("\n\n");
         if body.len() + tail.len() > MAX_REPLY {
-            let cut = format!("\n\n(Cut here; the rest is in {agent}'s activity log.)");
-            let mut end = MAX_REPLY - tail.len() - cut.len();
-            while !body.is_char_boundary(end) {
-                end -= 1;
-            }
-            body.truncate(end);
-            body.push_str(&cut);
+            let mark = format!("\n\n(Cut here; the rest is in {agent}'s activity log.)");
+            let room = MAX_REPLY.saturating_sub(tail.len() + mark.len());
+            body.truncate(cut(&body, room).len());
+            body.push_str(&mark);
         }
         format!("{body}{tail}").trim_start().to_string()
     }
 }
 
-/// Added to the prompt of a turn that a thread message started.
+/// Added to the prompt of a turn that a thread message started, or the answer
+/// to a question there.
 pub fn note(owner: &str, pending: &Pending) -> String {
     let thread = pending.thread;
     let so_far = match pending.head {
@@ -233,6 +247,13 @@ mod tests {
             body.ends_with("activity log.)\n\nZed's turn failed."),
             "{body}"
         );
+        // An error longer than a reply is cut too, with or without text.
+        let error = "é".repeat(4500);
+        let body = pending.closing("", Some(&error), "Zed");
+        assert!(body.len() <= MAX_REPLY, "{}", body.len());
+        assert!(body.contains("activity log.)\n\néé") && body.ends_with("é…"));
+        let body = Pending::default().closing("", Some(&error), "Zed");
+        assert_eq!(body, "é".repeat(MAX_NOTICE / 2) + "…");
     }
 
     #[test]

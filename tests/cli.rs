@@ -5317,6 +5317,111 @@ fn headless_goal_blocks_until_its_blocker_is_answered_and_pauses_on_cancel() {
     assert_eq!(goal_status(&bbs).as_deref(), Some("paused"));
 }
 
+/// Opens a thread with Zed and returns its number.
+fn open_thread(bbs: &Bbs, body: &str) -> String {
+    let out = bbs.ok(&["thread", "--json", "open", "Zed", body]);
+    let out: serde_json::Value = serde_json::from_str(&out).unwrap();
+    out["thread"].to_string()
+}
+
+#[test]
+fn a_thread_message_takes_its_turns_between_an_active_goals() {
+    let (bbs, _run) = goal_runner("goal-thread", "hold,complete", 50);
+    let hold = bbs.home.join("fake-goal-hold");
+    mkfifo(&hold);
+    bbs.ok(&["headless", "goal", "Zed", "set", "Ship it"]);
+    bbs.until("the goal's turn", || goal_prompts(&bbs).first().map(|_| ()));
+    let thread = open_thread(&bbs, "how is it?");
+    bbs.logged_text("the queued message", "\"queued\":true");
+    release_fifo(&hold);
+    wait_goal_status(&bbs, "complete");
+    let prompts = goal_prompts(&bbs);
+    assert!(prompts[1].starts_with("how is it?\n\n("), "{}", prompts[1]);
+    assert!(prompts[2].starts_with(&format!("(You have not replied in thread {thread}")));
+    assert!(!prompts[1].contains("[bbs goal") && !prompts[2].contains("[bbs goal"));
+    assert!(prompts[3].contains("[bbs goal"), "{}", prompts[3]);
+    // The closing text was posted before the goal went on.
+    let events: Vec<_> = bbs.records().iter().map(|r| r["event"].clone()).collect();
+    let last = |event: &str| events.iter().rposition(|e| e == event).unwrap();
+    assert!(last("thread_reply") < last("prompt"));
+}
+
+#[test]
+fn a_thread_message_leaves_a_goal_blocked_on_its_own_blocker() {
+    let (bbs, _run, _) = crew_goal_runner("goal-blocked-thread", "block,complete");
+    wait_goal_status(&bbs, "blocked");
+    let id = goal_blocker(&bbs);
+    open_thread(&bbs, "how is it?");
+    bbs.logged("thread_reply", 1);
+    // An ordinary turn after it: a goal wrongly resumed would come first.
+    bbs.ok(&["send", "--to", "Zed", "hello"]);
+    bbs.until("the owner's prompt", || {
+        goal_prompts(&bbs).get(3).map(|_| ())
+    });
+    let prompts = goal_prompts(&bbs);
+    assert!(prompts[1].starts_with("how is it?"), "{}", prompts[1]);
+    assert!(prompts[2].starts_with("(You have not replied"));
+    assert_eq!(prompts[3], "hello");
+    assert_eq!(goal_status(&bbs).as_deref(), Some("blocked"));
+    assert_eq!(goal_blocker(&bbs), id);
+    bbs.ok(&["blocker", "answer", &id, "main"]);
+    wait_goal_status(&bbs, "complete");
+}
+
+#[test]
+fn an_answer_a_goal_waits_for_in_a_thread_is_owed_a_reply_before_the_goal_goes_on() {
+    let script = "blockthread,blockthread,complete";
+    let (bbs, run) = goal_runner("goal-thread-answer", script, 50);
+    let thread = open_thread(&bbs, "how is it?");
+    assert_eq!(thread, "1");
+    bbs.logged("thread_reply", 1);
+    bbs.ok(&["headless", "goal", "Zed", "set", "Ship it"]);
+    let blocked = |count: usize| {
+        bbs.until(&format!("block {count}"), || {
+            let records = bbs.records();
+            let blocks = records
+                .iter()
+                .filter(|r| r["event"] == "goal" && r["status"] == "blocked");
+            (blocks.count() >= count).then_some(())
+        });
+        // The goal keeps the chain's first version; the question is its last.
+        assert_eq!(goal_blocker(&bbs), "1");
+        let shown = bbs.ok(&["thread", "--json", "get", "1"]);
+        let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
+        assert_eq!(shown["current"]["body"], "Which branch?");
+        shown["current"]["id"].to_string()
+    };
+    let check = |from: usize| {
+        let prompts = goal_prompts(&bbs);
+        assert!(prompts[from].contains("Answer:\nmain"), "{}", prompts[from]);
+        assert!(
+            prompts[from].contains("(will wrote this in thread 1."),
+            "{}",
+            prompts[from]
+        );
+        let next = &prompts[from + 1];
+        assert!(next.starts_with("(You have not replied"), "{next}");
+        let goal = &prompts[from + 2];
+        assert!(
+            goal.contains("You were blocked on blocker #1: which branch? It was answered"),
+            "{goal}"
+        );
+    };
+    // The message, its reminder, and the goal came first.
+    let first = blocked(1);
+    bbs.ok(&["blocker", "answer", &first, "main"]);
+    let second = blocked(2);
+    check(3);
+    // The same when the runner finds the answer in the archive.
+    run.stop();
+    bbs.ok(&["blocker", "answer", &second, "main"]);
+    let token = headless_state(&bbs, "Zed")["token"].clone();
+    bbs.ok(&["--token", token.as_str().unwrap(), "read"]);
+    let _run = RunGuard::start(&bbs, "Zed");
+    wait_goal_status(&bbs, "complete");
+    check(6);
+}
+
 #[test]
 fn headless_goal_proposal_is_set_when_the_owner_approves_it() {
     let (bbs, _run) = goal_runner("goal-propose", "complete", 50);
@@ -5894,13 +5999,26 @@ fn a_thread_is_answered_by_the_agents_blocker(mode: Mode) {
     assert_eq!(first["status"], "read");
     assert_eq!(first["thread"]["follow_ups"][0]["body"], "HOLD ship it?");
     // The question is answered, not written past.
+    let question = shown["current"]["id"].to_string();
     let err = rig
         .bbs
         .err(&["thread", "send", "--thread", &thread, "main"]);
     assert!(err.contains("needs your answer"), "{err}");
+    // The answer is owed a reply in the thread too.
+    rig.bbs.ok(&["blocker", "answer", &question, "HOLD main"]);
+    let prompt = &rig.prompts(3)[2];
+    assert!(
+        prompt.contains("Answer:\nHOLD main\n\n(will wrote this in thread"),
+        "{prompt}"
+    );
+    assert_eq!(rig.get(&thread)["waiting"], true);
+    rig.put(&["--thread", &thread, "--info", "Merged."]);
+    release_fifo(&rig.release);
+    rig.bbs.logged("turn_end", 3);
+    assert_eq!(rig.get(&thread)["waiting"], false);
     // An ordinary message is still chat, and no reminder came before it.
     rig.bbs.ok(&["send", "--to", "Zed", "plain"]);
-    assert_eq!(rig.prompts(3)[2], "plain");
+    assert_eq!(rig.prompts(4)[3], "plain");
     rig.bbs.logged("owner_delivery", 1);
     assert_eq!(rig.count("owner_delivery"), 1);
     assert_eq!(rig.count("thread_reply"), 0);
@@ -5943,6 +6061,18 @@ fn a_thread_left_without_a_reply_gets_the_agents_closing_text(mode: Mode) {
         assert!(said.contains(why), "{said}");
         assert_eq!(rig.prompts(i + 3).len(), i + 3);
     }
+
+    // Nor does an answer go without one.
+    rig.put(&["--thread", &thread, "Which branch?"]);
+    let question = rig.get(&thread)["current"]["id"].to_string();
+    rig.bbs.ok(&["blocker", "answer", &question, "main"]);
+    rig.bbs.logged("thread_reply", 4);
+    let prompts = rig.prompts(6);
+    assert!(prompts[4].contains("Answer:\nmain"), "{}", prompts[4]);
+    assert!(prompts[5].starts_with("(You have not replied"));
+    let shown = rig.get(&thread);
+    assert_eq!(shown["current"]["replaces"].to_string(), question);
+    assert_eq!(shown["current"]["plain_text"], true);
     assert_eq!(rig.count("owner_delivery"), 0);
     run.stop();
 }
@@ -5968,6 +6098,12 @@ fn each_thread_message_is_owed_a_reply_but_a_question_is_not_replaced(mode: Mode
     let shown = rig.get(&thread);
     assert_eq!(shown["current"]["body"], "Which one?");
     assert_eq!(shown["current"]["status"], "open");
+    let records = rig.bbs.records();
+    let dropped = records.iter().find(|r| r["event"] == "thread_reply");
+    assert_eq!(
+        dropped.unwrap()["not_posted"],
+        "a question there still awaits an answer"
+    );
     run.stop();
 }
 

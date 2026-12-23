@@ -204,6 +204,10 @@ fn message(m: db::MessageView, reader: Option<&str>) -> proto::Message {
         (None, None, None) => reader.map(str::to_string),
         (_, to_name, _) => to_name,
     };
+    // A cc's copy belongs to another agent's thread.
+    let thread_id = m
+        .thread_id
+        .filter(|_| reader.is_none_or(|r| to_name.as_deref() == Some(r)));
     proto::Message {
         id: m.id,
         created_at: m.created_at,
@@ -245,7 +249,7 @@ fn message(m: db::MessageView, reader: Option<&str>) -> proto::Message {
         pair_key: m.pair.as_ref().map(|p| p.0.clone()),
         pair_digest: m.pair.map(|p| p.1),
         blocker_id: m.blocker_id,
-        thread_id: m.thread_id,
+        thread_id,
     }
 }
 

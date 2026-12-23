@@ -612,6 +612,10 @@ pub fn answer_blocker_through(
             Some(message_id),
             Some(&req.request_key),
         )?;
+        // In a thread the answer awaits a reply, as anything written there.
+        if let Some(thread) = thread_store::of_chain(ctx.conn, row.root_id)? {
+            thread_store::add(ctx.conn, thread.id, message_id, Some(row.id))?;
+        }
         finish(ctx, &actor, row.id, Some(message_id))
     })
 }

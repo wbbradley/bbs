@@ -413,7 +413,10 @@ pub async fn run_thread(
             (value, text)
         }
         ThreadCommand::Dismiss { id } => {
-            let request = proto::DismissThreadRequest { id };
+            let request = proto::DismissThreadRequest {
+                id,
+                through_message_id: None,
+            };
             let value = thread(&backend.dismiss_thread(request).await?);
             (value, format!("No longer waiting in thread {id}.\n"))
         }

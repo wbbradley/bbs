@@ -17,7 +17,7 @@ use super::goal::{self, Goal};
 use super::harness::{BbsTools, EffortUnconfirmed, Event, Harness, PromptNotStarted, Resume};
 use super::log::Log;
 use super::mcp::{GoalTool, TOKEN_ENV, Tools};
-use super::outbox::{self, Outbox};
+use super::outbox::{self, Ack, Outbox};
 use super::settings::{DEFAULT_MAX_TURN_ERRORS, HarnessType, McpEnv, MidTurn, Settings};
 use super::state::{AgentDir, State};
 use super::threads::{self, LastText, Pending};
@@ -381,6 +381,11 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
     let mut goal_hold: Option<Instant> = None;
     let mut native_warned = false;
     let mut result = loop {
+        if owe_replies(&mut state.threads, &mut queue, &owner)
+            && let Err(err) = agent_dir.save(&state)
+        {
+            break Err(err);
+        }
         // A read receipt only means the mail reached this process. A restart
         // acknowledgement waits for all queued/steered turns and durable owner
         // replies to finish. Never acknowledge on error or shutdown.
@@ -682,11 +687,6 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                     if batch.is_empty() {
                         continue;
                     }
-                    let owed: Vec<_> = batch.iter().filter_map(|m| Some(Pending::new(m, owner_thread(m, &owner)?))).collect();
-                    if !owed.is_empty() {
-                        state.threads.extend(owed);
-                        if let Err(err) = agent_dir.save(&state) { break Err(err); }
-                    }
                     let from: Vec<_> = batch.iter().map(|m| m.sender_display_name()).collect();
                     let waiting = turn.is_some() || Instant::now() < ready_at;
                     log.event("mail", json!({ "count": batch.len(), "from": from, "queued": waiting, "mail_ids": mail_ids(&batch) }));
@@ -840,8 +840,8 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
             },
             reply = delivery.replies.recv(), if delivering => {
                 match reply {
-                    Some(Ok((key, id))) => {
-                        if let Err(err) = delivered(&mut outbox, &mut log, &key, id) { break Err(err); }
+                    Some(Ok(ack)) => {
+                        if let Err(err) = delivered(&mut outbox, &mut log, &ack) { break Err(err); }
                         delivering = false;
                     }
                     Some(Err(err)) => break Err(err),
@@ -934,12 +934,12 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                     .context("owner sender stopped")?;
                 delivering = true;
             }
-            let (key, id) = delivery
+            let ack = delivery
                 .replies
                 .recv()
                 .await
                 .context("owner sender stopped")??;
-            delivered(&mut outbox, &mut log, &key, id)?;
+            delivered(&mut outbox, &mut log, &ack)?;
             delivering = false;
         }
         Ok::<_, anyhow::Error>(())
@@ -1322,13 +1322,14 @@ fn record(log: &mut Log, outbox: &mut Outbox, event: Event) -> Result<()> {
     Ok(())
 }
 
-fn delivered(outbox: &mut Outbox, log: &mut Log, key: &str, id: i64) -> Result<()> {
+fn delivered(outbox: &mut Outbox, log: &mut Log, ack: &Ack) -> Result<()> {
+    let (key, id) = (&ack.key, ack.id);
     let part = outbox.acknowledge(key)?;
     if let Some(reply) = &part.thread {
         // Its text was shared as the turn's activity.
         log.event(
             "thread_reply",
-            json!({ "thread": reply.thread, "blocker": (id > 0).then_some(id) }),
+            json!({ "thread": reply.thread, "blocker": (id > 0).then_some(id), "not_posted": ack.not_posted }),
         );
         return Ok(());
     }
@@ -1362,9 +1363,25 @@ fn owner_chat(message: &proto::Message, owner: &str) -> bool {
     owner_direct(message, owner) && message.blocker_id.is_none() && message.thread_id.is_none()
 }
 
-/// The thread an owner's direct message was written in, if any.
+/// The thread an owner's direct message was written in, or answered a question
+/// in, if any.
 fn owner_thread(message: &proto::Message, owner: &str) -> Option<i64> {
     message.thread_id.filter(|_| owner_direct(message, owner))
+}
+
+/// Record the queued thread messages as owed a reply, returning whether any was
+/// new. One an earlier runner recorded leaves the queue: its reminder repeats it.
+fn owe_replies(threads: &mut Vec<Pending>, queue: &mut Vec<proto::Message>, owner: &str) -> bool {
+    queue.retain(|m| !threads.iter().any(|p| p.restarted && p.message == m.id));
+    let known = threads.len();
+    for m in queue.iter() {
+        if let Some(thread) = owner_thread(m, owner)
+            && !threads.iter().any(|p| p.message == m.id)
+        {
+            threads.push(Pending::new(m, thread));
+        }
+    }
+    threads.len() > known
 }
 
 /// Post what a turn without a reply said in its thread, marked as plain text.
@@ -1967,7 +1984,12 @@ mod tests {
         let key = outbox.ready().unwrap().key.clone();
         let emitted_at = outbox.ready().unwrap().emitted_at.clone();
         assert_eq!(outbox.ready().unwrap().body, "first last\n");
-        delivered(&mut outbox, &mut log, &key, 42).unwrap();
+        let ack = Ack {
+            key,
+            id: 42,
+            not_posted: None,
+        };
+        delivered(&mut outbox, &mut log, &ack).unwrap();
         log.event("turn_end", json!({}));
         let text: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap().record).unwrap();
         assert_eq!(text["mail_id"], 42);

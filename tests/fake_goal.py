@@ -14,6 +14,7 @@ restart. Once the script runs out, it makes no tool calls. Actions:
   wait1s         wait for one second
   wait1h         wait for an hour
   block          put a blocker in @crew and block the goal on it
+  blockthread    ask in thread 1 and block the goal on that
   waitcancel     wait for session/cancel, then end the turn cancelled
 
 A prompt without a goal block that carries mail saying RESUME-NOW ends the
@@ -138,8 +139,9 @@ def main():
                 tool("bbs_goal_update", {"status": "waiting", "for": "1h", "reason": "approval"})
             elif action == "activate":
                 tool("bbs_goal_update", {"status": "active"})
-            elif action == "block":
-                put = tool("bbs_blocker_put", {"group": "crew", "body": "Which branch?",
+            elif action in ("block", "blockthread"):
+                where = {"group": "crew"} if action == "block" else {"thread": 1}
+                put = tool("bbs_blocker_put", {**where, "body": "Which branch?",
                                                "request_key": f"block-{calls}"})
                 blocker = json.loads(put["content"][0]["text"])["blocker"]["id"]
                 tool("bbs_goal_update", {"status": "blocked", "blocker": blocker,

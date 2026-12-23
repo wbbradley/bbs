@@ -308,11 +308,21 @@ impl Outbox {
     }
 }
 
+/// What became of a part.
+#[derive(Debug)]
+pub struct Ack {
+    pub key: String,
+    /// The message or blocker it became, 0 if it was not posted.
+    pub id: i64,
+    /// Why closing text was not posted in its thread.
+    pub not_posted: Option<&'static str>,
+}
+
 /// One network writer. Requests never overlap, including retries after a lost
 /// response. The runner keeps the disk part until it receives this ACK.
 pub struct Sender {
     pub queue: tokio::sync::mpsc::Sender<Part>,
-    pub replies: tokio::sync::mpsc::Receiver<Result<(String, i64)>>,
+    pub replies: tokio::sync::mpsc::Receiver<Result<Ack>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -359,7 +369,7 @@ impl Sender {
                                     reply_to: part.reply_to,
                                 })
                                 .await
-                                .map(|reply| reply.id),
+                                .map(|reply| Ok(reply.id)),
                         };
                         result.map_err(|err| {
                             if local && !local_busy(&err) {
@@ -377,8 +387,13 @@ impl Sender {
                             Err(_) => Err(anyhow::anyhow!("owner reply acknowledgment timed out")),
                         };
                     match result {
-                        Ok(id) => {
-                            if results.send(Ok((part.key.clone(), id))).await.is_err() {
+                        Ok(posted) => {
+                            let ack = Ack {
+                                key: part.key.clone(),
+                                id: posted.unwrap_or(0),
+                                not_posted: posted.err(),
+                            };
+                            if results.send(Ok(ack)).await.is_err() {
                                 return;
                             }
                             break;
@@ -414,21 +429,24 @@ impl Sender {
     }
 }
 
-/// The id of the version posted, or 0 when the agent replied itself after all,
-/// or its question there still awaits an answer, which this would replace.
+/// The id of the version posted, or why none was: the agent replied itself
+/// after all, or its question there, which this would replace, is still open.
 async fn post_in_thread(
     backend: &mut crate::backend::Backend,
     thread: &ThreadReply,
     part: &Part,
-) -> Result<i64> {
+) -> Result<Result<i64, &'static str>> {
     let now = backend
         .get_thread(crate::proto::GetThreadRequest { id: thread.thread })
         .await?;
     let newer = thread
         .head
         .is_some_and(|head| super::threads::head_id(&now) != head);
-    if newer || super::threads::asks(&now) {
-        return Ok(0);
+    if super::threads::asks(&now) {
+        return Ok(Err("a question there still awaits an answer"));
+    }
+    if newer {
+        return Ok(Err("the agent has replied there"));
     }
     let put = backend
         .put_blocker(crate::proto::PutBlockerRequest {
@@ -440,7 +458,7 @@ async fn post_in_thread(
             ..Default::default()
         })
         .await?;
-    Ok(put.blocker.map_or(0, |b| b.id))
+    Ok(Ok(put.blocker.map_or(0, |b| b.id)))
 }
 
 fn permanent(err: &anyhow::Error) -> bool {
@@ -543,7 +561,7 @@ mod tests {
             .send(out.ready().unwrap().clone())
             .await
             .unwrap();
-        let (key, id) =
+        let Ack { key, id, .. } =
             tokio::time::timeout(std::time::Duration::from_secs(3), sender.replies.recv())
                 .await
                 .unwrap()
@@ -626,7 +644,7 @@ mod tests {
         let mut sender = Sender::start(config, dir.path().into(), agent.token, warnings);
         while let Some(part) = out.ready().cloned() {
             sender.queue.send(part).await.unwrap();
-            let (key, _) = sender.replies.recv().await.unwrap().unwrap();
+            let Ack { key, .. } = sender.replies.recv().await.unwrap().unwrap();
             out.acknowledge(&key).unwrap();
         }
         let main = human.read(proto::ReadRequest::default()).await.unwrap();

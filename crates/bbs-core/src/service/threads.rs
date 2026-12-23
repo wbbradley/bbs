@@ -24,14 +24,16 @@ fn message(written: store::Written) -> proto::ThreadMessage {
     }
 }
 
-/// What was written after version `id`, and the last one's order, 0 for none.
+/// What was written after version `id`, and the order of the last of it, 0 for
+/// none; an answer counts in the order only.
 pub(super) fn written_after(
     conn: &Connection,
     id: i64,
 ) -> Result<(Vec<proto::ThreadMessage>, i64)> {
     let written = store::written_after(conn, id)?;
     let last = written.last().map_or(0, |w| w.id);
-    Ok((written.into_iter().map(message).collect(), last))
+    let shown = written.into_iter().filter(|w| !w.answer);
+    Ok((shown.map(message).collect(), last))
 }
 
 fn thread(ctx: &Ctx<'_>, actor: &Principal, row: store::Row) -> Result<proto::Thread> {
@@ -151,6 +153,13 @@ fn write(
             agent.name
         );
     }
+    let current = head.as_ref().map_or(0, |h| h.id);
+    if req.seen_blocker_id.is_some_and(|seen| seen != current) {
+        bail!(
+            "not sent: {} has replied since (#{current}); read that, then send this again",
+            agent.name
+        );
+    }
     if let Some(head) = &head
         && head.outcome.is_none()
     {
@@ -224,7 +233,14 @@ pub fn dismiss_thread(
         let me = ctx.human()?;
         let row = require(ctx, req.id)?;
         require_owner(ctx, &me, &row.agent)?;
-        store::dismiss(ctx.conn, row.id)?;
+        let through = req
+            .through_message_id
+            .map(|m| {
+                store::row_of(ctx.conn, row.id, m)?
+                    .with_context(|| format!("message {m} is not in thread {}", row.id))
+            })
+            .transpose()?;
+        store::dismiss(ctx.conn, row.id, through)?;
         thread(ctx, &me, require(ctx, req.id)?)
     })
 }

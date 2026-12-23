@@ -17,12 +17,14 @@ under the new package version and its publication date.
   of a blocker the agent put. `bbs thread list` shows what waits for an agent.
 - Web: the Blockers page is now **Threads**. Open a thread there with **New**,
   or with **Start thread** in a conversation. The page shows which threads
-  wait for an agent, marks a reply for information read when it shows it, and
+  wait for an agent, marks a reply for information read once you choose it or
+  click, type or scroll while it is shown, and
   has a box to write more in any thread that has no open question.
 - Agents: `bbs_blocker_put` takes `thread` to reply in one, with up to 8 KiB,
   and `needs_answer: false` for information (`bbs blocker put --thread N
   --info`).
-- Headless: a turn that a thread message starts is quiet. If it ends without a
+- Headless: a turn that a thread message, or your answer to a question in a
+  thread, starts is quiet. If it ends without a
   reply in the thread, the agent is prompted once more; after that its closing
   text is posted there, marked as plain text, so no reply is lost. A runner
   older than this release answers in your chat instead.

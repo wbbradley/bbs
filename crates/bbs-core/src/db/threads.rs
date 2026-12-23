@@ -77,15 +77,24 @@ pub fn add(conn: &Connection, thread: i64, message: i64, after: Option<i64>) -> 
     Ok(())
 }
 
-/// Stop waiting for a reply to anything written so far.
-pub fn dismiss(conn: &Connection, thread: i64) -> Result<()> {
+/// Stop waiting for a reply to anything written so far,
+/// or through the row `through`.
+pub fn dismiss(conn: &Connection, thread: i64, through: Option<i64>) -> Result<()> {
     conn.execute(
-        "UPDATE threads SET dismissed_id =
-             (SELECT coalesce(max(id), 0) FROM thread_messages WHERE thread_id = ?1)
+        "UPDATE threads SET dismissed_id = max(dismissed_id, coalesce(?2,
+             (SELECT max(id) FROM thread_messages WHERE thread_id = ?1), 0))
          WHERE id = ?1",
-        [thread],
+        params![thread, through],
     )?;
     Ok(())
+}
+
+/// The row of a message in the thread, which orders it there.
+pub fn row_of(conn: &Connection, thread: i64, message: i64) -> Result<Option<i64>> {
+    Ok(conn
+        .prepare_cached("SELECT id FROM thread_messages WHERE thread_id = ?1 AND message_id = ?2")?
+        .query_row([thread, message], |r| r.get(0))
+        .optional()?)
 }
 
 pub struct Written {
@@ -95,6 +104,8 @@ pub struct Written {
     pub sender: Principal,
     pub body: String,
     pub created_at: String,
+    /// The mail of a version's answer, which its outcome holds.
+    pub answer: bool,
 }
 
 /// What was written after version `after`, oldest first.
@@ -113,7 +124,8 @@ pub fn opening(conn: &Connection, thread: i64) -> Result<Vec<Written>> {
 
 fn written(conn: &Connection, predicate: &str, id: i64) -> Result<Vec<Written>> {
     let mut query = conn.prepare_cached(&format!(
-        "SELECT tm.id, m.id, h.id, h.name, m.body, m.created_at
+        "SELECT tm.id, m.id, h.id, h.name, m.body, m.created_at,
+             EXISTS (SELECT 1 FROM blocker_events e WHERE e.message_id = m.id)
          FROM thread_messages tm JOIN messages m ON m.id = tm.message_id
          JOIN entity_addresses na ON na.id = m.sender_address_id
          JOIN entity_local_bindings nb ON nb.entity_id = na.entity_id
@@ -132,6 +144,7 @@ fn written(conn: &Connection, predicate: &str, id: i64) -> Result<Vec<Written>> 
                 },
                 body: r.get(4)?,
                 created_at: r.get(5)?,
+                answer: r.get(6)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?)

@@ -68,6 +68,13 @@ fn follow(thread: i64, body: &str, key: &str) -> proto::SendThreadRequest {
     }
 }
 
+fn dismissal(id: i64, through_message_id: Option<i64>) -> proto::DismissThreadRequest {
+    proto::DismissThreadRequest {
+        id,
+        through_message_id,
+    }
+}
+
 fn reply(thread: i64, body: &str, informational: bool, key: &str) -> proto::PutBlockerRequest {
     proto::PutBlockerRequest {
         thread_id: Some(thread),
@@ -269,7 +276,7 @@ fn only_the_owner_writes_and_only_the_agent_replies() {
     let before = b.messages();
     assert!(send_thread(&mut b.conn, &ada, follow(id, "me too", "k")).is_err());
     assert!(service::put_blocker(&mut b.conn, &zed, reply(id, "x", true, "z")).is_err());
-    let dismiss = proto::DismissThreadRequest { id };
+    let dismiss = dismissal(id, None);
     assert!(dismiss_thread(&mut b.conn, &ada, dismiss).is_err());
     assert!(dismiss_thread(&mut b.conn, &mateo, dismiss).is_err());
     let info = b.put(reply(id, "a", true, "r1")).unwrap();
@@ -312,7 +319,7 @@ fn dismissing_stops_the_wait_until_something_new_is_written() {
     let mut b = board();
     let id = b.send(open("Mateo", "q", "k1")).unwrap().thread_id;
     let will = b.will.clone();
-    let t = dismiss_thread(&mut b.conn, &will, proto::DismissThreadRequest { id }).unwrap();
+    let t = dismiss_thread(&mut b.conn, &will, dismissal(id, None)).unwrap();
     assert!(!t.waiting);
     assert_eq!(b.waiting(), [0; 0]);
     b.send(follow(id, "still there?", "k2")).unwrap();
@@ -320,7 +327,7 @@ fn dismissing_stops_the_wait_until_something_new_is_written() {
     b.put(reply(id, "yes", true, "r1")).unwrap();
     b.send(follow(id, "ok", "k3")).unwrap();
     assert_eq!(b.waiting(), [id]);
-    dismiss_thread(&mut b.conn, &will, proto::DismissThreadRequest { id }).unwrap();
+    dismiss_thread(&mut b.conn, &will, dismissal(id, None)).unwrap();
     assert_eq!(b.waiting(), [0; 0]);
     assert!(!b.thread(id).current.unwrap().waiting);
 }
@@ -337,7 +344,7 @@ fn every_change_grows_the_revision() {
     let id = b.send(open("Mateo", "q", "k1")).unwrap().thread_id;
     grew(&mut b);
     let will = b.will.clone();
-    dismiss_thread(&mut b.conn, &will, proto::DismissThreadRequest { id }).unwrap();
+    dismiss_thread(&mut b.conn, &will, dismissal(id, None)).unwrap();
     grew(&mut b);
     let info = b.put(reply(id, "a", true, "r1")).unwrap();
     grew(&mut b);
@@ -385,4 +392,87 @@ fn replies_are_bounded_and_information_offers_no_choices() {
         ..follow(id, "x", "k2")
     };
     assert!(b.send(both).is_err());
+}
+
+#[test]
+fn an_answer_in_a_thread_awaits_a_reply_like_a_message() {
+    let mut b = board();
+    let will = b.will.clone();
+    let id = b.send(open("Mateo", "q", "k1")).unwrap().thread_id;
+    let question = b.put(reply(id, "Which?", false, "r1")).unwrap();
+    let outside = b
+        .put(proto::PutBlockerRequest {
+            body: "Ship it?".into(),
+            request_key: "r2".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let answer = |b: &mut Board, id: i64, cc: &[&str]| {
+        let req = proto::AnswerBlockerRequest {
+            id,
+            answer: "main".into(),
+            request_key: format!("a{id}"),
+            cc: cc.iter().map(|c| c.to_string()).collect(),
+            ..Default::default()
+        };
+        service::answer_blocker(&mut b.conn, &will, req.clone()).unwrap();
+        // A retry adds nothing.
+        let again = service::answer_blocker(&mut b.conn, &will, req).unwrap();
+        assert!(again.replayed);
+        again.blocker.unwrap()
+    };
+    let answered = answer(&mut b, question.id, &["Zed"]);
+    assert!(answered.waiting && answered.follow_ups.is_empty());
+    assert!(!answer(&mut b, outside.id, &[]).waiting);
+    assert_eq!(b.waiting(), [id]);
+    // Only the asking agent's copy names the thread, and only for that chain.
+    let named = |b: &mut Board, who: &Caller| -> Vec<Option<i64>> {
+        let mail = service::read(&mut b.conn, who, Default::default()).unwrap();
+        mail.messages.iter().map(|m| m.thread_id).collect()
+    };
+    let (mateo, zed) = (b.mateo.clone(), b.zed.clone());
+    assert_eq!(named(&mut b, &mateo), [Some(id), Some(id), None]);
+    assert_eq!(named(&mut b, &zed), [None]);
+    // More may follow the answer; a reply ends the wait for both.
+    b.send(follow(id, "and soon", "k2")).unwrap();
+    let current = b.thread(id).current.unwrap();
+    assert_eq!(bodies(&current.follow_ups), ["and soon"]);
+    b.put(reply(id, "Done.", true, "r3")).unwrap();
+    assert_eq!(b.waiting(), [0; 0]);
+}
+
+#[test]
+fn dismissing_covers_only_what_was_seen() {
+    let mut b = board();
+    let will = b.will.clone();
+    let first = b.send(open("Mateo", "q", "k1")).unwrap();
+    let id = first.thread_id;
+    let second = b.send(follow(id, "from another tab", "k2")).unwrap();
+    let dismiss = |b: &mut Board, through| {
+        dismiss_thread(&mut b.conn, &will, dismissal(id, through)).map(|t| t.waiting)
+    };
+    assert!(dismiss(&mut b, Some(first.message_id)).unwrap());
+    assert!(!dismiss(&mut b, Some(second.message_id)).unwrap());
+    // An older page cannot undo that, and a message elsewhere is refused.
+    assert!(!dismiss(&mut b, Some(first.message_id)).unwrap());
+    let other = b.send(open("Mateo", "other", "k3")).unwrap().message_id;
+    assert!(dismiss(&mut b, Some(other)).is_err());
+}
+
+#[test]
+fn writing_past_a_reply_not_seen_is_refused() {
+    let mut b = board();
+    let id = b.send(open("Mateo", "q", "k1")).unwrap().thread_id;
+    let info = b.put(reply(id, "a", true, "r1")).unwrap();
+    let before = b.messages();
+    let seen = |seen: i64| proto::SendThreadRequest {
+        seen_blocker_id: Some(seen),
+        ..follow(id, "and?", "k2")
+    };
+    let err = b.send(seen(0)).unwrap_err().to_string();
+    assert!(err.contains("Mateo has replied since"), "{err}");
+    let current = b.thread(id).current.unwrap();
+    assert_eq!(current.status(), proto::BlockerStatus::BlockerOpen);
+    assert_eq!(b.messages(), before);
+    b.send(seen(info.id)).unwrap();
 }

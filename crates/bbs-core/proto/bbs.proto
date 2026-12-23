@@ -450,7 +450,8 @@ message Blocker {
   bool plain_text = 17;
   // The thread this chain replies in, if any.
   optional int64 thread_id = 18;
-  // What the human wrote in the thread after this version, before the next.
+  // What the human wrote in the thread after this version, before the next;
+  // an answer is in the outcome instead.
   repeated ThreadMessage follow_ups = 19;
   // This is the current version and its thread awaits the agent's reply.
   bool waiting = 20;
@@ -473,7 +474,7 @@ message Thread {
   // The agent's latest reply; none before the first. GetBlocker pages back
   // through the earlier ones, each with the follow-ups after it.
   Blocker current = 5;
-  // The human wrote last and has not dismissed it.
+  // The human wrote or answered last and has not dismissed it.
   bool waiting = 6;
 }
 
@@ -487,6 +488,9 @@ message SendThreadRequest {
   string body = 4;
   // As SendRequest.request_key, and required.
   string request_key = 5;
+  // The thread's current version as the caller sees it, 0 for none: refused
+  // if the agent has replied since, so that no reply is marked read unseen.
+  optional int64 seen_blocker_id = 6;
 }
 message SendThreadResponse {
   int64 thread_id = 1;
@@ -502,7 +506,13 @@ message ListThreadsResponse {
   bool has_more = 2;
 }
 message GetThreadRequest { int64 id = 1; }
-message DismissThreadRequest { int64 id = 1; }
+message DismissThreadRequest {
+  int64 id = 1;
+  // The last message the caller has seen, a blocker's answer mail included:
+  // the thread still waits if something was written after it. Unset
+  // dismisses everything written so far.
+  optional int64 through_message_id = 2;
+}
 message ReadBlockerRequest { int64 id = 1; }
 
 message ListBlockersRequest {
@@ -1053,7 +1063,8 @@ message Message {
   // the blocker's own record, never from the body. Absent on older servers
   // and other messages.
   optional int64 blocker_id = 27;
-  // threads.v1: the thread its sender wrote this message in.
+  // threads.v1: the thread its sender wrote this message in, or answered a
+  // blocker in; absent in a cc's copy, as the thread is another agent's.
   optional int64 thread_id = 28;
 }
 

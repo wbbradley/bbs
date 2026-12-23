@@ -355,6 +355,9 @@ the first reply; the human is the agent's owner, as for blockers, and is not
 stored. `thread_messages` links each message with the version that was current
 when it was written, which orders the thread without comparing times.
 
+An answer to a question in a thread is linked the same way, though it is shown
+once, as the version's outcome.
+
 A thread waits for its agent while the human wrote after the current version
 and has not dismissed it. That is derived, not stored, so a reply ends it in
 its own transaction. `blockers.informational` marks a version that needs no
@@ -365,7 +368,7 @@ dismissals, so one number still tells a client when to list again.
 
 ## Schema and migrations
 
-The current schema version is 41, tracked in SQLite `user_version`; schema 27
+The current schema version is 42, tracked in SQLite `user_version`; schema 27
 is the Hub entity/address model. Every command that opens a database, other
 than `bbs backup`, checks it first: `bbs serve`, `bbs admin human ...`, and
 every local-mode command. A new database (version 0, such as an empty file) is
