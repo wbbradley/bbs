@@ -95,6 +95,15 @@ pub enum Command {
         #[command(subcommand)]
         command: BlockerCommand,
     },
+    /// Write to your agents in threads, which they answer with blockers
+    /// instead of in your chat (threads.v1).
+    Thread {
+        /// Print machine-readable JSON instead of text.
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        command: ThreadCommand,
+    },
     /// Register a new agent and print its name and token.
     Register {
         /// The agent's name, short and descriptive; fails if already reserved
@@ -602,7 +611,14 @@ pub enum BlockerCommand {
         /// With --select-many: most picks (default all options).
         #[arg(long, requires = "select_many")]
         max: Option<u32>,
-        /// Markdown; omitted or "-" reads stdin. At most 2 KiB (2048 UTF-8 bytes).
+        /// Reply in this thread your owner opened (threads.v1).
+        #[arg(long, conflicts_with = "replaces")]
+        thread: Option<i64>,
+        /// It needs no answer: your owner reading it closes it (threads.v1).
+        #[arg(long, conflicts_with = "options")]
+        info: bool,
+        /// Markdown; omitted or "-" reads stdin. At most 2 KiB (2048 UTF-8
+        /// bytes), or 8 KiB with --thread.
         body: Option<String>,
     },
     /// The creator's owner: resolve this exact version and mail its creator.
@@ -624,6 +640,50 @@ pub enum BlockerCommand {
         #[arg(long)]
         request_key: Option<String>,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ThreadCommand {
+    /// Human: open a thread with one of your agents.
+    Open {
+        agent: String,
+        #[arg(long)]
+        request_key: Option<String>,
+        /// Omitted or "-" reads stdin.
+        body: Option<String>,
+    },
+    /// Human: write in a thread, also after its last reply is closed.
+    Send {
+        #[command(flatten)]
+        to: ThreadTarget,
+        #[arg(long)]
+        request_key: Option<String>,
+        /// Omitted or "-" reads stdin.
+        body: Option<String>,
+    },
+    /// List the threads that wait for an agent's reply.
+    List {
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        after_id: Option<i64>,
+    },
+    /// Show a thread: how it began and its latest reply.
+    Get { id: i64 },
+    /// Human: stop waiting for a reply. The agent isn't told.
+    Dismiss { id: i64 },
+    /// Human: close a reply that needs no answer, by its blocker ID.
+    Read { blocker: i64 },
+}
+
+#[derive(clap::Args, Debug)]
+#[group(required = true, multiple = false)]
+pub struct ThreadTarget {
+    #[arg(long, value_name = "ID")]
+    pub thread: Option<i64>,
+    /// The thread of this blocker, started if it has none.
+    #[arg(long, value_name = "ID")]
+    pub blocker: Option<i64>,
 }
 
 #[derive(Subcommand, Debug)]

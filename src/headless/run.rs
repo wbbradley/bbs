@@ -20,6 +20,7 @@ use super::mcp::{GoalTool, TOKEN_ENV, Tools};
 use super::outbox::{self, Outbox};
 use super::settings::{DEFAULT_MAX_TURN_ERRORS, HarnessType, McpEnv, MidTurn, Settings};
 use super::state::{AgentDir, State};
+use super::threads::{self, LastText, Pending};
 use super::{share, side};
 use crate::app::format_messages;
 use crate::backend::Backend;
@@ -345,6 +346,12 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
     } else {
         None
     };
+    // Thread messages an earlier runner left without a reply.
+    for pending in &mut state.threads {
+        (pending.due, pending.restarted) = (true, true);
+    }
+    // The thread message the running turn is about.
+    let mut active_thread: Option<i64> = None;
     let mut received_through = 0_i64;
     // Failed/ambiguous turns can leave fetched mail unprocessed, so the
     // runner cannot confirm it finished; this says why. A successful turn
@@ -363,8 +370,8 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
     let mut turn_errors = 0;
     // A resumed session that never completes a turn may be what fails.
     let mut session_proven = !agent_harness.session_resumed();
-    // Tool calls in the running turn, and whether its prompt carried the goal.
-    let mut turn_tools: HashSet<String> = HashSet::new();
+    // What the running turn did, and whether its prompt carried the goal.
+    let mut seen = Seen::default();
     let mut goal_prompt = false;
     // The goal (by its set time) when the running turn started, and the goal
     // as it was before that turn's prompt counted it.
@@ -377,7 +384,12 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
         // A read receipt only means the mail reached this process. A restart
         // acknowledgement waits for all queued/steered turns and durable owner
         // replies to finish. Never acknowledge on error or shutdown.
-        let idle = turn.is_none() && queue.is_empty() && outbox.is_empty() && mail_rx.is_empty();
+        let thread_due = state.threads.iter().any(|p| p.due);
+        let idle = turn.is_none()
+            && queue.is_empty()
+            && outbox.is_empty()
+            && mail_rx.is_empty()
+            && !thread_due;
         drain_reports.send_if_modified(|report| {
             let mut changed = report.unconfirmed != drain_failed;
             report.unconfirmed.clone_from(&drain_failed);
@@ -421,12 +433,67 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
             .map(|t| Instant::now() + (t - chrono::Utc::now()).to_std().unwrap_or_default());
         if turn.is_none()
             && outbox.is_empty()
-            && (!queue.is_empty() || goal_due)
+            && (!queue.is_empty() || goal_due || thread_due)
             && Instant::now() >= ready_at
         {
+            // A thread left without a reply comes before anything new.
+            let mut reminder = None;
+            if let Some(i) = state.threads.iter().position(|p| p.due) {
+                let pending = &mut state.threads[i];
+                pending.due = false;
+                let now = threads::get(&config, dir, &token, pending.thread).await;
+                let replied =
+                    pending.head.is_some() && now.as_ref().is_ok_and(|now| pending.replied(now));
+                if replied || pending.reminded {
+                    let pending = state.threads.remove(i);
+                    let posted = if replied {
+                        Ok(())
+                    } else {
+                        let notice = format!("{agent} was restarted before it replied.");
+                        post_closing(&mut outbox, &pending, "", Some(&notice), &agent)
+                    };
+                    if let Err(err) = posted.and_then(|()| agent_dir.save(&state)) {
+                        break Err(err);
+                    }
+                    continue;
+                }
+                pending.reminded = true;
+                if pending.head.is_none() {
+                    pending.head = now.ok().as_ref().map(threads::head_id);
+                }
+                reminder = Some((pending.message, pending.reminder(&owner)));
+                if let Err(err) = agent_dir.save(&state) {
+                    break Err(err);
+                }
+            }
             active_preamble = preamble.take();
             let mut prompt = active_preamble.clone().unwrap_or_default();
-            active_mail = take_prompt_mail(&mut queue, &owner);
+            active_mail = match &reminder {
+                Some((_, text)) => {
+                    prompt.push_str(text);
+                    Vec::new()
+                }
+                None => take_prompt_mail(&mut queue, &owner),
+            };
+            active_thread = reminder.as_ref().map(|(message, _)| *message);
+            // A reply in the thread is a version newer than the one it has now.
+            let mut thread_note = None;
+            if let [m] = active_mail.as_slice()
+                && let Some(pending) = state.threads.iter_mut().find(|p| p.message == m.id)
+            {
+                active_thread = Some(m.id);
+                match threads::get(&config, dir, &token, pending.thread).await {
+                    Ok(now) => pending.head = Some(threads::head_id(&now)),
+                    Err(err) => log.event(
+                        "warning",
+                        json!({ "message": format!("reading thread {}: {err:#}", pending.thread) }),
+                    ),
+                }
+                thread_note = Some(threads::note(&owner, pending));
+                if let Err(err) = agent_dir.save(&state) {
+                    break Err(err);
+                }
+            }
             if !active_mail.is_empty() {
                 prompt.push_str(&mail_prompt(&active_mail, &owner)?);
             }
@@ -443,7 +510,8 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
             // the goal follows in the next turn. Only such a turn's text is
             // delivered to the owner, unless the message only answers or
             // cancels a blocker.
-            let alone = matches!(active_mail.as_slice(), [m] if owner_direct(m, &owner));
+            let alone = reminder.is_some()
+                || matches!(active_mail.as_slice(), [m] if owner_direct(m, &owner));
             let chat = matches!(active_mail.as_slice(), [m] if owner_chat(m, &owner));
             if let Err(err) = outbox.set_deliver(chat) {
                 break Err(err);
@@ -476,19 +544,20 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                 prompt.push_str("\n\n");
                 prompt.push_str(&note);
             }
-            if active_mail.is_empty() && !goal_prompt {
+            if active_mail.is_empty() && !goal_prompt && reminder.is_none() {
                 // The goal stopped instead of prompting, and there is no mail.
                 preamble = active_preamble.take();
                 continue;
             }
-            if !chat {
+            if !chat && reminder.is_none() {
                 prompt.push_str("\n\n");
                 prompt.push_str(&match active_mail.as_slice() {
+                    _ if thread_note.is_some() => thread_note.unwrap_or_default(),
                     [m] if alone => blocker_note(&owner, m.blocker_id),
                     _ => quiet_note(&owner),
                 });
             }
-            turn_tools.clear();
+            seen = Seen::default();
             turn_after_notice = notice_seen;
             log.event(
                 "prompt",
@@ -503,7 +572,8 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
             last_start = Some(Instant::now());
             continue;
         }
-        let throttled = turn.is_none() && outbox.is_empty() && (!queue.is_empty() || goal_due);
+        let throttled =
+            turn.is_none() && outbox.is_empty() && (!queue.is_empty() || goal_due || thread_due);
         tokio::select! {
             mail = mail_rx.recv() => match mail {
                 Some(Ok(mut batch)) => {
@@ -573,7 +643,7 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                     if batch.is_empty() {
                         continue;
                     }
-                    while steer && turn.is_some() && effort_control.pending.is_none() && queue.is_empty() && may_steer(&active_mail, batch.first(), &owner) {
+                    while steer && turn.is_some() && active_thread.is_none() && effort_control.pending.is_none() && queue.is_empty() && may_steer(&active_mail, batch.first(), &owner) {
                         // Steering fails when the turn is ending; the mail is
                         // then queued for the next turn.
                         let mut next = take_prompt_mail(&mut batch, &owner);
@@ -605,6 +675,11 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                     if batch.is_empty() {
                         continue;
                     }
+                    let owed: Vec<_> = batch.iter().filter_map(|m| Some(Pending::new(m, owner_thread(m, &owner)?))).collect();
+                    if !owed.is_empty() {
+                        state.threads.extend(owed);
+                        if let Err(err) = agent_dir.save(&state) { break Err(err); }
+                    }
                     let from: Vec<_> = batch.iter().map(|m| m.sender_display_name()).collect();
                     let waiting = turn.is_some() || Instant::now() < ready_at;
                     log.event("mail", json!({ "count": batch.len(), "from": from, "queued": waiting, "mail_ids": mail_ids(&batch) }));
@@ -617,11 +692,11 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                 turn = None;
                 // The wire reader queues notifications before resolving the
                 // response. Persist those final deltas before clearing the turn.
-                let drained = drain_turn_events(&mut log, &mut outbox, &mut effort_control, &mut events, interactions.as_ref(), &mut turn_tools);
+                let drained = drain_turn_events(&mut log, &mut outbox, &mut effort_control, &mut events, interactions.as_ref(), &mut seen);
                 let _ = effort_reports.send(effort_control.report(agent_harness.effort_state()));
                 if let Err(err) = drained { break Err(err); }
                 if let Err(err) = outbox.seal() { break Err(err); }
-                let tools = matches!(done, Ok(Ok(_))).then_some(turn_tools.len());
+                let tools = matches!(done, Ok(Ok(_))).then_some(seen.tools.len());
                 let not_started = matches!(&done, Ok(Err(e)) if e.downcast_ref::<PromptNotStarted>().is_some());
                 let same_goal = state.goal.as_ref().map(|g| &g.set_at) == turn_goal.as_ref();
                 if not_started && goal_prompt && same_goal {
@@ -639,6 +714,36 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                 // block took effect, or the agent cancelled it itself.
                 if check_blocker(&mut state.goal, &config, dir, &token, received_through, &mut taken, &mut queue, &mut log).await {
                     goal_changed(&state, &agent_dir, &mut log, goal_reports.as_ref());
+                }
+                if let Some(message) = active_thread.take()
+                    && let Some(i) = state.threads.iter().position(|p| p.message == message)
+                {
+                    let last = seen.text.take();
+                    let pending = &mut state.threads[i];
+                    let settled = if not_started {
+                        // Its mail is queued again; a reminder is due again.
+                        pending.due = std::mem::take(&mut pending.reminded);
+                        Ok(())
+                    } else if matches!(threads::get(&config, dir, &token, pending.thread).await, Ok(now) if pending.replied(&now)) {
+                        state.threads.remove(i);
+                        Ok(())
+                    } else {
+                        let notice = match &done {
+                            Ok(Ok(stop)) if matches!(stop.as_str(), "cancelled" | "interrupted") => Some(format!("{agent}'s turn was cancelled before it replied.")),
+                            Ok(Ok(_)) => None,
+                            Ok(Err(err)) => Some(format!("{agent}'s turn failed before it replied ({err:#}).")),
+                            Err(err) => Some(format!("{agent}'s turn failed before it replied ({err}).")),
+                        };
+                        if notice.is_none() && !pending.reminded {
+                            pending.text = last;
+                            pending.due = true;
+                            Ok(())
+                        } else {
+                            let pending = state.threads.remove(i);
+                            post_closing(&mut outbox, &pending, &last, notice.as_deref(), &agent)
+                        }
+                    };
+                    if let Err(err) = settled.and_then(|()| agent_dir.save(&state)) { break Err(err); }
                 }
                 goal_prompt = false;
                 turn_goal = None;
@@ -722,7 +827,7 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                     let _ = effort_reports.send(effort_control.report(agent_harness.effort_state()));
                 }
                 Some(event) => {
-                    if let Event::Tool(id, _) = &event { turn_tools.insert(id.clone()); }
+                    seen.see(&event);
                     if let Err(err) = record_side(&mut log, &mut outbox, event, interactions.as_ref()) { break Err(err); }
                 }
             },
@@ -1008,6 +1113,10 @@ async fn check_blocker(
         let Some(current) = found.current else {
             return Ok(None);
         };
+        // Replaced by a version that asks nothing, so no answer will come.
+        if current.informational {
+            return Ok(Some((false, None)));
+        }
         let answered = match current.status() {
             proto::BlockerStatus::BlockerAnswered => true,
             proto::BlockerStatus::BlockerCancelled => false,
@@ -1107,18 +1216,32 @@ fn record_effort_outcome(
     control.complete(outcome);
 }
 
+/// What the running turn did, from its events.
+#[derive(Default)]
+struct Seen {
+    tools: HashSet<String>,
+    text: LastText,
+}
+
+impl Seen {
+    fn see(&mut self, event: &Event) {
+        if let Event::Tool(id, _) = event {
+            self.tools.insert(id.clone());
+        }
+        self.text.see(event);
+    }
+}
+
 fn drain_turn_events(
     log: &mut Log,
     outbox: &mut Outbox,
     effort_control: &mut effort::Control,
     events: &mut mpsc::UnboundedReceiver<Event>,
     side: Option<&side::Side>,
-    tools: &mut HashSet<String>,
+    seen: &mut Seen,
 ) -> Result<()> {
     while let Ok(event) = events.try_recv() {
-        if let Event::Tool(id, _) = &event {
-            tools.insert(id.clone());
-        }
+        seen.see(&event);
         match event {
             Event::EffortOutcome(outcome) => record_effort_outcome(log, effort_control, outcome),
             Event::EffortChanged => {}
@@ -1194,6 +1317,14 @@ fn record(log: &mut Log, outbox: &mut Outbox, event: Event) -> Result<()> {
 
 fn delivered(outbox: &mut Outbox, log: &mut Log, key: &str, id: i64) -> Result<()> {
     let part = outbox.acknowledge(key)?;
+    if let Some(reply) = &part.thread {
+        // Its text was shared as the turn's activity.
+        log.event(
+            "thread_reply",
+            json!({ "thread": reply.thread, "blocker": (id > 0).then_some(id) }),
+        );
+        return Ok(());
+    }
     log.local_event(
         "owner_delivery",
         json!({ "key": key, "mail_id": id, "source": part.source }),
@@ -1217,11 +1348,31 @@ fn owner_direct(message: &proto::Message, owner: &str) -> bool {
         && !message.body.trim().is_empty()
 }
 
-/// An owner's direct message that is not a blocker's answer or cancel notice:
-/// the only mail whose turn has its text delivered to the owner. An older
+/// An owner's direct message that is neither a blocker's answer or cancel
+/// notice nor written in a thread: the only mail whose turn has its text delivered to the owner. An older
 /// server does not say which mail is a blocker's, so all of it counts.
 fn owner_chat(message: &proto::Message, owner: &str) -> bool {
-    owner_direct(message, owner) && message.blocker_id.is_none()
+    owner_direct(message, owner) && message.blocker_id.is_none() && message.thread_id.is_none()
+}
+
+/// The thread an owner's direct message was written in, if any.
+fn owner_thread(message: &proto::Message, owner: &str) -> Option<i64> {
+    message.thread_id.filter(|_| owner_direct(message, owner))
+}
+
+/// Post what a turn without a reply said in its thread, marked as plain text.
+fn post_closing(
+    outbox: &mut Outbox,
+    pending: &Pending,
+    last: &str,
+    notice: Option<&str>,
+    agent: &str,
+) -> Result<()> {
+    let reply = outbox::ThreadReply {
+        thread: pending.thread,
+        head: pending.head,
+    };
+    outbox.post(reply, pending.closing(last, notice, agent))
 }
 
 /// The reply mailbox an owner's direct message came from, if any: its
@@ -1234,11 +1385,12 @@ fn owner_mailbox<'a>(message: &'a proto::Message, owner: &str) -> Option<&'a str
 }
 
 /// Whether mail starting with `next` may be steered into the turn running
-/// `active`: a turn answering an owner's mailbox takes no other mail, and a
-/// mailbox message is never steered into another turn.
+/// `active`: a turn answering an owner's mailbox or thread takes no other mail,
+/// and such a message is never steered into another turn.
 fn may_steer(active: &[proto::Message], next: Option<&proto::Message>, owner: &str) -> bool {
-    let mailbox = |m: &proto::Message| owner_mailbox(m, owner).is_some();
-    !matches!(active, [m] if mailbox(m)) && next.is_some_and(|m| !mailbox(m))
+    let own_turn =
+        |m: &proto::Message| owner_mailbox(m, owner).is_some() || owner_thread(m, owner).is_some();
+    !matches!(active, [m] if own_turn(m)) && next.is_some_and(|m| !own_turn(m))
 }
 
 /// One owner DM per input; consecutive other mail stays batched in order.
@@ -1435,7 +1587,7 @@ fn preamble(agent: &str, owner: &str, instructions: Option<&str>, timers: bool) 
          the humans who run them. Your owning human is {owner}. In a turn that {owner}'s own \
          direct message started, speak naturally: your ordinary commentary and final replies are \
          delivered automatically to {owner}. Every other turn (mail from others, timers, goal \
-         prompts, and {owner}'s answers to blockers) is marked as such, and its plain text is not sent to anyone; it stays in your \
+         prompts, {owner}'s answers to blockers, and what {owner} writes in a thread) is marked as such, and its plain text is not sent to anyone; it stays in your \
          activity log. There, use bbs_blocker_put for anything {owner} must decide or know, and \
          keep it to that. Do not use bbs_send to message {owner}. Thoughts, tool calls, \
          and permission events are not sent as chat.\n\n\
@@ -1455,7 +1607,9 @@ fn preamble(agent: &str, owner: &str, instructions: Option<&str>, timers: bool) 
          groups. bbs_blockers lists help requests; bbs_blocker_put creates or replaces \
          one for your owner to answer, with immutable history, bbs_blocker_get reads its chain, and bbs_blocker_cancel \
          cancels it. Creation sends no ordinary mail; a human answer arrives as mail, and to answer \
-         back you put a new version that replaces the blocker.\n\n\
+         back you put a new version that replaces the blocker. {owner} may also open a thread, or \
+         write in one: reply with bbs_blocker_put and its thread number, with needs_answer false \
+         when you only inform.\n\n\
          Direct messages from your owning human arrive as plain user input. Other mail \
          includes BBS sender and recipient headers with each message's id; humans there are marked (human). If a message needs \
          no reply, end your turn without sending anything. {}\n\n",
@@ -1586,7 +1740,7 @@ mod tests {
             &mut control,
             &mut events,
             None,
-            &mut HashSet::new(),
+            &mut Seen::default(),
         )
         .unwrap();
         assert!(control.pending.is_none());

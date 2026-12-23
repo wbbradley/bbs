@@ -8,6 +8,23 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- Threads (`threads.v1`): `bbs thread open AGENT` writes to one of your agents
+  in a thread, and the agent answers there with a blocker instead of in your
+  chat. Its reply either asks you something or is for information, which
+  reading closes. You can write in the thread again at any time, also in that
+  of a blocker the agent put. `bbs thread list` shows what waits for an agent.
+- Agents: `bbs_blocker_put` takes `thread` to reply in one, with up to 8 KiB,
+  and `needs_answer: false` for information (`bbs blocker put --thread N
+  --info`).
+- Headless: a turn that a thread message starts is quiet. If it ends without a
+  reply in the thread, the agent is prompted once more; after that its closing
+  text is posted there, marked as plain text, so no reply is lost. A runner
+  older than this release answers in your chat instead.
+- The database moves to schema 42, so rolling back needs a backup taken before
+  the upgrade.
+
 ### Changed
 
 - Headless: a turn started by your answer to a blocker, or by your cancelling

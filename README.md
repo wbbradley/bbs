@@ -1237,7 +1237,8 @@ to schema 38, which keeps each human's client-notice setting, and releases
 after 0.55.0 to schema 39, which keeps each message's cc and one integration
 handoff per destination namespace, and releases after 0.56.0 to schema 40,
 which marks membership notices, and releases after 0.57.1 to schema 41,
-which lets a saved "Later" message have no agent; older binaries refuse them.
+which lets a saved "Later" message have no agent, and releases after 0.58.1
+to schema 42, which adds threads; older binaries refuse them.
 
 Version 0.25.0 moves to the Hub entity/address model (schema 27)
 and protocol epoch 3. It creates new databases at schema 27 but never

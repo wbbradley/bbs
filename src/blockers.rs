@@ -1,12 +1,12 @@
 //! Shared blocker formatting and CLI dispatch. The server owns permissions,
 //! immutable lifecycle transitions and idempotent writes.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::backend::Backend;
-use crate::cli::BlockerCommand;
+use crate::cli::{BlockerCommand, ThreadCommand};
 use crate::proto;
 
 pub fn row(blocker: &proto::Blocker) -> Value {
@@ -21,9 +21,10 @@ pub fn row(blocker: &proto::Blocker) -> Value {
         proto::BlockerStatus::BlockerCancelled => "cancelled",
         proto::BlockerStatus::BlockerSuperseded => "superseded",
         proto::BlockerStatus::BlockerOpen => "open",
+        proto::BlockerStatus::BlockerRead => "read",
         _ => "unknown",
     };
-    json!({
+    let mut row = json!({
         "id": blocker.id, "root_id": blocker.root_id,
         "creator": blocker.creator.as_ref().map(identity),
         "body": blocker.body, "created_at": blocker.created_at,
@@ -41,6 +42,37 @@ pub fn row(blocker: &proto::Blocker) -> Value {
             "actor": o.actor.as_ref().map(identity), "created_at": o.created_at,
             "answer": o.answer, "message_id": o.message_id, "selected": o.selected,
         })),
+        "needs_answer": !blocker.informational,
+    });
+    if let Some(thread) = blocker.thread_id {
+        row["thread"] = json!({
+            "id": thread, "waiting": blocker.waiting,
+            "follow_ups": written(&blocker.follow_ups),
+        });
+    }
+    if blocker.plain_text {
+        row["plain_text"] = json!(true);
+    }
+    row
+}
+
+fn written(messages: &[proto::ThreadMessage]) -> Vec<Value> {
+    messages
+        .iter()
+        .map(|m| {
+            json!({
+                "message_id": m.message_id, "from": m.sender.as_ref().map(|s| &s.name),
+                "body": m.body, "created_at": m.created_at,
+            })
+        })
+        .collect()
+}
+
+pub fn thread(thread: &proto::Thread) -> Value {
+    json!({
+        "id": thread.id, "agent": thread.agent.as_ref().map(|a| &a.name),
+        "created_at": thread.created_at, "opening": written(&thread.opening),
+        "current": thread.current.as_ref().map(row), "waiting": thread.waiting,
     })
 }
 
@@ -117,6 +149,13 @@ struct PutArgs {
     replaces: Option<i64>,
     request_key: String,
     choices: Option<ChoicesArgs>,
+    thread: Option<i64>,
+    #[serde(default = "yes")]
+    needs_answer: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -147,7 +186,18 @@ struct OptionArgs {
 pub fn put_request(args: &Value) -> Result<proto::PutBlockerRequest> {
     let args: PutArgs =
         serde_json::from_value(args.clone()).context("invalid blocker put arguments")?;
-    bbs_core::blocker_limits::validate_body(&args.body)?;
+    match args.thread {
+        Some(_) => bbs_core::blocker_limits::validate_thread_body(&args.body)?,
+        None => bbs_core::blocker_limits::validate_body(&args.body)?,
+    }
+    if args.thread.is_some() && args.replaces.is_some() {
+        bail!(
+            "name a thread or a version to replace, not both: a reply follows the thread's current version"
+        );
+    }
+    if !args.needs_answer && args.choices.is_some() {
+        bail!("choices need an answer: leave out needs_answer or the choices");
+    }
     let choices = args
         .choices
         .map(|c| {
@@ -177,6 +227,8 @@ pub fn put_request(args: &Value) -> Result<proto::PutBlockerRequest> {
         replaces: args.replaces,
         request_key: args.request_key,
         choices,
+        thread_id: args.thread,
+        informational: !args.needs_answer,
         ..Default::default()
     })
 }
@@ -281,6 +333,120 @@ fn cli_choices(
     .map(Some)
 }
 
+fn human_written(messages: &Value) -> String {
+    let messages = messages.as_array().into_iter().flatten();
+    messages
+        .map(|m| {
+            format!(
+                "> {}: {}\n",
+                m["from"].as_str().unwrap_or_default(),
+                m["body"].as_str().unwrap_or_default()
+            )
+        })
+        .collect()
+}
+
+fn human_thread(value: &Value) -> String {
+    let mut text = format!(
+        "Thread {} with {}{}\n",
+        value["id"],
+        value["agent"].as_str().unwrap_or_default(),
+        if value["waiting"] == true {
+            " (waiting for its reply)"
+        } else {
+            ""
+        }
+    );
+    text.push_str(&human_written(&value["opening"]));
+    if !value["current"].is_null() {
+        text.push_str(&human_row(&value["current"]));
+    }
+    text
+}
+
+pub async fn run_thread(
+    backend: &mut Backend,
+    command: ThreadCommand,
+    json_output: bool,
+) -> Result<String> {
+    let (value, text) = match command {
+        ThreadCommand::Open {
+            agent,
+            request_key,
+            body,
+        } => {
+            let request = proto::SendThreadRequest {
+                agent: Some(agent),
+                body: crate::app::read_body(body)?,
+                ..Default::default()
+            };
+            send_thread(backend, request, request_key).await?
+        }
+        ThreadCommand::Send {
+            to,
+            request_key,
+            body,
+        } => {
+            let request = proto::SendThreadRequest {
+                thread_id: to.thread,
+                blocker_id: to.blocker,
+                body: crate::app::read_body(body)?,
+                ..Default::default()
+            };
+            send_thread(backend, request, request_key).await?
+        }
+        ThreadCommand::List { limit, after_id } => {
+            let found = backend
+                .list_threads(proto::ListThreadsRequest { limit, after_id })
+                .await?;
+            let rows: Vec<Value> = found.threads.iter().map(thread).collect();
+            let mut text = format!("{} waiting threads\n", rows.len());
+            text.extend(rows.iter().map(human_thread));
+            if let Some(last) = found.threads.last().filter(|_| found.has_more) {
+                text.push_str(&format!("More: --after-id {}\n", last.id));
+            }
+            (json!({ "threads": rows, "has_more": found.has_more }), text)
+        }
+        ThreadCommand::Get { id } => {
+            let value = thread(&backend.get_thread(proto::GetThreadRequest { id }).await?);
+            let text = human_thread(&value);
+            (value, text)
+        }
+        ThreadCommand::Dismiss { id } => {
+            let request = proto::DismissThreadRequest { id };
+            let value = thread(&backend.dismiss_thread(request).await?);
+            (value, format!("No longer waiting in thread {id}.\n"))
+        }
+        ThreadCommand::Read { blocker: id } => {
+            let request = proto::ReadBlockerRequest { id };
+            let value = row(&backend.read_blocker(request).await?);
+            (value, format!("Read blocker #{id}.\n"))
+        }
+    };
+    Ok(if json_output {
+        format!("{value}\n")
+    } else {
+        text
+    })
+}
+
+async fn send_thread(
+    backend: &mut Backend,
+    mut request: proto::SendThreadRequest,
+    key: Option<String>,
+) -> Result<(Value, String)> {
+    let key = request_key(key);
+    request.request_key.clone_from(&key);
+    let sent = backend.send_thread(request).await.with_context(|| {
+        format!("thread request key {key}; reuse --request-key with the same payload if retrying")
+    })?;
+    Ok((
+        json!({ "thread": sent.thread_id, "message_id": sent.message_id,
+            "replayed": sent.replayed, "request_key": key }),
+        format!("Sent in thread {}.\n", sent.thread_id),
+    ))
+}
+
 fn human_row(value: &Value) -> String {
     let mut text = format!(
         "#{} [{}] {}\n{}\n",
@@ -289,6 +455,13 @@ fn human_row(value: &Value) -> String {
         value["creator"]["name"].as_str().unwrap_or_default(),
         value["body"].as_str().unwrap_or_default()
     );
+    if value["needs_answer"] == false {
+        text.push_str("(for information)\n");
+    }
+    if let Some(id) = value["thread"]["id"].as_i64() {
+        text.push_str(&format!("Thread {id}\n"));
+    }
+    text.push_str(&human_written(&value["thread"]["follow_ups"]));
     if let Some(options) = value["choices"]["options"].as_array() {
         text.push_str(&format!(
             "Choices ({}):\n",
@@ -349,11 +522,13 @@ pub async fn run(
             select_many,
             min,
             max,
+            thread,
+            info,
             body,
         } => {
             let choices = cli_choices(options, select_many, min, max)?;
             let key = request_key(key);
-            let response = backend.put_blocker(proto::PutBlockerRequest { body: crate::app::read_body(body)?, replaces, request_key: key.clone(), choices, ..Default::default() }).await
+            let response = backend.put_blocker(proto::PutBlockerRequest { body: crate::app::read_body(body)?, replaces, request_key: key.clone(), choices, thread_id: thread, informational: info, ..Default::default() }).await
                 .with_context(|| format!("blocker request key {key}; reuse --request-key with the same payload if retrying"))?;
             mutation(&response, &key)
         }
@@ -440,5 +615,28 @@ mod tests {
         ]});
         let error = format!("{:#}", put_request(&args).unwrap_err());
         assert!(error.contains("1 KiB (1024 UTF-8 bytes"), "{error}");
+    }
+    #[test]
+    fn a_thread_reply_may_be_longer_and_ask_nothing() {
+        let mut args =
+            json!({"body":"x".repeat(8192),"request_key":"k","thread":3,"needs_answer":false});
+        let request = put_request(&args).unwrap();
+        assert_eq!((request.thread_id, request.informational), (Some(3), true));
+        args["needs_answer"] = json!(true);
+        assert!(!put_request(&args).unwrap().informational);
+        args["replaces"] = json!(4);
+        let error = put_request(&args).unwrap_err().to_string();
+        assert!(error.contains("not both"), "{error}");
+        args["replaces"] = json!(null);
+        args["body"] = json!("x".repeat(8193));
+        let error = put_request(&args).unwrap_err().to_string();
+        assert!(error.contains("8 KiB"), "{error}");
+        args["body"] = json!("Short");
+        args["needs_answer"] = json!(false);
+        args["choices"] = json!({"mode":"select_one","options":[
+            {"id":"a","label":"A"},{"id":"b","label":"B"}
+        ]});
+        let error = put_request(&args).unwrap_err().to_string();
+        assert!(error.contains("choices need an answer"), "{error}");
     }
 }

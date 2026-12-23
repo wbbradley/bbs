@@ -176,6 +176,9 @@ async fn dispatch(backend: &mut Backend, command: Command) -> Result<String> {
             format!("Added human {name}.\n")
         }
         Command::Blocker { command, json } => crate::blockers::run(backend, command, json).await?,
+        Command::Thread { command, json } => {
+            crate::blockers::run_thread(backend, command, json).await?
+        }
         Command::Timer { command } => match command {
             TimerCommand::Add { agent, when, text } => {
                 let req = proto::TimerAddRequest {
@@ -875,6 +878,10 @@ struct MessageJson<'a> {
     thread_group: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     thread_root: Option<&'a str>,
+    /// The thread its human wrote it in, to reply to with `bbs blocker put
+    /// --thread`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thread: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -1131,6 +1138,9 @@ pub(crate) fn reply_marker(m: &proto::Message) -> String {
 /// it (D138 item 4): the group may have refused it, so the thread as the
 /// group admitted it is read from the group's history.
 pub(crate) fn thread_marker(m: &proto::Message) -> String {
+    if let Some(id) = m.thread_id {
+        return format!(" (thread {id}: reply with bbs blocker put --thread {id})");
+    }
     let (Some(group), Some(root)) = (&m.thread_group, &m.thread_root) else {
         return String::new();
     };
@@ -1174,6 +1184,7 @@ pub(crate) fn format_messages(msgs: &[proto::Message], json: bool) -> Result<Str
             cc: &m.cc,
             thread_group: m.thread_group.as_deref(),
             thread_root: m.thread_root.as_deref(),
+            thread: m.thread_id,
         }));
     }
     let mut out = String::new();

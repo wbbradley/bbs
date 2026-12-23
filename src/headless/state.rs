@@ -28,6 +28,9 @@ pub struct State {
     /// thread keeps the tools it started with.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub goal_tool: bool,
+    /// Thread messages without a reply yet (see threads.rs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub threads: Vec<super::threads::Pending>,
 }
 
 pub struct AgentDir {

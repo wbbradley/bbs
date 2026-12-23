@@ -34,6 +34,18 @@ pub struct Part {
     /// so it goes to that mailbox; None for the owner's main inbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<i64>,
+    /// Posted in this thread instead, as the agent's plain text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ThreadReply>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ThreadReply {
+    pub thread: i64,
+    /// The version the thread had when it wanted this reply, 0 for none and
+    /// None if unknown. A newer one is the agent's own reply, so this is not
+    /// posted.
+    pub head: Option<i64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -186,6 +198,35 @@ impl Outbox {
         self.deliver
     }
 
+    fn push_part(&mut self, source: Source) -> Result<&mut Part> {
+        let sequence = self.identity.next;
+        self.identity.next += 1;
+        write_private(
+            &self.dir.join("identity.json"),
+            &serde_json::to_vec(&self.identity)?,
+        )?;
+        self.parts.push_back(Part {
+            key: crate::auth::new_token(),
+            source,
+            emitted_at: crate::service::fmt_time(chrono::Utc::now()),
+            body: String::new(),
+            sealed: false,
+            sequence,
+            reply_to: self.reply_to,
+            thread: None,
+        });
+        Ok(self.parts.back_mut().unwrap())
+    }
+
+    /// Post `body` in a thread, whether or not text is delivered now.
+    pub fn post(&mut self, thread: ThreadReply, body: String) -> Result<()> {
+        self.seal()?;
+        let part = self.push_part(Source::default())?;
+        part.body = body;
+        part.thread = Some(thread);
+        self.seal()
+    }
+
     pub fn append(&mut self, source: Source, mut text: &str) -> Result<()> {
         if !self.deliver {
             return Ok(());
@@ -199,21 +240,7 @@ impl Outbox {
         }
         while !text.is_empty() {
             if self.parts.back().is_none_or(|p| p.sealed) {
-                let sequence = self.identity.next;
-                self.identity.next += 1;
-                write_private(
-                    &self.dir.join("identity.json"),
-                    &serde_json::to_vec(&self.identity)?,
-                )?;
-                self.parts.push_back(Part {
-                    key: crate::auth::new_token(),
-                    source: source.clone(),
-                    emitted_at: crate::service::fmt_time(chrono::Utc::now()),
-                    body: String::new(),
-                    sealed: false,
-                    sequence,
-                    reply_to: self.reply_to,
-                });
+                self.push_part(source.clone())?;
             }
             let part = self.parts.back_mut().unwrap();
             let capacity = PART_BYTES - part.body.len();
@@ -322,15 +349,18 @@ impl Sender {
                             );
                         }
                         let local = matches!(backend, Some(crate::backend::Backend::Local(_)));
-                        let result = backend
-                            .as_mut()
-                            .unwrap()
-                            .auto_reply(crate::proto::AutoReplyRequest {
-                                key: part.key.clone(),
-                                body: part.body.clone(),
-                                reply_to: part.reply_to,
-                            })
-                            .await;
+                        let backend = backend.as_mut().unwrap();
+                        let result = match &part.thread {
+                            Some(thread) => post_in_thread(backend, thread, &part).await,
+                            None => backend
+                                .auto_reply(crate::proto::AutoReplyRequest {
+                                    key: part.key.clone(),
+                                    body: part.body.clone(),
+                                    reply_to: part.reply_to,
+                                })
+                                .await
+                                .map(|reply| reply.id),
+                        };
                         result.map_err(|err| {
                             if local && !local_busy(&err) {
                                 anyhow::Error::new(LocalRefusal(err))
@@ -347,12 +377,8 @@ impl Sender {
                             Err(_) => Err(anyhow::anyhow!("owner reply acknowledgment timed out")),
                         };
                     match result {
-                        Ok(reply) => {
-                            if results
-                                .send(Ok((part.key.clone(), reply.id)))
-                                .await
-                                .is_err()
-                            {
+                        Ok(id) => {
+                            if results.send(Ok((part.key.clone(), id))).await.is_err() {
                                 return;
                             }
                             break;
@@ -386,6 +412,35 @@ impl Sender {
             task,
         }
     }
+}
+
+/// The id of the version posted, or 0 when the agent replied itself after all,
+/// or its question there still awaits an answer, which this would replace.
+async fn post_in_thread(
+    backend: &mut crate::backend::Backend,
+    thread: &ThreadReply,
+    part: &Part,
+) -> Result<i64> {
+    let now = backend
+        .get_thread(crate::proto::GetThreadRequest { id: thread.thread })
+        .await?;
+    let newer = thread
+        .head
+        .is_some_and(|head| super::threads::head_id(&now) != head);
+    if newer || super::threads::asks(&now) {
+        return Ok(0);
+    }
+    let put = backend
+        .put_blocker(crate::proto::PutBlockerRequest {
+            thread_id: Some(thread.thread),
+            informational: true,
+            plain_text: true,
+            body: part.body.clone(),
+            request_key: part.key.clone(),
+            ..Default::default()
+        })
+        .await?;
+    Ok(put.blocker.map_or(0, |b| b.id))
 }
 
 fn permanent(err: &anyhow::Error) -> bool {

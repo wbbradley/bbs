@@ -20,6 +20,7 @@ mod settings;
 mod share;
 mod side;
 mod state;
+mod threads;
 
 pub(crate) use mcp::TOKEN_ENV;
 pub(crate) use run::rejected_credential;
