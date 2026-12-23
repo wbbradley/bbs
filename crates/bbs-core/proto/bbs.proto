@@ -1048,7 +1048,10 @@ message FeedRequest {
   // only when a change brings new matching messages (the first is always sent).
   optional int64 after_id = 8;
   // Sent by this agent or human name, or sent directly to it (case-insensitive;
-  // retired agents included).
+  // retired agents included). An id:ENTITY@NAMESPACE[:ADDRESS] of another
+  // installation (remote-mail.v1) means only the caller's own exchange with
+  // it: mail either sent the other, cc included, and notices that the
+  // caller's was not delivered.
   optional string with = 9;
   // Connect agent conversations also include broadcasts delivered to the named agents.
   // Optional
@@ -1172,9 +1175,22 @@ message AgentSummary {
   // As Agent.client (agent-client.v1).
   optional AgentClient client = 16;
 }
+// Another installation's address that has sent the caller mail
+// (remote-mail.v1); a Hub group's copies come from the group.
+message RemoteCorrespondent {
+  string address = 1;       // id:ENTITY@NAMESPACE[:ADDRESS]
+  string display_name = 2;  // as its integration last reported it; else its entity ID
+  uint32 unread_messages = 3;                 // to the caller, cc included
+  optional string oldest_unread_message = 4;  // RFC 3339 UTC
+  // "group" for a Hub group, else as its home's directory last said, or
+  // "unknown" until it has: such an address may be a group.
+  string kind = 5;
+}
 // Every live agent, by name.
 message AgentSummarySnapshot {
   repeated AgentSummary agents = 1;
+  // Each with unread mail to the caller, or any among its newest 200 messages.
+  repeated RemoteCorrespondent remotes = 5;
   // The caller's newest agent-note revision (agent-notes.v1), including
   // retired notes; Some(0) with none. Present even with no agent rows.
   optional uint64 notes_revision = 2;
@@ -1287,7 +1303,9 @@ message Timer {
 }
 
 message MarkReadRequest {
-  string from = 1;  // an agent or human name
+  // An agent or human name, or another installation's
+  // id:ENTITY@NAMESPACE[:ADDRESS] (remote-mail.v1).
+  string from = 1;
   // Humans only (reply-mailboxes.v1): mark this mailbox's mail read.
   optional string mailbox = 2;
 }

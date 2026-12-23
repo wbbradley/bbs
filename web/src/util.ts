@@ -124,6 +124,22 @@ export function isRemoteName(name: string | null | undefined): boolean {
   return !!name && name.startsWith("id:");
 }
 
+/** A remote name without its `#RUN`: the address its mail is listed under. */
+export function remoteAddress(name: string): string {
+  return name.split("#")[0];
+}
+
+/** A remote name as people read it, `ENTITY@NAMESPACE`. */
+export function remoteLabel(name: string): string {
+  return name.replace(/^id:/, "");
+}
+
+/** The entity a remote name's address belongs to. */
+export function remoteEntity(name: string): { namespace: string; entity_id: string } {
+  const [entity_id, rest = ""] = remoteLabel(remoteAddress(name)).split("@");
+  return { namespace: rest.split(":")[0], entity_id };
+}
+
 export function senderName(m: Message): string {
   return m.from_kind === Kind.Agent
     ? qualified(m.from_name, m.from_owner)

@@ -28,7 +28,7 @@ export interface CcChip {
 /** An entry of the `@` list: someone here, or a name to look up elsewhere. */
 export type CcOption = { person: Person } | { remote: { alias: string; namespace: string } };
 
-interface RemoteEntity {
+export interface RemoteEntity {
   namespace: string;
   entity_id: string;
   kind: string;

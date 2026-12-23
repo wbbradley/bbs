@@ -562,8 +562,22 @@ ignored, and native entities are never touched.
 Reads show a foreign sender, or a remote recipient in the feed, as its
 `id:ENTITY@NAMESPACE` reference, of kind `remote` (`KIND_REMOTE`) whatever
 an observation calls it, with no owner: the CLI, MCP and web never show one
-as a human or agent, and the web links none to an agent page. Search and feed
-filters refuse an `id:` name plainly. Directory queries are answered from the published
+as a human or agent. Search and the feed's `from` refuse an `id:` name plainly.
+The feed's `with` and `MarkRead` take one without a run (`remote-mail.v1`),
+matching the stored address exactly, and cover only the caller's own mail: for
+`with`, what the address sent the caller and the caller sent it, cc included,
+and the delivery notices that answer the latter. The summary stream's
+`remotes` lists each foreign address with unread mail to the caller, or any
+among its newest 200 messages (a bound, so a busy sender's history costs
+nothing), whether or not the entity is retired or its namespace still bound.
+The web lists them with others' agents and gives each a conversation page at
+`/agents/` and its percent-encoded address. It marks mail read when the
+summary's unread count or oldest unread changes, not from the messages it
+holds, so older unread mail is included and a call that changes nothing is not
+repeated. `remotes` also gives each entity's stored `kind`: `group` from its
+first copy on, `unknown` for an ordinary sender until an observation (a
+directory answer, say) names it. The page offers no composer for a group, and
+for `unknown` asks `RemoteDirectory` first. Directory queries are answered from the published
 catalog only (nothing while publication is off), by exact ID or in pages of at
 most 100 keyed by entity ID. A top-level entity answers to its own ID as an
 alias, lowercased as Hub normalizes aliases (Hub's default, so `hub send

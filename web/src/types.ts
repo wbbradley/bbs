@@ -190,6 +190,17 @@ export interface AgentSummary {
   client?: AgentClient | null;
 }
 
+/** Another installation's address that has sent you mail (remote-mail.v1). */
+export interface RemoteCorrespondent {
+  /** `id:ENTITY@NAMESPACE`, with `:ADDRESS` unless it is the usual one. */
+  address: string;
+  display_name: string;
+  /** "group", or what its home calls it; "unknown" until either is known. */
+  kind: string;
+  unread_messages: number;
+  oldest_unread_message: string | null;
+}
+
 export interface Group {
   name: string;
   members: string[];

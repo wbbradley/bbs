@@ -879,7 +879,7 @@ async fn imports_reach_the_inbox_with_the_foreign_sender_shown() {
         &human(),
         proto::FeedRequest {
             backlog: 10,
-            with: Some("id:bob@hub".into()),
+            from: Some("id:bob@hub".into()),
             ..Default::default()
         },
     )
@@ -986,6 +986,183 @@ async fn imports_reach_the_inbox_with_the_foreign_sender_shown() {
         &adapter.offer("h5", native.encode_to_vec()).await,
         "invalid_message",
     );
+}
+
+/// Mail between a human and remote addresses: counted, read and marked for
+/// that human alone, through retirement and unbinding.
+#[tokio::test]
+async fn remote_correspondents_are_counted_read_and_marked_per_human() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    service::ensure_human(
+        &mut rig.conn(),
+        proto::EnsureHumanRequest { name: "zoe".into() },
+    )
+    .unwrap();
+    let zoe = Caller {
+        human: Some("zoe".into()),
+        ..Default::default()
+    };
+    let remotes = |who: &Caller| -> Vec<(String, String, u32, bool)> {
+        service::agent_summary(&mut rig.conn(), who, proto::AgentSummaryRequest {})
+            .unwrap()
+            .remotes
+            .into_iter()
+            .map(|r| {
+                (
+                    r.address,
+                    r.display_name,
+                    r.unread_messages,
+                    r.oldest_unread_message.is_some(),
+                )
+            })
+            .collect()
+    };
+    let row = |address: &str, name: &str, unread: u32| {
+        (address.to_string(), name.to_string(), unread, unread > 0)
+    };
+    let with = |who: &Caller, address: &str, mine: bool| {
+        service::feed(
+            &mut rig.conn(),
+            who,
+            proto::FeedRequest {
+                backlog: 10,
+                with: Some(address.into()),
+                include_group_deliveries: true,
+                mine,
+                ..Default::default()
+            },
+        )
+        .map(|s| s.messages.into_iter().map(|m| m.body).collect::<Vec<_>>())
+    };
+    let mark = |who: &Caller, from: &str| {
+        service::mark_read(
+            &mut rig.conn(),
+            who,
+            proto::MarkReadRequest {
+                from: from.into(),
+                mailbox: None,
+            },
+        )
+        .map(|r| r.count)
+    };
+    let send = |who: &Caller, to: &str, body: &str, cc: &[&str]| {
+        let sent = service::send(
+            &mut rig.conn(),
+            who,
+            proto::SendRequest {
+                to: to.into(),
+                body: body.into(),
+                cc: cc.iter().map(|c| c.to_string()).collect(),
+                ..Default::default()
+            },
+        );
+        rig.state.changed();
+        sent.unwrap().id.unwrap()
+    };
+    let mut adapter = rig.connect_cc().await;
+
+    let bot = "id:scott/scottbot@hub";
+    // Two runs of one address, a cc, a group's copy, and mail to others.
+    let mut first = message("m1", "scott/scottbot", "will", "one");
+    first.sender.as_mut().unwrap().run_id = Some("r9".into());
+    let mut cc = message("m2", "scott/scottbot", "zoe", "two");
+    cc.cc = vec![address("bbs", "will").unwrap()];
+    let copy = group_copy("c1", "team", "will", ("hub", "o1"), address("hub", "carol"));
+    for (i, m) in [
+        first,
+        cc,
+        copy,
+        message("m3", "scott/scottbot", "will/scout", "for scout"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        received(&adapter.offer(&format!("h{i}"), m.encode_to_vec()).await);
+    }
+    assert_eq!(
+        remotes(&human()),
+        [row(bot, "scott/scottbot", 2), row("id:team@hub", "team", 1)]
+    );
+    assert_eq!(remotes(&zoe), [row(bot, "scott/scottbot", 1)]);
+
+    // Both ways, each human's own only; `mine` keeps all of it.
+    let to_bot = send(&human(), bot, "reply", &[]);
+    adapter.outgoing().await;
+    send(&human(), "scout", "fyi", &[bot]);
+    adapter.outgoing().await;
+    send(&zoe, bot, "zoe's own", &[]);
+    adapter.outgoing().await;
+    rig.send(bot, "scout's own").unwrap();
+    adapter.outgoing().await;
+    for mine in [false, true] {
+        assert_eq!(
+            with(&human(), bot, mine).unwrap(),
+            ["one", "two", "reply", "fyi"]
+        );
+    }
+    assert_eq!(with(&zoe, bot, false).unwrap(), ["two", "zoe's own"]);
+    assert_eq!(with(&human(), "id:team@hub", false).unwrap(), ["copy c1"]);
+    assert_eq!(with(&zoe, "id:team@hub", false).unwrap(), [""; 0]);
+
+    // A send the other side refuses says so in the conversation.
+    let handoff: String = rig
+        .conn()
+        .query_row(
+            "SELECT handoff_id FROM integration_outbox WHERE message_id = ?1",
+            [to_bot],
+            |r| r.get(0),
+        )
+        .unwrap();
+    adapter
+        .send(In::OutgoingResult(pb::HandoffResult {
+            handoff_id: handoff,
+            disposition: pb::HandoffDisposition::Rejected as i32,
+            reason: "recipient_unknown".into(),
+            ..Default::default()
+        }))
+        .await;
+    rig.settle(to_bot, "rejected").await;
+    let shown = with(&human(), bot, false).unwrap();
+    assert_eq!(shown.len(), 5, "{shown:?}");
+    assert!(shown[4].starts_with("Not delivered"), "{shown:?}");
+    assert_eq!(with(&zoe, bot, false).unwrap().len(), 2);
+
+    // Copies show the group for what it is; an ordinary sender's kind is
+    // unknown until its home says.
+    let kinds = || -> Vec<String> {
+        service::agent_summary(&mut rig.conn(), &human(), proto::AgentSummaryRequest {})
+            .unwrap()
+            .remotes
+            .into_iter()
+            .map(|r| r.kind)
+            .collect()
+    };
+    assert_eq!(kinds(), ["unknown", "group"]);
+    let err = with(&human(), "id:nobody@hub", false).unwrap_err();
+    assert_eq!(err.to_string(), "there is no mail with id:nobody@hub here");
+
+    // Unknown, native and run-qualified names fail plainly.
+    for bad in ["id:nobody@hub", "id:zoe@bbs", "id:scott", "id:bob@hub#r9"] {
+        with(&human(), bad, false).unwrap_err();
+        mark(&human(), bad).unwrap_err();
+    }
+
+    // Marking reads the caller's own mail from that one address. A retired
+    // sender in a namespace nothing reaches keeps its mail, still markable.
+    observe(&mut adapter, "scott/scottbot", mp::Lifecycle::Retired).await;
+    assert_eq!(kinds(), ["human", "group"]);
+    db::integration::unbind_namespace(&rig.conn(), "hub").unwrap();
+    assert_eq!(remotes(&human())[0], row(bot, "scott/scottbot", 2));
+    assert_eq!(mark(&human(), bot).unwrap(), 2);
+    assert_eq!(mark(&human(), bot).unwrap(), 0);
+    assert_eq!(
+        remotes(&human()),
+        [row(bot, "scott/scottbot", 0), row("id:team@hub", "team", 1)]
+    );
+    assert_eq!(remotes(&zoe), [row(bot, "scott/scottbot", 1)]);
+    assert_eq!(with(&human(), bot, false).unwrap().len(), 5);
+    assert_eq!(rig.read().len(), 2, "scout's mail stays unread");
 }
 
 #[tokio::test]
