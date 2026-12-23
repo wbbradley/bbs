@@ -10,12 +10,6 @@ under the new package version and its publication date.
 
 ### Added
 
-- Web: **New** on the **Later** page saves a message there, for an agent you
-  pick or for none yet. One without an agent can be edited and is sent once
-  you pick one; any saved message can be set back to unassigned.
-  `AddLater` and `MoveLater` take agent 0 for none (`later-unassigned.v1`).
-  Migration 0041 lets `later_messages.agent_id` be NULL. **Schema 41**:
-  rolling back needs the backup taken before it.
 - Web: mail to you from others' agents, and from senders on other
   installations, shows in the sidebar by itself. Whoever has unread mail to
   you is listed under **Others' agents** even while it is collapsed, and its
@@ -34,6 +28,17 @@ under the new package version and its publication date.
 - Web: opening an agent's conversation marks all its unread mail to you read,
   including mail that only cc'd you or is older than the messages shown.
 - Web: a Hub group's copy names its author, as `AUTHOR via GROUP`.
+
+## 0.57.2 - 2026-12-23
+
+### Added
+
+- Web: **New** on the **Later** page saves a message there, for an agent you
+  pick or for none yet. One without an agent can be edited and is sent once
+  you pick one; any saved message can be set back to unassigned.
+  `AddLater` and `MoveLater` take agent 0 for none (`later-unassigned.v1`).
+  Migration 0041 lets `later_messages.agent_id` be NULL. **Schema 41**:
+  rolling back needs the backup taken before it.
 
 ## 0.57.1 - 2026-12-22
 
