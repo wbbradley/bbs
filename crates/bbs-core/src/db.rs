@@ -245,6 +245,8 @@ pub struct MessageView {
     pub thread: Option<(String, String)>,
     /// The pair rule's key and digest (D138 item 4), from the exact bytes.
     pub pair: Option<(String, String)>,
+    /// The blocker version whose answer or cancel notice this is.
+    pub blocker_id: Option<i64>,
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -2155,6 +2157,7 @@ fn message_view(r: &rusqlite::Row) -> rusqlite::Result<MessageView> {
         recipient: None,
         thread: None,
         pair: None,
+        blocker_id: None,
     };
     copy_view(view, r, 11)
 }
@@ -3166,6 +3169,7 @@ pub(crate) fn feed_views(conn: &Connection, ids: Vec<i64>) -> Result<Vec<Message
                 recipient: None,
                 thread: None,
                 pair: None,
+                blocker_id: None,
             };
             copy_view(view, r, 11)
         })?

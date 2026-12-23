@@ -3,7 +3,8 @@
 Each turn replies to the last sender with the bbs_send dynamic tool. A prompt
 containing WAITSTEER waits for turn/steer and replies to the steered mail
 instead; one containing WAITCANCEL waits for turn/interrupt and ends the turn
-as interrupted. Both first start a "waiting-steer" or "waiting-cancel" command item.
+as interrupted. One containing STEERTWICE takes two steers and says "after
+steer N" in plain text after each. All first start a "waiting-steer" or "waiting-cancel" command item.
 """
 
 import json
@@ -64,12 +65,12 @@ def main():
             notify("item/agentMessage/delta",
                    {"threadId": thread, "turnId": turn, "itemId": "m", "delta": "thinking"})
             status = "completed"
-            wait = re.search(r"WAIT(STEER|CANCEL)", text)
+            wait = re.search(r"WAIT(STEER|CANCEL)|STEERTWICE", text)
             if wait:
                 # Logged only after bbs has the turn id, so the test can wait
                 # for it before steering or cancelling.
                 notify("item/started", {"threadId": thread, "turnId": turn, "item": {
-                    "type": "commandExecution", "id": "w", "command": "waiting-" + wait[1].lower(),
+                    "type": "commandExecution", "id": "w", "command": "waiting-" + (wait[1] or "steer").lower(),
                     "status": "inProgress"}})
             if "WAITSTEER" in text:
                 steer = read()
@@ -78,6 +79,17 @@ def main():
                 out({"jsonrpc": "2.0", "id": steer["id"], "result": {"turnId": turn}})
                 steered = steer["params"]["input"][0]["text"]
                 send(thread, turn, sender(steered), "steered: " + steered.splitlines()[-1])
+            elif "STEERTWICE" in text:
+                for n in (1, 2):
+                    steer = read()
+                    assert steer["method"] == "turn/steer", steer
+                    out({"jsonrpc": "2.0", "id": steer["id"], "result": {"turnId": turn}})
+                    item = "after-%d" % n
+                    said = "after steer %d" % n
+                    notify("item/agentMessage/delta",
+                           {"threadId": thread, "turnId": turn, "itemId": item, "delta": said})
+                    notify("item/completed", {"threadId": thread, "turnId": turn, "item": {
+                        "type": "agentMessage", "id": item, "text": said}})
             elif "WAITCANCEL" in text:
                 interrupt = read()
                 assert interrupt["method"] == "turn/interrupt", interrupt

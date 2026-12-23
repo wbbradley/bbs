@@ -278,7 +278,7 @@ impl Tools {
                 .any(|a| a.trim().eq_ignore_ascii_case(&owner))
             {
                 bail!(
-                    "Nothing was sent. In turns {owner}'s own message started, your ordinary replies are delivered to {owner} automatically. In other turns, use bbs_blocker_put for anything {owner} must decide or know."
+                    "Nothing was sent. In turns {owner}'s own direct message started, your ordinary replies are delivered to {owner} automatically. In other turns, including those a blocker's answer started, use bbs_blocker_put for anything {owner} must decide or know."
                 );
             }
         }

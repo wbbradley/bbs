@@ -962,6 +962,10 @@ message Message {
   // was added, removed or retired). A notice warning that a group has no
   // agent writers left is not one. Absent otherwise and on older servers.
   optional bool notice = 26;
+  // The blocker version whose answer or cancel notice this message is, from
+  // the blocker's own record, never from the body. Absent on older servers
+  // and other messages.
+  optional int64 blocker_id = 27;
 }
 
 message WaitRequest {

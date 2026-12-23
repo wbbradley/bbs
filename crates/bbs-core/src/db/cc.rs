@@ -86,14 +86,18 @@ pub fn recipient_shown(conn: &Connection, id: i64) -> Result<String> {
 
 /// Fill each view's cc and, for a message with cc, its recipient, so a cc
 /// reader sees who it was sent to rather than itself; and, from the exact
-/// common bytes where they are kept, its thread and pair digest.
+/// common bytes where they are kept, its thread and pair digest; and the
+/// blocker it answers or cancels.
 pub fn fill(conn: &Connection, views: &mut [MessageView]) -> Result<()> {
     let ids: Vec<i64> = views.iter().map(|v| v.id).collect();
     let mut cc = shown(conn, &ids)?;
     let mut encoded = conn.prepare_cached(
         "SELECT encoded_message FROM messages WHERE id = ?1 AND encoded_message IS NOT NULL",
     )?;
+    let mut blocker =
+        conn.prepare_cached("SELECT blocker_id FROM blocker_events WHERE message_id = ?1")?;
     for v in views {
+        v.blocker_id = blocker.query_row([v.id], |r| r.get(0)).optional()?;
         if let Some(list) = cc.remove(&v.id) {
             v.cc = list;
             if v.to_group.is_none() && v.original_from.is_none() && !v.group_notice {
