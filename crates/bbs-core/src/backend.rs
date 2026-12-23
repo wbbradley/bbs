@@ -39,6 +39,8 @@ pub const BLOCKERS_MINE: &str = "blockers-mine.v1";
 pub const BLOCKERS_CLOSED_ORDER: &str = "blockers-closed-order.v1";
 /// Open blocker lists newest first or by latest version.
 pub const BLOCKERS_ORDER: &str = "blockers-order.v1";
+/// Threads: a human's messages answered by a blocker chain.
+pub const THREADS: &str = "threads.v1";
 /// Structured blocker options and answers selecting them.
 pub const BLOCKER_CHOICES: &str = "blocker-choices.v1";
 /// Goal proposals: blockers whose approval sets the agent's goal.
@@ -511,6 +513,13 @@ impl Backend {
         match self {
             Backend::Local(l) => service::put_blocker(&mut l.conn, &l.caller, req),
             Backend::Remote(r) => {
+                if req.thread_id.is_some() || req.informational {
+                    let mut caps = vec![BLOCKERS, THREADS];
+                    if req.choices.is_some() {
+                        caps.push(BLOCKER_CHOICES);
+                    }
+                    return rpc!(r, put_blocker, req, &caps).map_err(|e| missing_rpc(e, THREADS));
+                }
                 let capability = if req.goal.is_some() {
                     BLOCKER_GOALS
                 } else if req.choices.is_some() {
@@ -552,6 +561,60 @@ impl Backend {
             Backend::Local(l) => service::cancel_blocker(&mut l.conn, &l.caller, req),
             Backend::Remote(r) => {
                 rpc!(r, cancel_blocker, req, &[BLOCKERS]).map_err(|e| missing_rpc(e, BLOCKERS))
+            }
+        }
+    }
+
+    pub async fn send_thread(
+        &mut self,
+        req: proto::SendThreadRequest,
+    ) -> Result<proto::SendThreadResponse> {
+        match self {
+            Backend::Local(l) => service::send_thread(&mut l.conn, &l.caller, req),
+            Backend::Remote(r) => {
+                rpc!(r, send_thread, req, &[THREADS]).map_err(|e| missing_rpc(e, THREADS))
+            }
+        }
+    }
+
+    pub async fn list_threads(
+        &mut self,
+        req: proto::ListThreadsRequest,
+    ) -> Result<proto::ListThreadsResponse> {
+        match self {
+            Backend::Local(l) => service::list_threads(&mut l.conn, &l.caller, req),
+            Backend::Remote(r) => {
+                rpc!(r, list_threads, req, &[THREADS]).map_err(|e| missing_rpc(e, THREADS))
+            }
+        }
+    }
+
+    pub async fn get_thread(&mut self, req: proto::GetThreadRequest) -> Result<proto::Thread> {
+        match self {
+            Backend::Local(l) => service::get_thread(&mut l.conn, &l.caller, req),
+            Backend::Remote(r) => {
+                rpc!(r, get_thread, req, &[THREADS]).map_err(|e| missing_rpc(e, THREADS))
+            }
+        }
+    }
+
+    pub async fn dismiss_thread(
+        &mut self,
+        req: proto::DismissThreadRequest,
+    ) -> Result<proto::Thread> {
+        match self {
+            Backend::Local(l) => service::dismiss_thread(&mut l.conn, &l.caller, req),
+            Backend::Remote(r) => {
+                rpc!(r, dismiss_thread, req, &[THREADS]).map_err(|e| missing_rpc(e, THREADS))
+            }
+        }
+    }
+
+    pub async fn read_blocker(&mut self, req: proto::ReadBlockerRequest) -> Result<proto::Blocker> {
+        match self {
+            Backend::Local(l) => service::read_blocker(&mut l.conn, &l.caller, req),
+            Backend::Remote(r) => {
+                rpc!(r, read_blocker, req, &[THREADS]).map_err(|e| missing_rpc(e, THREADS))
             }
         }
     }

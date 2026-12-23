@@ -15,6 +15,7 @@ mod hub_model;
 pub mod integration;
 pub mod later;
 pub mod notes;
+pub mod threads;
 
 pub use hub_model::{
     EntityMapping, HUB_MODEL_SCHEMA_VERSION, HUB_MODEL_SOURCE_VERSION, HubMigrationReport,
@@ -72,6 +73,7 @@ const POST_HUB_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0039_cc.sql"),
     include_str!("../migrations/0040_message_notices.sql"),
     include_str!("../migrations/0041_later_unassigned.sql"),
+    include_str!("../migrations/0042_threads.sql"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,6 +249,8 @@ pub struct MessageView {
     pub pair: Option<(String, String)>,
     /// The blocker version whose answer or cancel notice this is.
     pub blocker_id: Option<i64>,
+    /// The thread it was written in (threads.v1).
+    pub thread_id: Option<i64>,
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -2158,6 +2162,7 @@ fn message_view(r: &rusqlite::Row) -> rusqlite::Result<MessageView> {
         thread: None,
         pair: None,
         blocker_id: None,
+        thread_id: None,
     };
     copy_view(view, r, 11)
 }
@@ -3170,6 +3175,7 @@ pub(crate) fn feed_views(conn: &Connection, ids: Vec<i64>) -> Result<Vec<Message
                 thread: None,
                 pair: None,
                 blocker_id: None,
+                thread_id: None,
             };
             copy_view(view, r, 11)
         })?
@@ -4957,6 +4963,121 @@ mod tests {
             [],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn schema_42_keeps_every_blocker_and_event() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        // A database at schema 41, before threads.
+        with_foreign_keys_off(&mut conn, |tx| {
+            apply_migrations(tx, 0)?;
+            hub_model::create_in(tx, DEFAULT_NAMESPACE)?;
+            for sql in &POST_HUB_MIGRATIONS[..41 - HUB_MODEL_SCHEMA_VERSION] {
+                tx.execute_batch(sql)?;
+            }
+            tx.pragma_update(None, "user_version", 41)?;
+            Ok(true)
+        })
+        .unwrap();
+        let will = human(&conn, "will");
+        let scout = agent(&conn, will.id, "scout");
+        // Four chains: open, answered with a pick, cancelled without a
+        // notice, and replaced; with gaps in both tables' ids.
+        for (n, replaces, choices) in [
+            (3, None, None),
+            (5, None, Some("{\"mode\":\"select_one\"}")),
+            (8, None, None),
+            (13, None, None),
+            (21, Some(13), None),
+        ] {
+            conn.execute(
+                "INSERT INTO blockers
+                 (id, creator_id, body, created_at, request_key, replaces, root_id, choices)
+                 VALUES (?1, ?2, 'Größe? ' || ?1, 't' || ?1, 'k' || ?1, ?3, ?3, ?4)",
+                params![n, scout.id, replaces, choices],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO blocker_events
+                 (id, blocker_id, kind, actor_kind, actor_id, created_at)
+                 VALUES (?1 * 10, ?1, 'created', 'agent', ?2, 't' || ?1)",
+                params![n, scout.id],
+            )
+            .unwrap();
+        }
+        let mail =
+            insert_message(&conn, &will, To::Direct(Kind::Agent, scout.id), "yes", "t").unwrap();
+        conn.execute(
+            "INSERT INTO blocker_events
+             (id, blocker_id, kind, actor_kind, actor_id, created_at, request_key, answer, message_id, selected)
+             VALUES (51, 5, 'answered', 'human', ?1, 't5a', 'a5', 'yes', ?2, '[\"yes\"]'),
+                    (81, 8, 'cancelled', 'agent', ?3, 't8c', 'c8', NULL, NULL, NULL),
+                    (131, 13, 'superseded', 'agent', ?3, 't21', NULL, NULL, NULL, NULL)",
+            params![will.id, mail, scout.id],
+        )
+        .unwrap();
+        let dump = |conn: &Connection| -> Vec<Vec<rusqlite::types::Value>> {
+            let mut rows = Vec::new();
+            for (sql, columns) in [
+                (
+                    "SELECT id, creator_id, body, created_at, request_key, replaces, root_id,
+                         choices FROM blockers ORDER BY id",
+                    8,
+                ),
+                (
+                    "SELECT id, blocker_id, kind, actor_kind, actor_id, created_at, request_key,
+                         answer, message_id, selected FROM blocker_events ORDER BY id",
+                    10,
+                ),
+            ] {
+                let mut query = conn.prepare(sql).unwrap();
+                rows.extend(
+                    query
+                        .query_map([], |r| (0..columns).map(|i| r.get(i)).collect())
+                        .unwrap()
+                        .collect::<Result<Vec<_>, _>>()
+                        .unwrap(),
+                );
+            }
+            rows
+        };
+        let before = dump(&conn);
+        assert_eq!(before.len(), 5 + 8);
+        migrate(&mut conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
+        assert_eq!(dump(&conn), before);
+        let marked: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM blockers WHERE informational OR plain_text",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(marked, 0);
+        let broken: i64 = conn
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(broken, 0);
+        // One closing event each, history immutable, and 'read' carries nothing.
+        let event = |id: i64, kind: &str, answer: Option<&str>| {
+            conn.execute(
+                "INSERT INTO blocker_events
+                 (blocker_id, kind, actor_kind, actor_id, created_at, answer)
+                 VALUES (?1, ?2, 'human', ?3, 't', ?4)",
+                params![id, kind, will.id, answer],
+            )
+        };
+        assert!(event(5, "read", None).is_err());
+        assert!(event(3, "read", Some("hm")).is_err());
+        event(3, "read", None).unwrap();
+        assert!(event(3, "read", None).is_err());
+        assert!(conn.execute("DELETE FROM blocker_events", []).is_err());
+        assert!(
+            conn.execute("UPDATE blockers SET informational = 1", [])
+                .is_err()
+        );
     }
 
     #[test]

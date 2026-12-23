@@ -1,8 +1,8 @@
 use anyhow::{Context, Result, bail};
 use rusqlite::Connection;
 
-use super::{Caller, Ctx, principal, with_ctx};
-use crate::db::{self, Kind, Principal, blockers as store};
+use super::{Caller, Ctx, principal, threads, with_ctx};
+use crate::db::{self, Kind, Principal, blockers as store, threads as thread_store};
 use crate::{blocker_choices, proto};
 
 const MAX_TEXT: usize = 8192;
@@ -22,14 +22,14 @@ fn key(value: &str) -> Result<()> {
     Ok(())
 }
 
-fn positive(id: i64, what: &str) -> Result<()> {
+pub(super) fn positive(id: i64, what: &str) -> Result<()> {
     if id <= 0 {
         bail!("blocker {what} must be positive");
     }
     Ok(())
 }
 
-fn page(limit: Option<u32>, default: u32) -> Result<usize> {
+pub(super) fn page(limit: Option<u32>, default: u32) -> Result<usize> {
     let limit = limit.unwrap_or(default);
     if limit == 0 || limit > MAX_PAGE {
         bail!("blocker limit must be 1 to {MAX_PAGE}");
@@ -38,7 +38,7 @@ fn page(limit: Option<u32>, default: u32) -> Result<usize> {
 }
 
 /// Only the creating agent's owner answers its blockers.
-fn may_answer(ctx: &Ctx<'_>, actor: &Principal, row: &store::Row) -> Result<bool> {
+pub(super) fn may_answer(ctx: &Ctx<'_>, actor: &Principal, row: &store::Row) -> Result<bool> {
     Ok(
         actor.kind == Kind::Human
             && db::agent_owner_id(ctx.conn, row.creator.id)? == Some(actor.id),
@@ -58,7 +58,7 @@ fn may_cancel(ctx: &Ctx<'_>, actor: &Principal, row: &store::Row) -> Result<bool
     })
 }
 
-fn require_row(ctx: &Ctx<'_>, id: i64) -> Result<store::Row> {
+pub(super) fn require_row(ctx: &Ctx<'_>, id: i64) -> Result<store::Row> {
     store::get(ctx.conn, id)?.with_context(|| format!("no such blocker #{id}"))
 }
 
@@ -89,7 +89,11 @@ fn selected(json: Option<&str>) -> Result<Vec<String>> {
         .unwrap_or_default())
 }
 
-fn as_proto(ctx: &Ctx<'_>, actor: &Principal, row: store::Row) -> Result<proto::Blocker> {
+pub(super) fn as_proto(
+    ctx: &Ctx<'_>,
+    actor: &Principal,
+    row: store::Row,
+) -> Result<proto::Blocker> {
     let open = row.outcome.is_none() && row.replaced_by.is_none();
     let can_cancel = open && may_cancel(ctx, actor, &row)?;
     let goal = proposed_goal(&row)?;
@@ -99,8 +103,16 @@ fn as_proto(ctx: &Ctx<'_>, actor: &Principal, row: store::Row) -> Result<proto::
         Some("answered") => proto::BlockerStatus::BlockerAnswered,
         Some("cancelled") => proto::BlockerStatus::BlockerCancelled,
         Some("superseded") => proto::BlockerStatus::BlockerSuperseded,
+        Some("read") => proto::BlockerStatus::BlockerRead,
         _ => proto::BlockerStatus::BlockerOpen,
     };
+    let thread = thread_store::of_chain(ctx.conn, row.root_id)?;
+    let (follow_ups, last) = match thread {
+        Some(_) => threads::written_after(ctx.conn, row.id)?,
+        None => (Vec::new(), 0),
+    };
+    let waiting =
+        row.replaced_by.is_none() && thread.as_ref().is_some_and(|t| last > t.dismissed_id);
     let mut creator = principal(row.creator);
     creator.owner = row.creator_owner;
     let choices = row
@@ -138,6 +150,11 @@ fn as_proto(ctx: &Ctx<'_>, actor: &Principal, row: store::Row) -> Result<proto::
         can_cancel,
         choices,
         goal,
+        informational: row.informational,
+        plain_text: row.plain_text,
+        thread_id: thread.map(|t| t.id),
+        follow_ups,
+        waiting,
         // Blockers have no group; old clients get it empty.
         ..Default::default()
     })
@@ -358,8 +375,26 @@ pub fn put_blocker(
     caller: &Caller,
     req: proto::PutBlockerRequest,
 ) -> Result<proto::BlockerMutationResponse> {
-    crate::blocker_limits::validate_body(&req.body)?;
+    if req.thread_id.is_some() {
+        crate::blocker_limits::validate_thread_body(&req.body)?;
+    } else {
+        crate::blocker_limits::validate_body(&req.body)?;
+    }
     key(&req.request_key)?;
+    if let Some(id) = req.thread_id {
+        positive(id, "thread ID")?;
+        if req.replaces.is_some() {
+            bail!("a reply in a thread follows its current version; leave replaces unset");
+        }
+    }
+    if req.informational && (req.choices.is_some() || req.goal.is_some()) {
+        bail!(
+            "choices and goal proposals need an answer; leave them out of a reply for information"
+        );
+    }
+    if req.plain_text && !(req.informational && req.thread_id.is_some()) {
+        bail!("plain text is posted only in a thread, for information");
+    }
     if let Some(goal) = &req.goal {
         blocker_choices::validate_goal(goal)?;
     }
@@ -389,15 +424,35 @@ pub fn put_blocker(
         // `group` is ignored: blockers belong to their creator.
         if let Some(response) = replay(ctx, &actor, &req.request_key, |op| {
             matches!(op,
-            store::Operation::Put { body: old_body, replaces, choices: old_choices, .. }
-            if *old_body == body && *replaces == req.replaces && *old_choices == choices)
+            store::Operation::Put { body: old_body, replaces, choices: old_choices, informational, plain_text, thread, .. }
+            if *old_body == body && *old_choices == choices
+                && (*informational, *plain_text) == (req.informational, req.plain_text)
+                && match req.thread_id {
+                    Some(id) => *thread == Some(id),
+                    None => *replaces == req.replaces,
+                })
         })? {
             return Ok(response);
         }
         if db::agent_owner_id(ctx.conn, actor.id)?.is_none() {
             bail!("only an agent with an owner can create blockers, since its owner answers them");
         }
-        let prior = req.replaces.map(|id| require_row(ctx, id)).transpose()?;
+        let thread = req
+            .thread_id
+            .map(|id| threads::require(ctx, id))
+            .transpose()?;
+        if let Some(thread) = &thread
+            && thread.agent.id != actor.id
+        {
+            bail!("thread {} is {}'s, not yours", thread.id, thread.agent.name);
+        }
+        let prior = match &thread {
+            Some(thread) => thread
+                .root_blocker_id
+                .map(|root| store::head(ctx.conn, root))
+                .transpose()?,
+            None => req.replaces.map(|id| require_row(ctx, id)).transpose()?,
+        };
         if let Some(prior) = &prior {
             if prior.creator.id != actor.id {
                 bail!("only blocker #{}'s creator can replace it", prior.id);
@@ -415,11 +470,18 @@ pub fn put_blocker(
             store::Version {
                 body: &body,
                 choices: choices.as_deref(),
+                informational: req.informational,
+                plain_text: req.plain_text,
             },
             prior.as_ref(),
             &ctx.now_s,
             &req.request_key,
         )?;
+        if let Some(thread) = &thread
+            && thread.root_blocker_id.is_none()
+        {
+            thread_store::set_root(ctx.conn, thread.id, id)?;
+        }
         store::event(
             ctx.conn, id, "created", &actor, &ctx.now_s, None, None, None,
         )?;
@@ -550,6 +612,10 @@ pub fn answer_blocker_through(
             Some(message_id),
             Some(&req.request_key),
         )?;
+        // In a thread the answer awaits a reply, as anything written there.
+        if let Some(thread) = thread_store::of_chain(ctx.conn, row.root_id)? {
+            thread_store::add(ctx.conn, thread.id, message_id, Some(row.id))?;
+        }
         finish(ctx, &actor, row.id, Some(message_id))
     })
 }
@@ -1040,6 +1106,8 @@ mod tests {
             store::Version {
                 body: &body,
                 choices: Some(&json),
+                informational: false,
+                plain_text: false,
             },
             None,
             now,

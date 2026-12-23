@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { rpc } from "../api";
 import { Markdown } from "../Markdown";
-import { BlockerStatus, type Blocker } from "../types";
+import { BlockerStatus, type Blocker, type Thread, type ThreadMessage } from "../types";
 import { ago, fullTime } from "../util";
 import { BlockerMessage, BlockerReply } from "./BlockerBody";
+import { Written } from "./Threads";
 
 const PAGE = 20;
 /** Versions shown before the current one are closed, so never change: kept per tab. */
@@ -27,6 +28,30 @@ function remember(id: number, earlier: Earlier) {
 /** Test hook: forget every cached thread. */
 export function clearBlockerThreads() {
   cache.clear();
+  openings.clear();
+}
+
+/** What opened each thread, by its id: settled by the agent's first reply. */
+const openings = new Map<number, ThreadMessage[]>();
+
+function useOpening(id: number | null | undefined): ThreadMessage[] {
+  const [opening, setOpening] = useState<ThreadMessage[]>(() => (id && openings.get(id)) || []);
+  useEffect(() => {
+    if (!id || openings.has(id)) return setOpening((id && openings.get(id)) || []);
+    let live = true;
+    rpc<Thread>("get_thread", { id })
+      .then((t) => {
+        openings.set(id, t.opening);
+        if (openings.size > CACHE_LIMIT) openings.delete(openings.keys().next().value!);
+        if (live) setOpening(t.opening);
+      })
+      // Without it the replies still read.
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [id]);
+  return opening;
 }
 
 async function load(id: number, before: number): Promise<Earlier> {
@@ -46,6 +71,7 @@ export function BlockerThread({ b }: { b: Blocker }) {
   const [earlier, setEarlier] = useState<Earlier | null>(() => cache.get(b.id) ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const opening = useOpening(b.thread_id);
   const latest = useRef<HTMLDivElement>(null);
   const scrolled = useRef(false);
 
@@ -72,7 +98,7 @@ export function BlockerThread({ b }: { b: Blocker }) {
     latest.current?.scrollIntoView?.({ block: "start" });
   }, [earlier]);
 
-  if (b.replaces === null) return null;
+  if (b.replaces === null) return opening.length ? <section className="blocker-thread" aria-label="How this thread began"><Written messages={opening} /></section> : null;
 
   const more = async () => {
     if (!earlier?.next) return;
@@ -96,6 +122,7 @@ export function BlockerThread({ b }: { b: Blocker }) {
       {earlier?.next && (
         <button className="btn small" disabled={busy} onClick={more}>{busy ? "Loading…" : "Show earlier"}</button>
       )}
+      {earlier && !earlier.next && <Written messages={opening} />}
       {earlier?.versions.map((v) => <Version key={v.id} v={v} />)}
       <div ref={latest} className="blocker-thread-latest">Latest</div>
     </section>
@@ -105,7 +132,7 @@ export function BlockerThread({ b }: { b: Blocker }) {
 function Version({ v }: { v: Blocker }) {
   const when = <span title={fullTime(v.created_at)}>{ago(v.created_at)}</span>;
   // A rewrite before anyone answered: the text the human may never have read.
-  if (v.status === BlockerStatus.Superseded) {
+  if (v.status === BlockerStatus.Superseded && !v.informational && !v.follow_ups?.length) {
     return (
       <details className="blocker-thread-item edited">
         <summary className="muted">#{v.id} · edited · {when}</summary>
@@ -116,7 +143,8 @@ function Version({ v }: { v: Blocker }) {
   return (
     <div className="blocker-thread-item">
       <BlockerMessage b={v}><Markdown text={v.body} /></BlockerMessage>
-      <BlockerReply v={v} />
+      {(v.status === BlockerStatus.Answered || v.status === BlockerStatus.Cancelled) && <BlockerReply v={v} />}
+      <Written messages={v.follow_ups} />
     </div>
   );
 }

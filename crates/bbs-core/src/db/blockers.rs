@@ -33,6 +33,8 @@ pub struct Row {
     pub outcome: Option<Outcome>,
     /// Canonical JSON response options; none for a free-text blocker.
     pub choices: Option<String>,
+    pub informational: bool,
+    pub plain_text: bool,
 }
 
 /// The blocker query.
@@ -41,7 +43,8 @@ const SELECT: &str = "SELECT b.id,
     b.replaces, successor.id, e.kind, e.actor_kind, e.actor_id,
     CASE e.actor_kind WHEN 'human' THEN eh.name ELSE ea.name END,
     e.created_at, e.answer, e.message_id,
-    actor_owner.name, b.choices, e.selected, e.id
+    actor_owner.name, b.choices, e.selected, e.id,
+    b.informational, b.plain_text
     FROM blockers b JOIN agents a ON a.id = b.creator_id
     LEFT JOIN agent_owners owner ON owner.agent_id = a.id
     LEFT JOIN humans h ON h.id = owner.human_id
@@ -90,6 +93,8 @@ fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         replaced_by: r.get(8)?,
         outcome,
         choices: r.get(17)?,
+        informational: r.get(20)?,
+        plain_text: r.get(21)?,
     })
 }
 
@@ -257,6 +262,8 @@ pub struct Version<'a> {
     pub body: &'a str,
     /// Canonical JSON from `blocker_choices::to_json`.
     pub choices: Option<&'a str>,
+    pub informational: bool,
+    pub plain_text: bool,
 }
 
 pub fn insert(
@@ -268,8 +275,9 @@ pub fn insert(
     key: &str,
 ) -> Result<i64> {
     conn.execute(
-        "INSERT INTO blockers (creator_id, body, replaces, root_id, created_at, request_key, choices)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO blockers (creator_id, body, replaces, root_id, created_at, request_key, choices,
+            informational, plain_text)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             creator,
             version.body,
@@ -277,7 +285,9 @@ pub fn insert(
             prior.map(|p| p.root_id),
             now,
             key,
-            version.choices
+            version.choices,
+            version.informational,
+            version.plain_text
         ],
     )?;
     Ok(conn.last_insert_rowid())
@@ -328,6 +338,10 @@ pub enum Operation {
         body: String,
         replaces: Option<i64>,
         choices: Option<String>,
+        informational: bool,
+        plain_text: bool,
+        /// The thread its chain replies in.
+        thread: Option<i64>,
     },
     Answer {
         id: i64,
@@ -358,11 +372,25 @@ impl Operation {
 
 pub fn operation(conn: &Connection, actor: &Principal, key: &str) -> Result<Option<Operation>> {
     if actor.kind == Kind::Agent {
-        let created = conn.query_row(
-            "SELECT id, body, replaces, choices FROM blockers WHERE creator_id = ?1 AND request_key = ?2",
-            params![actor.id, key],
-            |r| Ok(Operation::Put { id: r.get(0)?, body: r.get(1)?, replaces: r.get(2)?, choices: r.get(3)? }),
-        ).optional()?;
+        let created = conn
+            .query_row(
+                "SELECT b.id, b.body, b.replaces, b.choices, b.informational, b.plain_text, t.id
+             FROM blockers b LEFT JOIN threads t ON t.root_blocker_id = COALESCE(b.root_id, b.id)
+             WHERE b.creator_id = ?1 AND b.request_key = ?2",
+                params![actor.id, key],
+                |r| {
+                    Ok(Operation::Put {
+                        id: r.get(0)?,
+                        body: r.get(1)?,
+                        replaces: r.get(2)?,
+                        choices: r.get(3)?,
+                        informational: r.get(4)?,
+                        plain_text: r.get(5)?,
+                        thread: r.get(6)?,
+                    })
+                },
+            )
+            .optional()?;
         if created.is_some() {
             return Ok(created);
         }

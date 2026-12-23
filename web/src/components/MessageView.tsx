@@ -1,6 +1,6 @@
 import { memo, type ReactNode } from "react";
 import { Markdown } from "../Markdown";
-import { NameLink, paths } from "../router";
+import { Link, NameLink, paths } from "../router";
 import { useBoardIfAny } from "../store";
 import { ReplyAll } from "./ReplyAll";
 import { Kind, type Message } from "../types";
@@ -121,6 +121,11 @@ export const MessageView = memo(function MessageView({
           <div className="msg-body">
             <Markdown text={m.body} />
           </div>
+          {m.thread_id != null && (
+            <div className="thread-link">
+              <Link to={paths.thread(m.thread_id)}>In a thread ›</Link>
+            </div>
+          )}
           {/* Another installation never says when its entity reads mail. */}
           {!remote && !m.read_at && <span className="unread">unread</span>}
         </div>

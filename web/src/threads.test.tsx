@@ -1,0 +1,304 @@
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { StrictMode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("./api", () => import("./test/fakeApi"));
+
+import * as api from "./test/fakeApi";
+import { clearBlockerThreads } from "./components/BlockerThread";
+import { Composer } from "./components/Composer";
+import { MessageView } from "./components/MessageView";
+import { Nav } from "./Nav";
+import { BlockersPage } from "./pages/Blockers";
+import { go } from "./router";
+import { useBoard } from "./store";
+import { Board, INFO } from "./test/setup";
+import { BlockerStatus, type Blocker, type Message, type Thread, type ThreadMessage } from "./types";
+import { loadDraft } from "./util";
+
+const CAPS = { ...INFO, capabilities: [...INFO.capabilities, "threads.v1", "blockers-closed-order.v1"] };
+const ZED = { id: 7, kind: 1, name: "Zed", owner: "ada" };
+
+const wrote = (id: number, body: string): ThreadMessage => ({
+  message_id: id, sender: { id: 1, kind: 2, name: "ada", owner: null }, body, created_at: "2026-12-01T12:00:00Z",
+});
+const reply = (id: number, over: Partial<Blocker> = {}): Blocker => ({
+  id, root_id: id, creator: ZED, body: `Reply ${id}.`, created_at: "2026-12-01T12:01:00Z",
+  replaces: null, replaced_by: null, status: BlockerStatus.Open, outcome: null, can_answer: true, can_cancel: true,
+  informational: true, plain_text: false, thread_id: 3, follow_ups: [], waiting: false, ...over,
+});
+const thread = (over: Partial<Thread> = {}): Thread => ({
+  id: 3, agent: ZED, created_at: "2026-12-01T12:00:00Z", opening: [wrote(40, "How is it?")], current: null, waiting: true, ...over,
+});
+
+let open: Blocker[] = [];
+let closed: Blocker[] = [];
+let waiting: Thread[] = [];
+let shown: Thread = thread();
+
+function Refresh() {
+  const board = useBoard();
+  relist = board.refreshBlockers;
+  return null;
+}
+let relist = () => {};
+/** The board lists again, as it does when the server reports a change. */
+const refresh = () => act(async () => relist());
+
+async function page(info = CAPS) {
+  api.auto.set("list_agents", () => ({
+    agents: [
+      { ...ZED, groups: [], retired: false, send_only: false },
+      { id: 8, kind: 1, name: "Bot", owner: "ada", groups: [], retired: false, send_only: true },
+      { id: 9, kind: 1, name: "Moe", owner: "bob", groups: [], retired: false, send_only: false },
+    ],
+    humans: [],
+  }));
+  api.auto.set("list_blockers", (req) => {
+    const rows = req.closed_only ? closed : open;
+    return { blockers: rows, active_count: rows.length, has_more: false };
+  });
+  api.auto.set("list_threads", () => ({ threads: waiting, has_more: false }));
+  api.auto.set("get_thread", () => shown);
+  const view = render(
+    <StrictMode>
+      <Board info={info}>
+        <Refresh />
+        <BlockersPage openNav={() => {}} />
+      </Board>
+    </StrictMode>,
+  );
+  await act(async () => {});
+  return view;
+}
+
+const detail = () => within(document.querySelector(".blocker-detail") as HTMLElement);
+const list = () => within(document.querySelector(".blocker-list") as HTMLElement);
+const box = () => detail().getByPlaceholderText("Write to Zed in this thread") as HTMLTextAreaElement;
+
+beforeEach(() => {
+  api.reset();
+  localStorage.clear();
+  clearBlockerThreads();
+  go("/blockers");
+  [open, closed, waiting, shown] = [[], [], [], thread()];
+});
+afterEach(cleanup);
+
+describe("threads", () => {
+  it("opens one with an agent of yours that reads mail, and waits for its reply", async () => {
+    await page();
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    const agent = screen.getByLabelText("Agent to start a thread with") as HTMLSelectElement;
+    expect([...agent.options].map((o) => o.text)).toEqual(["Choose an agent", "Zed"]);
+    fireEvent.change(screen.getByLabelText("New thread"), { target: { value: "How is it?" } });
+    const start = screen.getByRole("button", { name: "Start thread" }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    fireEvent.change(agent, { target: { value: "Zed" } });
+    fireEvent.click(start);
+    const first = api.take("send_thread");
+    expect(first.req).toMatchObject({ agent: "Zed", body: "How is it?" });
+    // A failure keeps the text, and trying again repeats the same request.
+    await act(async () => first.reject(new api.ApiError("unreachable", 0)));
+    expect(screen.getByText("unreachable")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Start thread" }));
+    const again = api.take("send_thread");
+    expect(again.req).toEqual(first.req);
+    waiting = [thread()];
+    await act(async () => again.resolve({ thread_id: 3, message_id: 40, replayed: false }));
+    expect(screen.queryByLabelText("New thread")).toBeNull();
+    expect(loadDraft("thread-new")).toBe("");
+    expect(list().getByText("Waiting for an agent")).toBeTruthy();
+    expect(detail().getByText("How is it?")).toBeTruthy();
+    expect(detail().getByText(/Waiting for/).textContent).toBe("Waiting for Zed");
+  });
+
+  it("reads an informational reply at the first sign of its reader, and keeps it in view", async () => {
+    open = [reply(5), reply(6, { thread_id: 4 })];
+    await page();
+    // Nobody may be there: the page being open, focused or scrolled by itself is no sign.
+    fireEvent.focus(window);
+    fireEvent.scroll(document);
+    fireEvent.keyDown(document.body, { key: "Meta" });
+    await refresh();
+    expect(detail().getByText("Reply 5.")).toBeTruthy();
+    expect(api.pending("read_blocker")).toHaveLength(0);
+    await act(async () => fireEvent.wheel(detail().getByText("Reply 5.")));
+    const read = api.pending("read_blocker");
+    expect(new Set(read.map((c) => c.req.id))).toEqual(new Set([5]));
+    open = [open[1]];
+    closed = [reply(5, { status: BlockerStatus.Read })];
+    await act(async () => read.forEach((c) => c.resolve(closed[0])));
+    // The next one waits until it is chosen.
+    expect(detail().getByText("Reply 5.")).toBeTruthy();
+    expect(detail().getByText("How is it?")).toBeTruthy();
+    expect(new Set(api.pending("read_blocker").map((c) => c.req.id))).toEqual(new Set([5]));
+    expect(within(list().getByText("Reply 5.").closest("button")!).getByText("Read")).toBeTruthy();
+    await act(async () => fireEvent.click(list().getByText("Reply 6.")));
+    expect(api.pending("read_blocker").some((c) => c.req.id === 6)).toBe(true);
+    expect(detail().getByText("Reply 6.")).toBeTruthy();
+  });
+
+  it("does not read a reply while the tab is hidden", async () => {
+    const state = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    go("/blockers?root=5");
+    open = [reply(5)];
+    await page();
+    expect(api.pending("read_blocker")).toHaveLength(0);
+    state.mockReturnValue("visible");
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    expect(api.pending("read_blocker")).toHaveLength(0);
+    await act(async () => fireEvent.keyDown(document.body, { key: "j" }));
+    expect(api.pending("read_blocker")).toHaveLength(1);
+    state.mockRestore();
+  });
+
+  it("takes more in a closed thread, then shows the question that comes back with the draft kept", async () => {
+    closed = [reply(5, { status: BlockerStatus.Read, plain_text: true })];
+    await page();
+    await act(async () => fireEvent.click(list().getByText("Reply 5.")));
+    expect(detail().getByText("Closing text of its turn")).toBeTruthy();
+    fireEvent.change(box(), { target: { value: "And now?" } });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    const sent = api.take("send_thread");
+    expect(sent.req).toMatchObject({ blocker_id: 5, seen_blocker_id: 5, body: "And now?" });
+    const current = reply(5, { status: BlockerStatus.Read, follow_ups: [wrote(41, "And now?")], waiting: true });
+    waiting = [thread({ current })];
+    shown = waiting[0];
+    closed = [current];
+    await act(async () => sent.resolve({ thread_id: 3, message_id: 41, replayed: false }));
+    // Once, among those that wait.
+    expect(list().getAllByText("And now?")).toHaveLength(1);
+    expect(list().queryByText("Reply 5.")).toBeNull();
+    expect(box().value).toBe("");
+    fireEvent.change(box(), { target: { value: "half a thou" } });
+    waiting = [];
+    closed = [];
+    open = [reply(8, { root_id: 5, replaces: 5, informational: false, body: "Which branch?" })];
+    api.auto.set("get_blocker", () => ({ history: [{ ...current, replaced_by: 8, waiting: false }], has_more: false }));
+    await refresh();
+    expect(detail().getByText("Which branch?")).toBeTruthy();
+    expect(detail().getByText("And now?")).toBeTruthy();
+    const answer = detail().getByPlaceholderText("Your answer goes to the agent as mail.") as HTMLTextAreaElement;
+    expect(answer.value).toBe("half a thou");
+    expect(api.pending("read_blocker")).toHaveLength(0);
+  });
+
+  it("leaves a reply unread that arrives on the open thread or that the page moves on to", async () => {
+    waiting = [thread()];
+    await page();
+    await act(async () => fireEvent.click(list().getByText("How is it?")));
+    waiting = [];
+    open = [reply(5)];
+    await refresh();
+    expect(detail().getByText("Reply 5.")).toBeTruthy();
+    expect(api.pending("read_blocker")).toHaveLength(0);
+    // Choosing it is enough; a newer version of it then starts over.
+    await act(async () => fireEvent.click(list().getByText("Reply 5.")));
+    expect(api.take("read_blocker").req).toEqual({ id: 5 });
+    expect(api.pending("read_blocker")).toHaveLength(0);
+    open = [reply(7, { root_id: 5, replaces: 5 })];
+    api.auto.set("get_blocker", () => ({ history: [], has_more: false }));
+    await refresh();
+    expect(detail().getByText("Reply 7.")).toBeTruthy();
+    expect(api.pending("read_blocker")).toHaveLength(0);
+    cleanup();
+
+    // An answer moves the page to the next row by itself.
+    api.reset();
+    const question = reply(8, { informational: false, thread_id: 4 });
+    open = [question, reply(9)];
+    await page();
+    const answer = detail().getByPlaceholderText("Your answer goes to the agent as mail.");
+    fireEvent.change(answer, { target: { value: "main" } });
+    fireEvent.keyDown(answer, { key: "Enter" });
+    open = [open[1]];
+    await act(async () => api.take("answer_blocker").resolve({ blocker: { ...question, status: BlockerStatus.Answered }, replayed: false, message_id: 50 }));
+    expect(detail().getByText("Reply 9.")).toBeTruthy();
+    expect(api.pending("read_blocker")).toHaveLength(0);
+  });
+
+  it("shows a reply again that could not be marked read", async () => {
+    open = [reply(5)];
+    await page();
+    await act(async () => fireEvent.click(list().getByText("Reply 5.")));
+    expect(list().queryByText("Reply 5.")).toBeNull();
+    await act(async () => api.take("read_blocker").reject(new api.ApiError("unreachable", 0)));
+    expect(list().getByText("Reply 5.")).toBeTruthy();
+    expect(detail().getByText("Could not mark #5 read: unreachable")).toBeTruthy();
+    // Tried again at the next sign, not by itself.
+    expect(api.pending("read_blocker")).toHaveLength(0);
+    await act(async () => fireEvent.wheel(document.body));
+    expect(api.pending("read_blocker")).toHaveLength(1);
+  });
+
+  it("keeps the text and says why when a reply came first", async () => {
+    waiting = [thread()];
+    go("/blockers?thread=3");
+    await page();
+    fireEvent.change(box(), { target: { value: "one more" } });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    const sent = api.take("send_thread");
+    expect(sent.req).toMatchObject({ thread_id: 3, seen_blocker_id: 0 });
+    waiting = [];
+    open = [reply(5)];
+    await act(async () => sent.reject(new api.ApiError("not sent: Zed has replied since (#5)", 400)));
+    expect(detail().getByText("Reply 5.")).toBeTruthy();
+    expect(detail().getByRole("alert").textContent).toContain("not sent");
+    expect(box().value).toBe("one more");
+    expect(api.pending("read_blocker")).toHaveLength(0);
+  });
+
+  it("waits for a reply to an answer, and dismisses through it", async () => {
+    const outcome = { status: BlockerStatus.Answered, actor: null, created_at: "2026-12-01T12:02:00Z", answer: "Use main.", message_id: 44, selected: [] };
+    const current = reply(5, { informational: false, status: BlockerStatus.Answered, waiting: true, outcome } as Partial<Blocker>);
+    waiting = [thread({ current })];
+    shown = waiting[0];
+    await page();
+    await act(async () => fireEvent.click(list().getByText("Use main.")));
+    fireEvent.click(detail().getByRole("button", { name: "Stop waiting" }));
+    expect(api.take("dismiss_thread").req).toEqual({ id: 3, through_message_id: 44 });
+  });
+
+  it("carries a draft over from a thread without a reply, and stops waiting", async () => {
+    waiting = [thread()];
+    go("/blockers?thread=3");
+    await page();
+    fireEvent.change(box(), { target: { value: "one more" } });
+    fireEvent.click(detail().getByRole("button", { name: "Stop waiting" }));
+    expect(api.take("dismiss_thread").req).toEqual({ id: 3, through_message_id: 40 });
+    waiting = [];
+    open = [reply(5, { informational: false })];
+    await refresh();
+    const answer = detail().getByPlaceholderText("Your answer goes to the agent as mail.") as HTMLTextAreaElement;
+    expect(answer.value).toBe("one more");
+  });
+
+  it("changes nothing without the capability", async () => {
+    open = [reply(5, { informational: undefined, thread_id: undefined })];
+    await page(INFO);
+    expect(screen.getByRole("heading", { name: "Blockers" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "New" })).toBeNull();
+    expect(api.pending("read_blocker")).toHaveLength(0);
+    cleanup();
+    render(<Board info={CAPS}><Nav onSearch={() => {}} /></Board>);
+    await act(async () => {});
+    expect(screen.getByText("Threads")).toBeTruthy();
+  });
+
+  it("starts from the composer, and links a thread's message in the conversation", async () => {
+    const onSubmit = vi.fn();
+    const onThread = vi.fn().mockResolvedValue(true);
+    render(<Composer draftKey="x" placeholder="Message Zed" onSubmit={onSubmit} onThread={onThread} />);
+    const area = screen.getByPlaceholderText("Message Zed") as HTMLTextAreaElement;
+    fireEvent.change(area, { target: { value: "in a thread" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start thread" })));
+    expect(onThread).toHaveBeenCalledWith("in a thread");
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(area.value).toBe("");
+    const m = { id: 40, created_at: "2026-12-01T12:00:00Z", from_kind: 2, from_name: "ada", to_name: "Zed",
+      to_group: null, body: "How is it?", read_at: null, thread_id: 3 } as unknown as Message;
+    render(<MessageView m={m} me="ada" mode={{ kind: "agent", agent: "Zed" }} />);
+    expect(screen.getByRole("link", { name: "In a thread ›" }).getAttribute("href")).toBe("/blockers?thread=3");
+  });
+});

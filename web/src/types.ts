@@ -24,7 +24,7 @@ export const GoalStatus = {
   Stalled: 7,
   Expired: 8,
 } as const;
-export const BlockerStatus = { Open: 1, Answered: 2, Cancelled: 3, Superseded: 4 } as const;
+export const BlockerStatus = { Open: 1, Answered: 2, Cancelled: 3, Superseded: 4, Read: 5 } as const;
 export const BlockerChoiceMode = { SelectOne: 1, SelectMany: 2 } as const;
 export const InputStatus = { Pending: 1, Answered: 2, Declined: 3, Cancelled: 4, Stale: 5 } as const;
 export const AnswerAction = { Submit: 1, Decline: 2, Cancel: 3 } as const;
@@ -75,6 +75,8 @@ export interface Message {
    * copy is in it; anything else merely claims it. */
   thread_group?: string | null;
   thread_root?: string | null;
+  /** threads.v1: the thread its sender wrote it in. */
+  thread_id?: number | null;
 }
 
 export interface Timer {
@@ -261,6 +263,34 @@ export interface Blocker {
   can_cancel: boolean;
   choices?: BlockerChoices | null;
   goal?: BlockerGoal | null;
+  /** threads.v1: for information; reading it closes it. */
+  informational?: boolean;
+  /** The agent's closing text, posted because it did not reply itself. */
+  plain_text?: boolean;
+  thread_id?: number | null;
+  /** What was written in the thread after this version. */
+  follow_ups?: ThreadMessage[];
+  /** The current version, and its thread waits for the agent. */
+  waiting?: boolean;
+}
+
+/** What a human wrote in a thread (threads.v1). */
+export interface ThreadMessage {
+  message_id: number;
+  sender: Principal | null;
+  body: string;
+  created_at: string;
+}
+
+export interface Thread {
+  id: number;
+  agent: Principal | null;
+  created_at: string;
+  /** Written before the agent's first reply. */
+  opening: ThreadMessage[];
+  /** The agent's latest reply. */
+  current: Blocker | null;
+  waiting: boolean;
 }
 
 export interface ListBlockersResponse {

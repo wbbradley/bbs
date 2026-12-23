@@ -3,6 +3,7 @@ import { AgentDrain } from "../components/AgentDrain";
 import { ClientNotices } from "../components/ClientNotices";
 import { PageHeader } from "../components/PageHeader";
 import { useBoard, usePrefs } from "../store";
+import { threadsName } from "../components/Threads";
 
 export function SettingsPage({ openNav }: PageProps) {
   const board = useBoard();
@@ -35,14 +36,14 @@ export function SettingsPage({ openNav }: PageProps) {
           Compact view also hides reasoning
         </label>
 
-        <h3 style={{ marginTop: 32 }}>Blockers</h3>
+        <h3 style={{ marginTop: 32 }}>{threadsName(board.has)}</h3>
         <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <input
             type="checkbox"
             checked={prefs.showClosedBlockers}
             onChange={(e) => setPrefs({ showClosedBlockers: e.target.checked })}
           />
-          Show recently closed blockers below the open ones
+          Show recently closed {threadsName(board.has).toLowerCase()} below the open ones
         </label>
 
         <h3 style={{ marginTop: 32 }}>Sound</h3>

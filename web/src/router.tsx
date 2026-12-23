@@ -174,6 +174,8 @@ export const paths = {
   blocker: (id: number) => `/blockers/${id}`,
   /** The open queue with this chain selected. */
   blockerInQueue: (root: number) => `/blockers?root=${root}`,
+  /** The Threads page with this thread open. */
+  thread: (id: number) => `/blockers?thread=${id}`,
   later: "/later",
   timers: "/timers",
   timer: (id: number) => `/timers/${id}`,

@@ -1616,6 +1616,51 @@ impl Bbs for Server {
         .await
     }
 
+    async fn send_thread(
+        &self,
+        req: Request<proto::SendThreadRequest>,
+    ) -> Result<Response<proto::SendThreadResponse>, Status> {
+        self.unary("send_thread", req, Effect::Write, service::send_thread)
+            .await
+    }
+
+    async fn list_threads(
+        &self,
+        req: Request<proto::ListThreadsRequest>,
+    ) -> Result<Response<proto::ListThreadsResponse>, Status> {
+        self.unary("list_threads", req, Effect::Query, service::list_threads)
+            .await
+    }
+
+    async fn get_thread(
+        &self,
+        req: Request<proto::GetThreadRequest>,
+    ) -> Result<Response<proto::Thread>, Status> {
+        self.unary("get_thread", req, Effect::Query, service::get_thread)
+            .await
+    }
+
+    async fn dismiss_thread(
+        &self,
+        req: Request<proto::DismissThreadRequest>,
+    ) -> Result<Response<proto::Thread>, Status> {
+        self.unary(
+            "dismiss_thread",
+            req,
+            Effect::Write,
+            service::dismiss_thread,
+        )
+        .await
+    }
+
+    async fn read_blocker(
+        &self,
+        req: Request<proto::ReadBlockerRequest>,
+    ) -> Result<Response<proto::Blocker>, Status> {
+        self.unary("read_blocker", req, Effect::Write, service::read_blocker)
+            .await
+    }
+
     async fn list_later(
         &self,
         req: Request<proto::ListLaterRequest>,
@@ -3406,6 +3451,140 @@ mod tests {
         );
         assert!(state.waiters.lock().unwrap().is_empty());
         server.abort();
+    }
+
+    /// Threads work over the wire, and a server without threads.v1 refuses
+    /// them before storing anything.
+    #[tokio::test]
+    async fn threads_need_the_capability() {
+        use crate::backend::{Backend, Remote, THREADS};
+        for withheld in [false, true] {
+            let mut conn = Connection::open_in_memory().unwrap();
+            db::migrate(&mut conn).unwrap();
+            let will = Caller {
+                human: Some("will".into()),
+                ..Default::default()
+            };
+            service::ensure_human(
+                &mut conn,
+                proto::EnsureHumanRequest {
+                    name: "will".into(),
+                },
+            )
+            .unwrap();
+            let token = service::register(
+                &mut conn,
+                &will,
+                proto::RegisterRequest {
+                    name: Some("Ana".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .token;
+            let state = Arc::new(State {
+                conn: Mutex::new(conn),
+                reader: Mutex::new(None),
+                notify: watch::Sender::new(0),
+                activity: watch::Sender::new(0),
+                waiters: Mutex::new(HashSet::new()),
+                mail: Default::default(),
+                credentials: Default::default(),
+                shutdown: watch::Sender::new(false),
+                require_human_token: false,
+                protocol: if withheld {
+                    Policy::default().without(THREADS)
+                } else {
+                    Policy::default()
+                },
+                auth_failures: Mutex::new(HashMap::new()),
+                timer_limits: TimerLimits::default(),
+                clock: Arc::new(Utc::now),
+                integrations: Default::default(),
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let server = tokio::spawn(
+                tonic::transport::Server::builder()
+                    .add_service(BbsServer::new(Server(state.clone())))
+                    .serve_with_incoming(TcpListenerStream::new(listener)),
+            );
+            let ana = Caller {
+                token: Some(token),
+                ..Default::default()
+            };
+            let mut human = Backend::Remote(Remote::connect(&address, will).await.unwrap());
+            let mut agent = Backend::Remote(Remote::connect(&address, ana).await.unwrap());
+            let open = proto::SendThreadRequest {
+                agent: Some("Ana".into()),
+                body: "How is it going?".into(),
+                request_key: "open".into(),
+                ..Default::default()
+            };
+            let reply = |thread_id| proto::PutBlockerRequest {
+                thread_id: Some(thread_id),
+                informational: true,
+                body: "Well.".into(),
+                request_key: "reply".into(),
+                ..Default::default()
+            };
+            if withheld {
+                for error in [
+                    human.send_thread(open).await.unwrap_err(),
+                    agent.put_blocker(reply(1)).await.unwrap_err(),
+                    human.list_threads(Default::default()).await.unwrap_err(),
+                ] {
+                    assert_eq!(
+                        error.downcast_ref::<Status>().unwrap().code(),
+                        tonic::Code::FailedPrecondition
+                    );
+                    assert!(format!("{error:#}").contains(THREADS), "{error:#}");
+                }
+                let stored: i64 = state
+                    .conn
+                    .lock()
+                    .unwrap()
+                    .query_row(
+                        "SELECT (SELECT COUNT(*) FROM threads) + (SELECT COUNT(*) FROM blockers)",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(stored, 0);
+            } else {
+                human.send_thread(open).await.unwrap();
+                let waiting = agent
+                    .list_threads(Default::default())
+                    .await
+                    .unwrap()
+                    .threads;
+                assert_eq!(waiting.len(), 1);
+                let id = waiting[0].id;
+                let put = agent.put_blocker(reply(id)).await.unwrap().blocker.unwrap();
+                assert_eq!(put.thread_id, Some(id));
+                assert!(
+                    human
+                        .list_threads(Default::default())
+                        .await
+                        .unwrap()
+                        .threads
+                        .is_empty()
+                );
+                let read = human
+                    .read_blocker(proto::ReadBlockerRequest { id: put.id })
+                    .await
+                    .unwrap();
+                assert_eq!(read.id, put.id);
+                assert!(
+                    !human
+                        .get_thread(proto::GetThreadRequest { id })
+                        .await
+                        .unwrap()
+                        .waiting
+                );
+            }
+            server.abort();
+        }
     }
 
     #[tokio::test]

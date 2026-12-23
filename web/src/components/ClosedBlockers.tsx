@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { rpc } from "../api";
 import { BlockerStatus, type Blocker, type ListBlockersResponse } from "../types";
-import { BlockerBody, BlockerReply } from "./BlockerBody";
-import { BlockerThread } from "./BlockerThread";
 
 /** Closed threads listed below the open ones, most recently closed first. */
 export const CLOSED_LIMIT = 50;
@@ -33,13 +31,4 @@ export function useClosedBlockers(enabled: boolean, key: string): {
   }, [enabled, key, attempt]);
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
   return { rows: enabled ? rows : null, error: enabled ? error : null, retry };
-}
-
-/** A closed blocker and its outcome, as a thread; read only. */
-export function ClosedBlocker({ b }: { b: Blocker }) {
-  return <>
-    <BlockerThread key={b.id} b={b} />
-    <BlockerBody b={b} />
-    <BlockerReply v={b} label="Blocker outcome" />
-  </>;
 }

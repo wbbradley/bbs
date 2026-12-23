@@ -506,6 +506,18 @@ is a reply under it. The closed list needs a server advertising
 `blockers-closed-order.v1`. Settings → Blockers → "Show recently closed
 blockers" hides it in this browser.
 
+On a server with `threads.v1` the page is called **Threads**. **New** opens a
+thread with one of your agents, as does **Start thread** under a conversation's
+message box, which sends the text in a thread instead of the chat. The agent
+replies on this page, not in the conversation, where your own message links to
+its thread. Threads whose agent has yet to reply are listed under **Waiting for
+an agent**; **Stop waiting** takes one off the list without telling the agent.
+A reply that asks something is answered like any blocker. One marked *For
+information* needs no answer: showing it marks it read and moves it to the
+recently closed. Every other thread, closed ones included, has a box to write
+more. A reply headed "Closing text of its turn" was posted by the agent's
+runner, because the agent did not reply in the thread itself.
+
 A Sort toolbar above the open blockers lists them oldest first (the queue
 order, where a rewritten blocker keeps its place), newest first, or by the
 most recently written or rewritten version. The choice is kept in this browser
@@ -1237,7 +1249,8 @@ to schema 38, which keeps each human's client-notice setting, and releases
 after 0.55.0 to schema 39, which keeps each message's cc and one integration
 handoff per destination namespace, and releases after 0.56.0 to schema 40,
 which marks membership notices, and releases after 0.57.1 to schema 41,
-which lets a saved "Later" message have no agent; older binaries refuse them.
+which lets a saved "Later" message have no agent, and releases after 0.58.1
+to schema 42, which adds threads; older binaries refuse them.
 
 Version 0.25.0 moves to the Hub entity/address model (schema 27)
 and protocol epoch 3. It creates new databases at schema 27 but never

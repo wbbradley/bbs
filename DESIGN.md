@@ -344,13 +344,35 @@ use a short connection timeout and log failures without breaking the harness.
 Harness-specific mail collection guidance lives in [the BBS
 skill](integrations/skills/bbs/SKILL.md).
 
+### Threads
+
+A thread (`threads.v1`) is a human's messages to one of their agents and the
+agent's replies, apart from their chat. The replies are the versions of one
+blocker chain, so versions stay immutable, agent-written and closed by one
+event each. What the human writes is an ordinary direct message, delivered as
+any other. `threads` holds the agent and the chain's root, which is null until
+the first reply; the human is the agent's owner, as for blockers, and is not
+stored. `thread_messages` links each message with the version that was current
+when it was written, which orders the thread without comparing times.
+
+An answer to a question in a thread is linked the same way, though it is shown
+once, as the version's outcome.
+
+A thread waits for its agent while the human wrote after the current version
+and has not dismissed it. That is derived, not stored, so a reply ends it in
+its own transaction. `blockers.informational` marks a version that needs no
+answer, closed by a `read` event; it is the inverse of the tool's
+`needs_answer`, so an older peer's missing field means a question.
+`blockers_revision` in the agent summary also grows with thread messages and
+dismissals, so one number still tells a client when to list again.
+
 ## Schema and migrations
 
-The current schema version is 41, tracked in SQLite `user_version`; schema 27
+The current schema version is 42, tracked in SQLite `user_version`; schema 27
 is the Hub entity/address model. Every command that opens a database, other
 than `bbs backup`, checks it first: `bbs serve`, `bbs admin human ...`, and
 every local-mode command. A new database (version 0, such as an empty file) is
-created at schema 41 in one immediate transaction: migrations 1-26, then
+created at schema 42 in one immediate transaction: migrations 1-26, then
 [0027_hub_model.sql](crates/bbs-core/migrations/0027_hub_model.sql) with no
 records, in the namespace `bbs serve --namespace` names (default `bbs`),
 which `bbs_installation` keeps, then the migrations after the Hub model. A
@@ -375,7 +397,9 @@ major.minor they were told about (`humans.client_notices` and
 each keeping the addresses its result refused, backfilling each existing
 row's destination with its recipient's namespace; 40 adds `messages.notice`,
 which marks membership notices for `read --wait --skip-notices`; 41 rebuilds
-`later_messages` so a saved message may have no agent yet.
+`later_messages` so a saved message may have no agent yet; 42 adds `threads`
+and `thread_messages`, adds `blockers.informational` and `plain_text`, and
+rebuilds `blocker_events` to allow `read` (see [Threads](#threads)).
 Concurrent openers serialize on the write lock and re-check
 the version under it. Because SQLite ignores the foreign-key
 pragma inside a transaction, the runner disables enforcement before opening
@@ -390,7 +414,7 @@ requires the pre-cutover backup, rollback to a schema-27 release the backup
 taken before schema 28, rollback to a schema-28 release the backup taken
 before schema 29, and rollback to a schema-29 release the backup taken before
 schema 30. Likewise for each later schema: rolling back to a release before
-schema 41 needs the backup taken before it.
+schema 42 needs the backup taken before it.
 
 Every human, agent and group is an entity (`entities`, bound to its native row
 by `entity_local_bindings`) with one default address, `native`. Messages store

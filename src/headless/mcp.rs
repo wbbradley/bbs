@@ -191,6 +191,12 @@ impl Tools {
                  a new blocker."
             );
         }
+        if current.informational {
+            bail!(
+                "Blocker #{id} is for information, so nothing will answer it: block the goal on \
+                 one that needs an answer."
+            );
+        }
         Ok(current.root_id)
     }
 
@@ -532,6 +538,36 @@ fn message_id(v: &Value) -> Result<i64> {
         .context(r#"missing integer argument "message_id""#)
 }
 
+/// `bbs_blocker_put`'s choices.
+fn choices_schema() -> Value {
+    let string = |description: &str| json!({ "type": "string", "description": description });
+    json!({
+        "type": "object",
+        "description": "Optional response configuration, at most 1 KiB (1024 UTF-8 bytes of canonical JSON including mode, options and defaulted select_many bounds). Options appear as buttons (select_one) or checkboxes (select_many). The human can always answer with free text; answer mail lists each pick as `Selected: <label> [<id>]`, then any note. Requires blocker-choices.v1; limits are checked before sending and by the server.",
+        "properties": {
+            "mode": { "type": "string", "enum": ["select_one", "select_many"] },
+            "options": {
+                "type": "array", "minItems": 2, "maxItems": 8,
+                "description": "Shown in this order.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "pattern": "^[a-z0-9_-]{1,32}$", "description": "Unique stable ID echoed back in the answer." },
+                        "label": string("One nonblank line, at most 120 UTF-8 bytes."),
+                        "detail": string("Optional explanation, at most 500 UTF-8 bytes."),
+                    },
+                    "required": ["id", "label"],
+                    "additionalProperties": false,
+                },
+            },
+            "min": { "type": "integer", "minimum": 1, "description": "select_many only: fewest picks; default 1." },
+            "max": { "type": "integer", "minimum": 1, "description": "select_many only: most picks; default all options." },
+        },
+        "required": ["mode", "options"],
+        "additionalProperties": false,
+    })
+}
+
 pub fn tool_list() -> Value {
     let object = |props: Value, required: &[&str]| json!({ "type": "object", "properties": props, "required": required });
     let string = |description: &str| json!({ "type": "string", "description": description });
@@ -619,37 +655,15 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "bbs_blocker_put",
-            "description": "Create a blocker for your owner, who alone can answer it, or replace the current version of one of your own chains with a new linked immutable version. Replacement supersedes an open version, preserves history and queue position. Does not send ordinary mail. Requires blockers.v1. Reuse request_key with the same payload after an uncertain result; never generate a new key just to retry.",
+            "description": "Create a blocker for your owner, who alone can answer it; reply in a thread they wrote in (thread); or replace the current version of one of your own chains with a new linked immutable version (replaces). Replacement supersedes an open version, preserves history and queue position. Does not send ordinary mail. Requires blockers.v1. Reuse request_key with the same payload after an uncertain result; never generate a new key just to retry.",
             "inputSchema": object(json!({
                 "group": string("Ignored: blockers have no groups. Optional."),
-                "body": string("One nonblank Markdown description, at most 2 KiB (2048 UTF-8 bytes), including formatting, stored as written. Separate paragraphs with a blank line: a single newline joins lines as in any Markdown."),
+                "body": string("One nonblank Markdown description, at most 2 KiB (2048 UTF-8 bytes), or 8 KiB with thread, including formatting, stored as written. Separate paragraphs with a blank line: a single newline joins lines as in any Markdown."),
                 "replaces": { "type":"integer", "minimum":1, "description":"Optional current predecessor version, including answered/cancelled heads. Must be your own." },
+                "thread": { "type":"integer", "minimum":1, "description":"Reply in this thread that your owner opened or wrote in. It follows, and if still open replaces, the thread's current version, so leave replaces out and repeat an open question that still stands. Requires threads.v1." },
+                "needs_answer": { "type":"boolean", "description":"Default true: it stays open until your owner answers. False for information that needs no answer: your owner reading it closes it. False takes no choices and requires threads.v1." },
                 "request_key": string("Unique key for this intent, 1..128 UTF-8 bytes. Reuse only with exactly the same operation and payload."),
-                "choices": {
-                    "type": "object",
-                    "description": "Optional response configuration, at most 1 KiB (1024 UTF-8 bytes of canonical JSON including mode, options and defaulted select_many bounds). Options appear as buttons (select_one) or checkboxes (select_many). The human can always answer with free text; answer mail lists each pick as `Selected: <label> [<id>]`, then any note. Requires blocker-choices.v1; limits are checked before sending and by the server.",
-                    "properties": {
-                        "mode": { "type": "string", "enum": ["select_one", "select_many"] },
-                        "options": {
-                            "type": "array", "minItems": 2, "maxItems": 8,
-                            "description": "Shown in this order.",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "id": { "type": "string", "pattern": "^[a-z0-9_-]{1,32}$", "description": "Unique stable ID echoed back in the answer." },
-                                    "label": string("One nonblank line, at most 120 UTF-8 bytes."),
-                                    "detail": string("Optional explanation, at most 500 UTF-8 bytes."),
-                                },
-                                "required": ["id", "label"],
-                                "additionalProperties": false,
-                            },
-                        },
-                        "min": { "type": "integer", "minimum": 1, "description": "select_many only: fewest picks; default 1." },
-                        "max": { "type": "integer", "minimum": 1, "description": "select_many only: most picks; default all options." },
-                    },
-                    "required": ["mode", "options"],
-                    "additionalProperties": false,
-                },
+                "choices": choices_schema(),
             }), &["body", "request_key"]),
         },
         {
@@ -911,8 +925,7 @@ mod search_tests {
                 body: "Which branch?".into(),
                 request_key: key.into(),
                 replaces,
-                choices: None,
-                goal: None,
+                ..Default::default()
             })
             .await
         }

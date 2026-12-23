@@ -2,17 +2,18 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import { ApiError, rpc, serverInfo } from "../api";
 import { answerSelection, BLOCKER_CHOICES, loadSelection, saveSelection } from "../blockerChoices";
 import { sendsOnEnter } from "../keys";
-import { isCovered } from "../cover";
+import { isCovered, useCovered } from "../cover";
 import type { PageProps } from "../App";
 import { BlockerBody, BlockerCreator as Creator, BlockerCreatorLink, statusName } from "../components/BlockerBody";
 import { BlockerThread } from "../components/BlockerThread";
-import { ClosedBlocker, useClosedBlockers } from "../components/ClosedBlockers";
+import { useClosedBlockers } from "../components/ClosedBlockers";
+import { carryDraft, ChainView, NEW_THREAD_DRAFT, NewThread, OpenThread, THREADS, threadsName } from "../components/Threads";
 import { blocksGoal } from "../components/Goal";
 import { PageHeader } from "../components/PageHeader";
 import { BlockerOptions } from "../components/BlockerOptions";
 import { MicButton } from "../components/Dictation";
 import { CcField, useCc } from "../components/CcPicker";
-import { Link, paths } from "../router";
+import { Link, navigate, paths } from "../router";
 import { useBoard, usePrefs, type BlockerSort } from "../store";
 import { BlockerChoiceMode, BlockerStatus, Kind, type Blocker, type BlockerMutationResponse } from "../types";
 import { ago, draftOwnerNow, loadDraft, ownedKey, randomKey, revealDetail, same, saveDraft, storage } from "../util";
@@ -76,16 +77,38 @@ export function nearest(selected: number | null, old: number[], now: number[]): 
 export function BlockersPage({ openNav }: PageProps) {
   const board = useBoard();
   const unsupported = board.info !== null && !board.has("blockers-mine.v1");
+  const name = threadsName(board.has);
+  // The thread shown, by its id: one a link asked for, or that waits for its agent.
+  const [thread, setThread] = useState<number | null>(
+    () => Number(new URLSearchParams(location.search).get("thread")) || null,
+  );
+  const canWrite = !unsupported && board.has(THREADS);
+  // Text left unsent last time is shown again.
+  const [writing, setWriting] = useState(() => !!loadDraft(NEW_THREAD_DRAFT));
   return <>
     <PageHeader
-      title="Blockers"
+      title={name}
       sub={`${board.blockers?.active_count ?? 0} open`}
       afterSub={!unsupported && board.has("blockers-order.v1") && <SortControl />}
       openNav={openNav}
-    />
+    >
+      {canWrite && (
+        <button className="btn primary small" aria-expanded={writing} onClick={() => setWriting(!writing)}>
+          {writing ? "Close" : "New"}
+        </button>
+      )}
+    </PageHeader>
+    {canWrite && writing && (
+      <NewThread
+        onOpened={(id) => {
+          setThread(id);
+          setWriting(false);
+        }}
+      />
+    )}
     {unsupported
       ? <div className="page"><div className="notice warning">The blockers queue needs a newer server (blockers-mine.v1).</div></div>
-      : <section className="blocker-mode" aria-label="Blockers"><Queue /></section>}
+      : <section className="blocker-mode" aria-label={name}><Queue thread={thread} setThread={setThread} /></section>}
   </>;
 }
 
@@ -102,16 +125,17 @@ export function BlockerPage({ id, openNav }: { id: number } & PageProps) {
       live = false;
     };
   }, [id]);
+  const board = useBoard();
   const open = b?.status === BlockerStatus.Open;
   return <>
     <PageHeader title={`Blocker #${b?.id ?? id}`} sub={b ? (open ? "open" : undefined) : undefined} openNav={openNav}>
-      {open && b.can_answer && <Link to={paths.blockerInQueue(b.root_id)} className="btn small primary">Answer in the queue</Link>}
-      <Link to={paths.blockers} className="btn small">All blockers</Link>
+      {open && b.can_answer && <Link to={paths.blockerInQueue(b.root_id)} className="btn small primary">{b.informational ? "Open in Threads" : "Answer in the queue"}</Link>}
+      <Link to={paths.blockers} className="btn small">All {threadsName(board.has).toLowerCase()}</Link>
     </PageHeader>
     <div className="page">
       {error && <div className="notice error" role="alert">{error}</div>}
       {!b && !error && <div className="empty">Loading…</div>}
-      {b && (open ? <><BlockerThread key={b.id} b={b} /><BlockerBody b={b} /></> : <ClosedBlocker b={b} />)}
+      {b && (open ? <><BlockerThread key={b.id} b={b} /><BlockerBody b={b} /></> : <ChainView b={b} onSent={(id) => navigate(paths.thread(id))} />)}
     </div>
   </>;
 }
@@ -146,7 +170,7 @@ function SortControl() {
 }
 
 /** Open blockers to answer, then the most recently closed, read only. */
-function Queue() {
+function Queue({ thread, setThread }: { thread: number | null; setThread: (id: number | null) => void }) {
   const board = useBoard();
   // The human this page is for; a write ends as theirs even if another
   // human has signed in by the time it does.
@@ -204,22 +228,86 @@ function Queue() {
     prefs.showClosedBlockers && board.has("blockers-closed-order.v1") && board.blockers !== null,
     `${board.blockers?.active_count}:${listed.map((b) => b.id).join(",")}`,
   );
-  const closedRows = (closed.rows ?? []).filter((b) => !roots.includes(b.root_id));
+  // Threads whose agent has the turn; one with an earlier reply is in the
+  // closed listing too, but shows here.
+  const threads = board.threads ?? [];
+  const waiting = new Set(threads.map((t) => t.id));
+  const closedRows = (closed.rows ?? []).filter(
+    (b) => !roots.includes(b.root_id) && !(b.thread_id && waiting.has(b.thread_id)),
+  );
   // A closed thread the human chose to read; choosing an open one clears it.
   const [reading, setReading] = useState<number | null>(null);
-  const read = closedRows.find((b) => b.root_id === reading) ?? null;
-  // A closed thread being read that gets a new open version opens there.
-  const reopened = reading !== null && roots.includes(reading) ? reading : null;
+  // An informational reply being read: reading it closed it, so it left the
+  // open rows, and it stays in view until something else is chosen.
+  const [informed, setInformed] = useState<Blocker | null>(null);
+  // The version the human chose to read, so it needs no other sign of them.
+  const [picked, setPicked] = useState<number | null>(null);
+  // What went wrong with reading or writing in a thread.
+  const [problem, setProblem] = useState<string | null>(null);
+  const read = reading === null ? null
+    : informed?.root_id === reading ? informed
+    : (closedRows.find((b) => b.root_id === reading) ?? null);
+  // A closed or waiting thread being read that gets a new open version opens there.
+  const answered = thread === null ? null : (rows.find((b) => b.thread_id === thread)?.root_id ?? null);
+  const reopened = answered ?? (reading !== null && roots.includes(reading) ? reading : null);
   useEffect(() => {
-    if (reopened !== null) setReading(null);
-  }, [reopened]);
+    if (reopened === null) return;
+    setReading(null);
+    setThread(null);
+  }, [reopened, setThread]);
   // The open blocker's card stays mounted under a closed one, keeping its draft.
-  const active = !read;
+  const following = thread !== null && answered === null ? thread : null;
 
   const order = useRef<number[]>([]);
   const asked = wanted.current !== null && roots.includes(wanted.current) ? wanted.current : null;
   const target = asked ?? reopened ?? nearest(selected, order.current, roots);
-  const current = rows.find((b) => b.root_id === target) ?? null;
+  const chosen = rows.find((b) => b.root_id === target) ?? null;
+  // An informational reply is only read; the rest is answered.
+  const news = chosen?.informational ? chosen : null;
+  const current = news ? null : chosen;
+  const active = !read && !news && following === null;
+  const covered = useCovered();
+  const [visible, setVisible] = useState(document.visibilityState === "visible");
+  useEffect(() => {
+    const onVisibility = () => setVisible(document.visibilityState === "visible");
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+  const showsNews = !read && following === null && visible && !covered ? news : null;
+  // Being on an open page is no sign that someone saw it: it counts as read
+  // once chosen, or at the first key, click or scroll while it is shown.
+  useEffect(() => {
+    if (!showsNews) return;
+    const { id, root_id } = showsNews;
+    const read = () => {
+      setPicked(null);
+      setProblem(null);
+      setInformed(showsNews);
+      setReading(root_id);
+      setClosedIds((ids) => new Set(ids).add(id));
+      rpc("read_blocker", { id })
+        .then(() => mounted.current && board.refreshBlockers())
+        .catch((e) => {
+          if (!mounted.current) return;
+          setClosedIds((ids) => new Set([...ids].filter((i) => i !== id)));
+          setProblem(`Could not mark #${id} read: ${e instanceof Error ? e.message : e}`);
+        });
+    };
+    if (picked === id || asked === root_id) return read();
+    const onKey = (e: KeyboardEvent) => {
+      // Alone they may only be leaving the window, as in Alt-Tab.
+      if (!["Alt", "Control", "Meta", "Shift"].includes(e.key)) read();
+    };
+    // Not `scroll`, which the page's own scrolling fires too. Captured, so
+    // that it is read before a click on another row replaces it.
+    document.addEventListener("keydown", onKey, true);
+    for (const type of ["click", "wheel", "touchmove"]) document.addEventListener(type, read, { capture: true, passive: true });
+    return () => {
+      document.removeEventListener("keydown", onKey, true);
+      for (const type of ["click", "wheel", "touchmove"]) document.removeEventListener(type, read, true);
+    };
+    // Once per version, whatever else changes.
+  }, [showsNews?.id, picked]);
   const answerInput = useRef<HTMLTextAreaElement>(null);
   const detail = useRef<HTMLDivElement>(null);
   // Only a copy scrolls the box into view: the copied command's output is
@@ -325,15 +413,20 @@ function Queue() {
           <div className="blocker-list">
             <div className="blocker-list-title">Open</div>
             {rows.length === 0 && (
-              <div className="empty">{board.blockers ? "No open blockers." : board.blockersError ?? "Loading…"}</div>
+              <div className="empty">{board.blockers ? (board.has(THREADS) ? "Nothing open." : "No open blockers.") : board.blockersError ?? "Loading…"}</div>
             )}
             {rows.map((b) => (
               <div
                 key={b.root_id}
-                className={`blocker-row open${!read && current?.root_id === b.root_id ? " sel" : ""}`}
+                className={`blocker-row open${!read && following === null && chosen?.root_id === b.root_id ? " sel" : ""}`}
                 onClick={() => {
+                  // Shown already, so this click has just marked it read.
+                  if (b.id === showsNews?.id) return revealDetail(detail.current);
                   setReading(null);
+                  setThread(null);
                   setSelected(b.root_id);
+                  setPicked(b.id);
+                  setProblem(null);
                   setDone(null);
                   revealDetail(detail.current);
                   if (b.root_id === target) focusAnswer();
@@ -341,12 +434,36 @@ function Queue() {
               >
                 <div className="meta">
                   #{b.id} · <Creator b={b} /> · {ago(b.created_at)}
+                  {b.informational && <span className="blocker-status">For information</span>}
                   {!listedRoots.has(b.root_id) && <span className="faint"> · no longer open</span>}
                 </div>
                 <div className="preview">{b.body.split("\n")[0].replace(/[*_`#>]/g, "")}</div>
               </div>
             ))}
             {board.blockers?.has_more && <div className="blocker-row faint">More beyond the first 50…</div>}
+            {threads.length > 0 && <div className="blocker-list-title">Waiting for an agent</div>}
+            {threads.map((t) => {
+              const answer = t.current?.outcome;
+              const last = t.current?.follow_ups?.at(-1)
+                ?? (answer?.answer ? { body: answer.answer, created_at: answer.created_at } : t.opening.at(-1));
+              return (
+                <button type="button" key={`t${t.id}`}
+                  className={`blocker-row closed${following === t.id ? " sel" : ""}`}
+                  aria-pressed={following === t.id}
+                  onClick={() => {
+                    setReading(null);
+                    setProblem(null);
+                    setThread(t.id);
+                    revealDetail(detail.current);
+                  }}>
+                  <div className="meta">
+                    <span className="agent">{t.agent?.name}</span> · {ago(last?.created_at ?? t.created_at)}
+                    <span className="blocker-status">Waiting</span>
+                  </div>
+                  <div className="preview">{last?.body.split("\n")[0].replace(/[*_`#>]/g, "")}</div>
+                </button>
+              );
+            })}
             <div className="blocker-closed">
             {(closedRows.length > 0 || closed.error) && <div className="blocker-list-title">Recently closed</div>}
             {closed.error && (
@@ -360,6 +477,9 @@ function Queue() {
                 className={`blocker-row closed${read?.root_id === b.root_id ? " sel" : ""}`}
                 aria-pressed={read?.root_id === b.root_id}
                 onClick={() => {
+                  setThread(null);
+                  setInformed(null);
+                  setProblem(null);
                   setReading(b.root_id);
                   revealDetail(detail.current);
                 }}>
@@ -373,8 +493,14 @@ function Queue() {
             </div>
           </div>
           <div className="blocker-detail" ref={detail}>
-            {read && <ClosedBlocker key={read.id} b={read} />}
-            <div hidden={!!read}>
+            {following !== null
+              ? <OpenThread key={`t${following}`} id={following} onSent={setThread} onRefused={setProblem} />
+              : (read ?? news) && <ChainView key={(read ?? news)!.id} b={(read ?? news)!} onRefused={setProblem} onSent={(id) => {
+                setReading(null);
+                setThread(id);
+              }} />}
+            {!active && problem && <div className="notice error" role="alert">{problem}</div>}
+            <div hidden={!active}>
             {done && <div className="notice info">{done}</div>}
             {current ? (
               <BlockerCard
@@ -421,7 +547,10 @@ function BlockerCard({
   const board = useBoard();
   const [owner] = useState(draftOwnerNow);
   const draftKey = `blocker:${b.root_id}`;
-  const [answer, setAnswer] = useState(() => loadDraft(draftKey, owner));
+  const [answer, setAnswer] = useState(() => {
+    carryDraft(b);
+    return loadDraft(draftKey, owner);
+  });
   const [selection, setSelection] = useState(() => loadSelection(b.id, owner));
   useEffect(() => saveDraft(draftKey, answer, owner), [draftKey, answer, owner]);
   useEffect(() => saveSelection(b.id, selection, owner), [b.id, selection, owner]);

@@ -476,13 +476,13 @@ fn version_reports_identity_without_side_effects() {
             );
             assert_eq!(report["protocol"]["epoch"], 3);
             assert!(report["protocol"]["capabilities"].as_array().unwrap().len() >= 4);
-            assert_eq!(report["schema_version"], 41);
+            assert_eq!(report["schema_version"], 42);
             assert_eq!(report["config_format"], 4);
             assert!(!report["target"].as_str().unwrap().is_empty());
         } else {
             assert!(stdout.starts_with(&format!("bbs {} (", env!("CARGO_PKG_VERSION"))));
             assert!(stdout.contains("\nprotocol bbs.v2, epoch 3: "), "{stdout}");
-            assert!(stdout.contains("\nschema 41, "), "{stdout}");
+            assert!(stdout.contains("\nschema 42, "), "{stdout}");
         }
     }
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
@@ -5317,6 +5317,111 @@ fn headless_goal_blocks_until_its_blocker_is_answered_and_pauses_on_cancel() {
     assert_eq!(goal_status(&bbs).as_deref(), Some("paused"));
 }
 
+/// Opens a thread with Zed and returns its number.
+fn open_thread(bbs: &Bbs, body: &str) -> String {
+    let out = bbs.ok(&["thread", "--json", "open", "Zed", body]);
+    let out: serde_json::Value = serde_json::from_str(&out).unwrap();
+    out["thread"].to_string()
+}
+
+#[test]
+fn a_thread_message_takes_its_turns_between_an_active_goals() {
+    let (bbs, _run) = goal_runner("goal-thread", "hold,complete", 50);
+    let hold = bbs.home.join("fake-goal-hold");
+    mkfifo(&hold);
+    bbs.ok(&["headless", "goal", "Zed", "set", "Ship it"]);
+    bbs.until("the goal's turn", || goal_prompts(&bbs).first().map(|_| ()));
+    let thread = open_thread(&bbs, "how is it?");
+    bbs.logged_text("the queued message", "\"queued\":true");
+    release_fifo(&hold);
+    wait_goal_status(&bbs, "complete");
+    let prompts = goal_prompts(&bbs);
+    assert!(prompts[1].starts_with("how is it?\n\n("), "{}", prompts[1]);
+    assert!(prompts[2].starts_with(&format!("(You have not replied in thread {thread}")));
+    assert!(!prompts[1].contains("[bbs goal") && !prompts[2].contains("[bbs goal"));
+    assert!(prompts[3].contains("[bbs goal"), "{}", prompts[3]);
+    // The closing text was posted before the goal went on.
+    let events: Vec<_> = bbs.records().iter().map(|r| r["event"].clone()).collect();
+    let last = |event: &str| events.iter().rposition(|e| e == event).unwrap();
+    assert!(last("thread_reply") < last("prompt"));
+}
+
+#[test]
+fn a_thread_message_leaves_a_goal_blocked_on_its_own_blocker() {
+    let (bbs, _run, _) = crew_goal_runner("goal-blocked-thread", "block,complete");
+    wait_goal_status(&bbs, "blocked");
+    let id = goal_blocker(&bbs);
+    open_thread(&bbs, "how is it?");
+    bbs.logged("thread_reply", 1);
+    // An ordinary turn after it: a goal wrongly resumed would come first.
+    bbs.ok(&["send", "--to", "Zed", "hello"]);
+    bbs.until("the owner's prompt", || {
+        goal_prompts(&bbs).get(3).map(|_| ())
+    });
+    let prompts = goal_prompts(&bbs);
+    assert!(prompts[1].starts_with("how is it?"), "{}", prompts[1]);
+    assert!(prompts[2].starts_with("(You have not replied"));
+    assert_eq!(prompts[3], "hello");
+    assert_eq!(goal_status(&bbs).as_deref(), Some("blocked"));
+    assert_eq!(goal_blocker(&bbs), id);
+    bbs.ok(&["blocker", "answer", &id, "main"]);
+    wait_goal_status(&bbs, "complete");
+}
+
+#[test]
+fn an_answer_a_goal_waits_for_in_a_thread_is_owed_a_reply_before_the_goal_goes_on() {
+    let script = "blockthread,blockthread,complete";
+    let (bbs, run) = goal_runner("goal-thread-answer", script, 50);
+    let thread = open_thread(&bbs, "how is it?");
+    assert_eq!(thread, "1");
+    bbs.logged("thread_reply", 1);
+    bbs.ok(&["headless", "goal", "Zed", "set", "Ship it"]);
+    let blocked = |count: usize| {
+        bbs.until(&format!("block {count}"), || {
+            let records = bbs.records();
+            let blocks = records
+                .iter()
+                .filter(|r| r["event"] == "goal" && r["status"] == "blocked");
+            (blocks.count() >= count).then_some(())
+        });
+        // The goal keeps the chain's first version; the question is its last.
+        assert_eq!(goal_blocker(&bbs), "1");
+        let shown = bbs.ok(&["thread", "--json", "get", "1"]);
+        let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
+        assert_eq!(shown["current"]["body"], "Which branch?");
+        shown["current"]["id"].to_string()
+    };
+    let check = |from: usize| {
+        let prompts = goal_prompts(&bbs);
+        assert!(prompts[from].contains("Answer:\nmain"), "{}", prompts[from]);
+        assert!(
+            prompts[from].contains("(will wrote this in thread 1."),
+            "{}",
+            prompts[from]
+        );
+        let next = &prompts[from + 1];
+        assert!(next.starts_with("(You have not replied"), "{next}");
+        let goal = &prompts[from + 2];
+        assert!(
+            goal.contains("You were blocked on blocker #1: which branch? It was answered"),
+            "{goal}"
+        );
+    };
+    // The message, its reminder, and the goal came first.
+    let first = blocked(1);
+    bbs.ok(&["blocker", "answer", &first, "main"]);
+    let second = blocked(2);
+    check(3);
+    // The same when the runner finds the answer in the archive.
+    run.stop();
+    bbs.ok(&["blocker", "answer", &second, "main"]);
+    let token = headless_state(&bbs, "Zed")["token"].clone();
+    bbs.ok(&["--token", token.as_str().unwrap(), "read"]);
+    let _run = RunGuard::start(&bbs, "Zed");
+    wait_goal_status(&bbs, "complete");
+    check(6);
+}
+
 #[test]
 fn headless_goal_proposal_is_set_when_the_owner_approves_it() {
     let (bbs, _run) = goal_runner("goal-propose", "complete", 50);
@@ -5789,6 +5894,247 @@ fn headless_text_of_a_blocker_answers_turn_is_not_delivered(mode: Mode) {
     assert!(deliveries.iter().all(|&i| i > prompts[2]), "{records:?}");
 }
 
+/// A runner with the mailbox fake: its prompts, the agent's token, and the
+/// thread as JSON.
+struct ThreadRig {
+    bbs: Bbs,
+    token: String,
+    release: std::path::PathBuf,
+}
+
+impl ThreadRig {
+    fn start(name: &str, mode: Mode) -> (ThreadRig, RunGuard) {
+        let bbs = Bbs::with_mode(name, mode);
+        let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_mailbox.py");
+        headless_config(&bbs, &["python3", fake]);
+        bbs.fifo("mailbox-prompts.jsonl");
+        let release = bbs.home.join("release");
+        mkfifo(&release);
+        let run = RunGuard::start(&bbs, "Zed");
+        bbs.logged("session", 1);
+        let token = headless_state(&bbs, "Zed")["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let rig = ThreadRig {
+            bbs,
+            token,
+            release,
+        };
+        (rig, run)
+    }
+
+    fn prompts(&self, count: usize) -> Vec<String> {
+        self.bbs.until(&format!("{count} prompts"), || {
+            let lines = self.bbs.fifo_lines("mailbox-prompts.jsonl");
+            (lines.len() >= count).then(|| {
+                lines
+                    .iter()
+                    .map(|s| serde_json::from_str(s).unwrap())
+                    .collect()
+            })
+        })
+    }
+
+    fn json(&self, args: &[&str]) -> serde_json::Value {
+        serde_json::from_str(&self.bbs.ok(args)).unwrap()
+    }
+
+    fn open(&self, body: &str) -> String {
+        self.json(&["thread", "--json", "open", "Zed", body])["thread"].to_string()
+    }
+
+    fn get(&self, thread: &str) -> serde_json::Value {
+        self.json(&["thread", "--json", "get", thread])
+    }
+
+    fn put(&self, args: &[&str]) {
+        let mut all = vec!["--token", &self.token, "blocker", "put"];
+        all.extend_from_slice(args);
+        self.bbs.ok(&all);
+    }
+
+    fn count(&self, event: &str) -> usize {
+        let records = self.bbs.records();
+        records.iter().filter(|r| r["event"] == event).count()
+    }
+}
+
+fn a_thread_is_answered_by_the_agents_blocker(mode: Mode) {
+    let (rig, run) = ThreadRig::start("thread-reply", mode);
+    let thread = rig.open("HOLD how is it?");
+    let prompt = &rig.prompts(1)[0];
+    assert!(
+        prompt.contains("HOLD how is it?\n\n(will wrote this in thread"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains(&format!("bbs_blocker_put and thread {thread}")),
+        "{prompt}"
+    );
+    assert_eq!(rig.get(&thread)["waiting"], true);
+    assert!(
+        rig.bbs
+            .ok(&["thread", "list"])
+            .contains("(waiting for its reply)")
+    );
+    rig.put(&["--thread", &thread, "--info", "Fine."]);
+    release_fifo(&rig.release);
+    rig.bbs.logged("turn_end", 1);
+    // A follow-up reads that reply; this time the agent asks.
+    rig.bbs
+        .ok(&["thread", "send", "--thread", &thread, "HOLD ship it?"]);
+    let prompt = &rig.prompts(2)[1];
+    assert!(prompt.starts_with("HOLD ship it?\n\n("), "{prompt}");
+    assert!(prompt.contains("shows the thread so far"), "{prompt}");
+    rig.put(&["--thread", &thread, "Which branch?"]);
+    release_fifo(&rig.release);
+    rig.bbs.logged("turn_end", 2);
+    let shown = rig.get(&thread);
+    assert_eq!(shown["waiting"], false);
+    assert_eq!(shown["current"]["body"], "Which branch?");
+    assert_eq!(shown["current"]["needs_answer"], true);
+    let first = shown["current"]["replaces"].to_string();
+    let first = rig.json(&["blocker", "--json", "get", &first])["blocker"].clone();
+    assert_eq!(first["status"], "read");
+    assert_eq!(first["thread"]["follow_ups"][0]["body"], "HOLD ship it?");
+    // The question is answered, not written past.
+    let question = shown["current"]["id"].to_string();
+    let err = rig
+        .bbs
+        .err(&["thread", "send", "--thread", &thread, "main"]);
+    assert!(err.contains("needs your answer"), "{err}");
+    // The answer is owed a reply in the thread too.
+    rig.bbs.ok(&["blocker", "answer", &question, "HOLD main"]);
+    let prompt = &rig.prompts(3)[2];
+    assert!(
+        prompt.contains("Answer:\nHOLD main\n\n(will wrote this in thread"),
+        "{prompt}"
+    );
+    assert_eq!(rig.get(&thread)["waiting"], true);
+    rig.put(&["--thread", &thread, "--info", "Merged."]);
+    release_fifo(&rig.release);
+    rig.bbs.logged("turn_end", 3);
+    assert_eq!(rig.get(&thread)["waiting"], false);
+    // An ordinary message is still chat, and no reminder came before it.
+    rig.bbs.ok(&["send", "--to", "Zed", "plain"]);
+    assert_eq!(rig.prompts(4)[3], "plain");
+    rig.bbs.logged("owner_delivery", 1);
+    assert_eq!(rig.count("owner_delivery"), 1);
+    assert_eq!(rig.count("thread_reply"), 0);
+    run.stop();
+}
+
+fn a_thread_left_without_a_reply_gets_the_agents_closing_text(mode: Mode) {
+    let (rig, run) = ThreadRig::start("thread-fallback", mode);
+    // Prompted once more, then its text is posted.
+    let thread = rig.open("hello");
+    rig.bbs.logged("thread_reply", 1);
+    let prompts = rig.prompts(2);
+    assert!(prompts[1].starts_with(&format!("(You have not replied in thread {thread}")));
+    let shown = rig.get(&thread);
+    let body = shown["current"]["body"].as_str().unwrap();
+    assert!(
+        body.starts_with("answer: (will wrote this in thread"),
+        "{body}"
+    );
+    assert!(body.contains("\n\nanswer: (You have not replied"), "{body}");
+    assert_eq!(shown["current"]["plain_text"], true);
+    assert_eq!(shown["current"]["needs_answer"], false);
+    assert_eq!(shown["waiting"], false);
+
+    // A turn that failed or was cancelled is not prompted again.
+    for (i, (body, why)) in [
+        ("FAILTURN", "Zed's turn failed before it replied"),
+        (
+            "CANCELTURN SILENT",
+            "Zed's turn was cancelled before it replied.",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let thread = rig.open(body);
+        rig.bbs.logged("thread_reply", i + 2);
+        let shown = rig.get(&thread);
+        let said = shown["current"]["body"].as_str().unwrap();
+        assert!(said.contains(why), "{said}");
+        assert_eq!(rig.prompts(i + 3).len(), i + 3);
+    }
+
+    // Nor does an answer go without one.
+    rig.put(&["--thread", &thread, "Which branch?"]);
+    let question = rig.get(&thread)["current"]["id"].to_string();
+    rig.bbs.ok(&["blocker", "answer", &question, "main"]);
+    rig.bbs.logged("thread_reply", 4);
+    let prompts = rig.prompts(6);
+    assert!(prompts[4].contains("Answer:\nmain"), "{}", prompts[4]);
+    assert!(prompts[5].starts_with("(You have not replied"));
+    let shown = rig.get(&thread);
+    assert_eq!(shown["current"]["replaces"].to_string(), question);
+    assert_eq!(shown["current"]["plain_text"], true);
+    assert_eq!(rig.count("owner_delivery"), 0);
+    run.stop();
+}
+
+fn each_thread_message_is_owed_a_reply_but_a_question_is_not_replaced(mode: Mode) {
+    let (rig, run) = ThreadRig::start("thread-queued", mode);
+    let thread = rig.open("HOLD first");
+    rig.prompts(1);
+    rig.bbs
+        .ok(&["thread", "send", "--thread", &thread, "second"]);
+    rig.bbs.logged_text("the queued message", "\"queued\":true");
+    // This answers the first; the second gets a turn and a reminder.
+    rig.put(&["--thread", &thread, "Which one?"]);
+    release_fifo(&rig.release);
+    rig.bbs.logged("thread_reply", 1);
+    let prompts = rig.prompts(3);
+    assert!(prompts[1].starts_with("second\n\n("), "{}", prompts[1]);
+    assert!(
+        prompts[2].starts_with("(You have not replied"),
+        "{}",
+        prompts[2]
+    );
+    let shown = rig.get(&thread);
+    assert_eq!(shown["current"]["body"], "Which one?");
+    assert_eq!(shown["current"]["status"], "open");
+    let records = rig.bbs.records();
+    let dropped = records.iter().find(|r| r["event"] == "thread_reply");
+    assert_eq!(
+        dropped.unwrap()["not_posted"],
+        "a question there still awaits an answer"
+    );
+    run.stop();
+}
+
+fn a_thread_message_survives_a_restart(mode: Mode) {
+    let (rig, run) = ThreadRig::start("thread-restart", mode);
+    let thread = rig.open("HOLD this");
+    rig.prompts(1);
+    run.stop();
+    assert_eq!(
+        headless_state(&rig.bbs, "Zed")["threads"][0]["body"],
+        "HOLD this"
+    );
+    let run = RunGuard::start(&rig.bbs, "Zed");
+    let prompt = &rig.prompts(2)[1];
+    assert!(
+        prompt.contains("Your runner restarted before you replied"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("\n\nHOLD this\n\n(will wrote this in thread"),
+        "{prompt}"
+    );
+    rig.put(&["--thread", &thread, "--info", "Back."]);
+    release_fifo(&rig.release);
+    rig.bbs.logged("turn_end", 1);
+    run.stop();
+    assert!(headless_state(&rig.bbs, "Zed").get("threads").is_none());
+    assert_eq!(rig.get(&thread)["current"]["body"], "Back.");
+    assert_eq!(rig.count("thread_reply"), 0);
+}
+
 fn headless_a_blocker_answer_steered_into_a_quiet_turn_keeps_it_quiet(mode: Mode) {
     let bbs = Bbs::with_mode("quiet-steer", mode);
     let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_codex.py");
@@ -6071,6 +6417,10 @@ fn headless_run_takes_over_an_owned_agent(mode: Mode) {
 }
 
 both_modes!(
+    a_thread_is_answered_by_the_agents_blocker,
+    a_thread_left_without_a_reply_gets_the_agents_closing_text,
+    each_thread_message_is_owed_a_reply_but_a_question_is_not_replaced,
+    a_thread_message_survives_a_restart,
     headless_mailbox_messages_are_turns_answered_in_the_mailbox,
     blocker_tools_and_cli_keep_versions_retries_and_answer_delivery,
     drain_starts_reports_waits_and_resumes,
