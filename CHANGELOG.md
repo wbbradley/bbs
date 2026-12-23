@@ -28,6 +28,12 @@ under the new package version and its publication date.
 - Web: opening an agent's conversation marks all its unread mail to you read,
   including mail that only cc'd you or is older than the messages shown.
 - Web: a Hub group's copy names its author, as `AUTHOR via GROUP`.
+- Members of a Hub group on this board get each other's posts (#319). Import
+  refused every group copy of a message sent from here; it now takes one that
+  repeats the stored message exactly (sender, group, body, content type, cc
+  and thread) and still refuses any other. It shows as `scout via
+  id:ops@hub`, and a reply goes to that agent or human here. A member who was
+  also cc'd gets the copy already read.
 
 ## 0.57.2 - 2026-12-23
 

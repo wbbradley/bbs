@@ -963,8 +963,8 @@ async fn imports_reach_the_inbox_with_the_foreign_sender_shown() {
         &adapter.offer("h3", bad.encode_to_vec()).await,
         "invalid_message",
     );
-    // An original sender outside the original's namespace, or one of ours,
-    // is malformed.
+    // An original sender outside the original's namespace is malformed, and
+    // so is a message of ours that was never sent.
     let mut elsewhere = copy.clone();
     elsewhere.id.as_mut().unwrap().message_id = "c3".into();
     elsewhere.group_copy.as_mut().unwrap().original_sender = address("acme", "carol");
@@ -6409,4 +6409,291 @@ async fn reply_all_from_a_cc_is_a_checked_thread_follow_up() {
         0,
         "nothing was sent"
     );
+}
+
+// ---- group copies of messages sent here ------------------------------------
+
+/// The copy a group on `hub` makes of `o` for `to`, as message `id`.
+fn copy_of(o: &mp::Message, id: &str, to: &str) -> mp::Message {
+    mp::Message {
+        sender: o.recipient.clone(),
+        content_type: o.content_type.clone(),
+        body: o.body.clone(),
+        thread: o.thread.clone(),
+        group_copy: Some(mp::GroupCopy {
+            original: o.id.clone(),
+            original_sender: o.sender.clone(),
+            original_cc: o.cc.clone(),
+        }),
+        ..message(id, "x", to, "")
+    }
+}
+
+/// Answer the directory query a threaded post to `ops@hub` makes.
+async fn ops_takes_threads(adapter: &mut Adapter) {
+    let q = directory_query(adapter).await;
+    let In::RemoteDirectoryResult(mut r) = crew_directory(q) else {
+        unreachable!()
+    };
+    let d = &mut r.entities[0];
+    d.entity.as_mut().unwrap().entity_id = "ops".into();
+    d.addresses[0].address = address("hub", "ops");
+    adapter.send(In::RemoteDirectoryResult(r)).await;
+}
+
+/// Another home can't put words in a native entity's mouth: a copy naming a
+/// message of this board's is refused, with one detail, unless every part it
+/// claims is as sent.
+#[tokio::test]
+async fn a_copy_of_our_own_message_is_taken_only_as_sent() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    rig.agent_named("conchita");
+    let mut adapter = rig.connect_cc().await;
+    let srv = server(&rig);
+    let post = tokio::spawn(async move {
+        srv.hub_group_post(will(proto::HubGroupPostRequest {
+            group: Some(ops_ref()),
+            sender: "scout".into(),
+            body: "the build is green".into(),
+            thread_root: "hub:r1".into(),
+            cc: vec!["id:ada@hub".into(), "id:bob@hub".into()],
+            ..Default::default()
+        }))
+        .await
+    });
+    ops_takes_threads(&mut adapter).await;
+    post.await.unwrap().unwrap();
+    let (_, sent) = adapter.outgoing().await;
+    // Mail scout sent someone else, and mail between natives.
+    rig.send("id:ada@hub", "just for ada").unwrap();
+    let (_, private) = adapter.outgoing().await;
+    let native = rig.send("will", "just for will").unwrap().id.unwrap();
+    let native = db::cc::common(&rig.conn(), native).unwrap().unwrap();
+
+    type Forge = fn(&mut mp::Message);
+    let forgeries: [(&str, Forge); 12] = [
+        ("body", |m| m.body = b"the build is red".to_vec()),
+        ("sender", |m| {
+            m.group_copy.as_mut().unwrap().original_sender = address("bbs", "will")
+        }),
+        ("unknown sender", |m| {
+            m.group_copy.as_mut().unwrap().original_sender = address("bbs", "nobody")
+        }),
+        ("run", |m| {
+            m.group_copy.as_mut().unwrap().original_sender =
+                Some(address_run("bbs", "will/scout", "r1"))
+        }),
+        ("group", |m| {
+            m.sender = address("hub", "team");
+            m.thread.as_mut().unwrap().group = address("hub", "team").unwrap().entity;
+        }),
+        ("message", |m| {
+            m.group_copy.as_mut().unwrap().original = message_ref("bbs", "never-sent")
+        }),
+        ("no cc", |m| {
+            m.group_copy.as_mut().unwrap().original_cc.clear()
+        }),
+        ("cc order", |m| {
+            m.group_copy.as_mut().unwrap().original_cc.reverse()
+        }),
+        ("another cc", |m| {
+            m.group_copy.as_mut().unwrap().original_cc[0] = address("hub", "eve").unwrap()
+        }),
+        ("no thread", |m| m.thread = None),
+        ("another thread", |m| {
+            m.thread.as_mut().unwrap().root = message_ref("hub", "r2")
+        }),
+        ("another home's group", |m| {
+            m.id.as_mut().unwrap().namespace = "lab".into();
+            m.sender = address("lab", "ops");
+            m.thread.as_mut().unwrap().group = address("lab", "ops").unwrap().entity;
+        }),
+    ];
+    let mut details = std::collections::HashSet::new();
+    for (i, (what, forge)) in forgeries.into_iter().enumerate() {
+        let mut m = copy_of(&sent, &format!("f{i}"), "will/conchita");
+        forge(&mut m);
+        let r = adapter.offer(&format!("f{i}"), m.encode_to_vec()).await;
+        assert_eq!(r.reason, "invalid_message", "{what}: {r:?}");
+        details.insert(r.detail);
+    }
+    for (id, o) in [("p1", &private), ("p2", &native)] {
+        // Its words, as if to the group.
+        let mut m = copy_of(o, id, "will/conchita");
+        m.sender = address("hub", "ops");
+        let r = adapter.offer(id, m.encode_to_vec()).await;
+        rejected(&r, "invalid_message");
+        details.insert(r.detail);
+    }
+    assert_eq!(details.len(), 1, "{details:?}");
+    // The poster's own message is not copied back to it.
+    let own = copy_of(&sent, "own", "will/scout");
+    rejected(
+        &adapter.offer("own", own.encode_to_vec()).await,
+        "invalid_message",
+    );
+    assert_eq!(
+        rig.count("SELECT count(*) FROM messages WHERE origin_namespace != 'bbs'"),
+        0
+    );
+
+    // As sent, it is taken, once.
+    let copy = copy_of(&sent, "c1", "will/conchita").encode_to_vec();
+    received(&adapter.offer("h1", copy.clone()).await);
+    let again = adapter.offer("h2", copy).await;
+    assert_eq!(
+        again.disposition,
+        pb::HandoffDisposition::AlreadyKnown as i32
+    );
+}
+
+/// Members here get each other's posts, an agent's and a human's: shown by
+/// native name via the group, and answered natively.
+#[tokio::test]
+async fn members_here_get_each_others_group_posts() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    rig.find_on(true);
+    let conchita = Caller {
+        token: Some(rig.agent_named("conchita")),
+        ..Default::default()
+    };
+    let mut adapter = cc_groups_adapter(&rig).await;
+    let post = |sender: &str, body: &str| {
+        will(proto::HubGroupPostRequest {
+            group: Some(ops_ref()),
+            sender: sender.into(),
+            body: body.into(),
+            ..Default::default()
+        })
+    };
+    server(&rig)
+        .hub_group_post(post("scout", "from the agent"))
+        .await
+        .unwrap();
+    let (_, by_scout) = adapter.outgoing().await;
+    server(&rig)
+        .hub_group_post(post("", "from the human"))
+        .await
+        .unwrap();
+    let (_, by_will) = adapter.outgoing().await;
+    for (id, o, to) in [
+        ("c1", &by_scout, "will"),
+        ("c2", &by_scout, "will/conchita"),
+        ("c3", &by_will, "will/conchita"),
+        ("c4", &by_will, "will/scout"),
+    ] {
+        received(&adapter.offer(id, copy_of(o, id, to).encode_to_vec()).await);
+    }
+    let shown = |mail: &[proto::Message]| -> Vec<(String, String)> {
+        mail.iter()
+            .map(|m| (m.group_copy_sender().unwrap(), m.body.clone()))
+            .collect()
+    };
+    let line = |by: &str, body: &str| (format!("{by} via id:ops@hub"), body.to_string());
+    let hers = service::read(&mut rig.conn(), &conchita, proto::ReadRequest::default())
+        .unwrap()
+        .messages;
+    assert_eq!(
+        shown(&hers),
+        [
+            line("scout", "from the agent"),
+            line("will", "from the human")
+        ]
+    );
+    assert_eq!(
+        hers[0].from_kind(),
+        proto::Kind::Remote,
+        "the group sent it"
+    );
+    let wills = rig.read_will();
+    assert_eq!(shown(&wills), [line("scout", "from the agent")]);
+    assert_eq!(shown(&rig.read()), [line("will", "from the human")]);
+
+    // A reply goes to the author here, answering the original, and leaves
+    // nothing for the Hub.
+    let out = rig.count("SELECT count(*) FROM integration_outbox");
+    for (m, to) in [(&hers[0], "scout"), (&hers[1], "will")] {
+        assert_eq!(reply_as(&rig, &conchita, m.id, "thanks").unwrap().to, to);
+    }
+    assert_eq!(rig.count("SELECT count(*) FROM integration_outbox"), out);
+    let original = by_scout.id.as_ref().unwrap();
+    let answer = &rig.read()[0];
+    assert_eq!(answer.body, "thanks");
+    let answered: i64 = answer.in_reply_to.as_ref().unwrap().parse().unwrap();
+    let row = db::integration::by_origin(&rig.conn(), "bbs", &original.message_id).unwrap();
+    assert_eq!(row.unwrap().0, answered);
+
+    // Reply-all is a follow-up under the original, with its author as cc.
+    let srv = server(&rig);
+    let id = hers[0].id;
+    let token = conchita.token.clone().unwrap();
+    let plan = tokio::spawn(async move {
+        srv.plan_reply(as_who(
+            proto::PlanReplyRequest {
+                message_id: id,
+                all: true,
+                ..Default::default()
+            },
+            "",
+            Some(&token),
+        ))
+        .await
+    });
+    ops_takes_threads(&mut adapter).await;
+    let q = remote_group_query(&mut adapter).await;
+    let mut party = scout_party(true);
+    party.entity = address("bbs", "will/conchita").unwrap().entity;
+    adapter
+        .send(In::RemoteGroupResult(mp::GroupResult {
+            query_id: q.query_id,
+            result: Some(mp::group_result::Result::Info(mp::GroupInfo {
+                group: Some(hub_group("hub", "ops")),
+                parties: vec![party],
+                open_thread_replies: true,
+            })),
+            ..Default::default()
+        }))
+        .await;
+    let r = plan.await.unwrap().unwrap().into_inner();
+    assert_eq!(r.offer, "");
+    assert_eq!(r.to, "ops@hub");
+    assert_eq!(r.thread_root, format!("bbs:{}", original.message_id));
+    assert_eq!(r.cc, ["id:will/scout@bbs"]);
+
+    // Find gives the original, once.
+    let r = find(&mut adapter, find_query(&["agent"])).await;
+    assert_eq!(hit_texts(&r), ["from the agent"]);
+    assert!(r.hits[0].record.as_ref().unwrap().via.is_none());
+}
+
+/// A member here who was cc'd has the original, so the group's copy arrives
+/// read; another member's is unread.
+#[tokio::test]
+async fn a_member_here_who_was_ccd_gets_the_post_unread_once() {
+    let rig = Rig::new().await;
+    rig.publish(true);
+    let conchita = Caller {
+        token: Some(rig.agent_named("conchita")),
+        ..Default::default()
+    };
+    let mut adapter = rig.connect_cc().await;
+    let original = rig.send_cc("id:ops@hub", &["will"], "look").unwrap();
+    let (_, sent) = adapter.outgoing().await;
+    for (id, to) in [("c1", "will"), ("c2", "will/conchita")] {
+        received(
+            &adapter
+                .offer(id, copy_of(&sent, id, to).encode_to_vec())
+                .await,
+        );
+    }
+    let mine = rig.read_will();
+    assert_eq!(mine.iter().map(|m| m.id).collect::<Vec<_>>(), [original]);
+    let hers = service::read(&mut rig.conn(), &conchita, proto::ReadRequest::default())
+        .unwrap()
+        .messages;
+    assert_eq!(hers.len(), 1, "{hers:?}");
+    assert_eq!(hers[0].original_from.as_deref(), Some("scout"));
+    assert_eq!(hers[0].cc, ["will"]);
 }

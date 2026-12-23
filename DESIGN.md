@@ -542,10 +542,17 @@ identical and `message_conflict` otherwise, before any lifecycle or deadline
 check (Hub's order). A namespace bound to another integration is
 `route_not_authorized` before that check, so duplicates are matched only
 within the integration that owns the namespace; the same holds for a group
-copy's original namespace. A new message must be
+copy's original namespace unless it is this installation's. A new message must be
 unexpired, `text/plain; charset=utf-8`, UTF-8 and not blank. A group copy's
-original sender must be in its original's namespace, which must not be this
-installation's. The recipient must be in this installation's namespace, with
+original sender must be in its original's namespace. When that is this
+installation's (a member here posted to a Hub group, and the group copies the
+post to the other members here), the copy must repeat the stored message
+exactly: its original sender with any run, the group it went to, content type,
+body, cc in order and thread (`cc::repeats`). Anything else, a message never
+sent included, is `invalid_message` with one detail, so another home can't put
+words in a native entity's mouth. The copy's original sender is then the native
+address. A copy addressed to its own author is refused too. One to a member
+who was cc'd, and so has the original, is delivered already read. The recipient must be in this installation's namespace, with
 no run, publication on, and an active native human or agent address; any
 other target (unknown, retired, a group, another namespace) gets the same
 `recipient_unknown`, "no such recipient", so the answer reveals nothing, and
@@ -883,10 +890,12 @@ the group, which sent it: `from_name` is the group's `id:ENTITY@NAMESPACE`, of
 kind `remote`, as for any remote sender, so a client that knows nothing of
 copies shows the group, never an unverified name as if it had sent the
 message itself. Reads (inbox, history, feed, search and the wait stream) add
-`original_from`, the original sender's `id:ENTITY@NAMESPACE[#RUN]`, and the
+`original_from`, the original sender's `id:ENTITY@NAMESPACE[#RUN]`, or its name
+for a native one (`scout via id:ops@hub`), and the
 CLI and agents' mail show `ORIGINAL via GROUP` as Hub's client does;
 `reported` is set when the original sender's namespace is not the group's,
-since the reference is then only the group's home's claim. A copy whose
+since the reference is then only the group's home's claim; never for a native
+one, which import checked. A reply to its copy is ordinary native mail. A copy whose
 original sender is the group itself is a notice: `group_notice` is set and
 there is no `original_from`. Filters (`--from`, `--with`) match the group,
 the stored sender, not the original sender. A message that answers another

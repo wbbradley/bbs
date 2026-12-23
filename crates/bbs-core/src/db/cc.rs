@@ -30,7 +30,7 @@ pub fn insert(
 /// How an address is shown, with its entity `e`, address `a` and run `run`:
 /// a native human or agent by name, a group as `@NAME`, anything else as
 /// its exact `id:` reference.
-fn display_sql(e: &str, a: &str, run: &str) -> String {
+pub(super) fn display_sql(e: &str, a: &str, run: &str) -> String {
     format!(
         "coalesce(
            (SELECT coalesce(ag.name, hu.name, '@' || gr.name)

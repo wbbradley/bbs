@@ -214,6 +214,17 @@ describe("a correspondent on another installation", () => {
     expect(api.pending("remote_directory")).toHaveLength(0);
   });
 
+  it("names an author here as this board's, in a group's copy", async () => {
+    api.auto.set("list_agents", () => ({ agents: [mateo], humans: [] }));
+    const copy = (id: number, original_from: string) => (
+      <MessageView m={theirs(id, { original_from })} me="ada" mode={{ kind: "feed" }} />
+    );
+    await page(WITH_REMOTE, <>{copy(1, "Mateo")}{copy(2, "bob")}</>);
+    expect(screen.getByText("Mateo").getAttribute("href")).toBe("/agents/Mateo");
+    expect(screen.getByText("bob").className).toBe("human");
+    expect(document.getElementById("msg-1")!.textContent).toContain(`Mateo via ${BOT}`);
+  });
+
   it("sends you to a group's own page to write to it", async () => {
     await page(WITH_REMOTE);
     await act(async () => itsFeed().push({ messages: [theirs(1)] }, true));

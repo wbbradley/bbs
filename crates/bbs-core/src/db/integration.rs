@@ -510,6 +510,34 @@ pub fn origin_bytes(
         .optional()?)
 }
 
+/// The row and sender's `entity_addresses` row of the message with origin
+/// `(namespace, message_id)`.
+pub fn by_origin(
+    conn: &Connection,
+    namespace: &str,
+    message_id: &str,
+) -> Result<Option<(i64, i64)>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, sender_address_id FROM messages
+             WHERE origin_namespace = ?1 AND origin_message_id = ?2",
+            params![namespace, message_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
+/// Whether `message_id` was delivered to `address` itself, not to one of its
+/// runs.
+pub fn delivered_to(conn: &Connection, message_id: i64, address: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM deliveries
+           WHERE message_id = ?1 AND recipient_address_id = ?2 AND recipient_run_id = '')",
+        params![message_id, address],
+        |r| r.get(0),
+    )?)
+}
+
 /// A message to store, as imported or sent to a remote address.
 pub struct NewMessage<'a> {
     pub origin_namespace: &'a str,
@@ -568,11 +596,18 @@ pub fn insert_encoded(conn: &Connection, m: &NewMessage) -> Result<i64> {
     Ok(conn.last_insert_rowid())
 }
 
-/// Deliver an imported message to its native recipient's inbox.
-pub fn insert_delivery(conn: &Connection, message_id: i64, address: i64) -> Result<()> {
+/// Deliver an imported message to its native recipient's inbox, already read
+/// when `read_at` is set.
+pub fn insert_delivery(
+    conn: &Connection,
+    message_id: i64,
+    address: i64,
+    read_at: Option<&str>,
+) -> Result<()> {
     conn.execute(
-        "INSERT INTO deliveries (message_id, recipient_address_id, direct) VALUES (?1, ?2, 1)",
-        params![message_id, address],
+        "INSERT INTO deliveries (message_id, recipient_address_id, direct, archived_at)
+         VALUES (?1, ?2, 1, ?3)",
+        params![message_id, address, read_at],
     )?;
     Ok(())
 }
@@ -862,7 +897,7 @@ pub fn insert_notice(
         ],
     )?;
     let id = conn.last_insert_rowid();
-    insert_delivery(conn, id, failed.sender_address)?;
+    insert_delivery(conn, id, failed.sender_address, None)?;
     Ok(id)
 }
 

@@ -1126,22 +1126,14 @@ fn import_in(
             format!("the message names no address in {local}"),
         )));
     }
-    if m.group_copy
-        .as_ref()
-        .is_some_and(|c| c.original.as_ref().unwrap().namespace == local)
-    {
-        return Ok(Err(refuse(
-            "invalid_message",
-            format!("a group copy cannot name one of {local}'s entities as its original sender"),
-        )));
-    }
     // A namespace is reached through one integration (see `send_remote`), so
     // the duplicate check below is that integration's. A group copy's
-    // original speaks for its namespace too.
+    // original speaks for its namespace too, unless that is this one.
     let original = m
         .group_copy
         .as_ref()
-        .map(|c| &c.original.as_ref().unwrap().namespace);
+        .map(|c| &c.original.as_ref().unwrap().namespace)
+        .filter(|ns| **ns != local);
     for namespace in std::iter::once(&id.namespace).chain(original) {
         if let Some(bound) = store::namespace_integration(ctx.conn, namespace)?
             && bound != integration
@@ -1183,6 +1175,25 @@ fn import_in(
     };
     if body.trim().is_empty() {
         return Ok(Err(refuse("invalid_message", "the body is empty")));
+    }
+    // This installation knows what its own entities sent, so a copy of such
+    // a message is taken only when it repeats the stored one exactly: another
+    // home can't put words in a native entity's mouth.
+    let mut ours = None;
+    if let Some(original) = m.group_copy.as_ref().and_then(|c| c.original.as_ref())
+        && original.namespace == local
+    {
+        if let Some((row, by)) = store::by_origin(ctx.conn, &local, &original.message_id)?
+            && let Some(stored) = db::cc::common(ctx.conn, row)?
+            && crate::cc::repeats(&stored, &m)
+        {
+            ours = Some((row, by));
+        } else {
+            return Ok(Err(refuse(
+                "invalid_message",
+                format!("the group copy does not repeat a message {local} sent to this group"),
+            )));
+        }
     }
 
     // Each address named here is admitted or refused on its own (D138).
@@ -1262,6 +1273,13 @@ fn import_in(
         }));
     }
 
+    if ours.is_some_and(|(_, by)| admitted.contains(&by)) {
+        return Ok(Err(refuse(
+            "invalid_message",
+            "a group copy cannot go to its original sender",
+        )));
+    }
+
     let sender = m.sender.as_ref().unwrap();
     let from = sender.entity.as_ref().unwrap();
     // A group copy's sender is the group; nothing else says what a sender is.
@@ -1283,25 +1301,25 @@ fn import_in(
             let original = copy.original.as_ref().unwrap();
             let by = copy.original_sender.as_ref().unwrap();
             let by_entity = by.entity.as_ref().unwrap();
-            // Another installation's entity (checked above), possibly unknown
-            // here until now.
-            let e = store::foreign_entity(
-                ctx.conn,
-                &by_entity.namespace,
-                &by_entity.entity_id,
-                "unknown",
-                &ctx.now_s,
-            )?;
-            let address = Some(store::foreign_address(
-                ctx.conn,
-                e,
-                &by.address_id,
-                integration,
-            )?);
+            let address = match ours {
+                Some((_, by)) => by,
+                // Another installation's entity, possibly unknown here until
+                // now.
+                None => {
+                    let e = store::foreign_entity(
+                        ctx.conn,
+                        &by_entity.namespace,
+                        &by_entity.entity_id,
+                        "unknown",
+                        &ctx.now_s,
+                    )?;
+                    store::foreign_address(ctx.conn, e, &by.address_id, integration)?
+                }
+            };
             Some((
                 original.namespace.as_str(),
                 original.message_id.as_str(),
-                address,
+                Some(address),
                 by.run_id.as_deref(),
             ))
         }
@@ -1332,9 +1350,15 @@ fn import_in(
         },
     )?;
     // Ordinary direct deliveries, a cc's included: a cc carrying a thread
-    // is never part of a group thread here (D138 item 4).
+    // is never part of a group thread here (D138 item 4). A member cc'd on a
+    // message sent here has the original already, so its copy arrives read.
     for row in &admitted {
-        store::insert_delivery(ctx.conn, message, *row)?;
+        let has_original = match ours {
+            Some((original, _)) => store::delivered_to(ctx.conn, original, *row)?,
+            None => false,
+        };
+        let read_at = has_original.then_some(ctx.now_s.as_str());
+        store::insert_delivery(ctx.conn, message, *row, read_at)?;
     }
     // Shown cc: the message's own, or a copy's original cc.
     let listed = match &m.group_copy {
