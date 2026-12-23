@@ -44,6 +44,8 @@ mod send_key_tests;
 pub use later::{
     MAX_LATER_PER_AGENT, add_later, delete_later, list_later, move_later, send_later, update_later,
 };
+mod threads;
+pub use threads::{dismiss_thread, get_thread, list_threads, read_blocker, send_thread};
 mod notes;
 pub use notes::{MAX_NOTE_BYTES, list_agent_notes, put_agent_note};
 
@@ -243,6 +245,7 @@ fn message(m: db::MessageView, reader: Option<&str>) -> proto::Message {
         pair_key: m.pair.as_ref().map(|p| p.0.clone()),
         pair_digest: m.pair.map(|p| p.1),
         blocker_id: m.blocker_id,
+        thread_id: m.thread_id,
     }
 }
 
@@ -1749,21 +1752,41 @@ fn send_keyed(
     adapters: Option<&cc::AdapterCc>,
 ) -> Result<proto::SendResponse> {
     validate_request_key(key)?;
-    let hash = send_request_hash(req);
+    let (mut response, replayed) = keyed(ctx, &me, key, &send_request_hash(req), || {
+        send_as(ctx, me.clone(), req, adapters)
+    })?;
+    response.replayed = replayed;
+    Ok(response)
+}
+
+/// Run `write` once per sender and `key`, returning its response, and
+/// whether it is the one kept from an earlier call. `hash` tells whether the
+/// request is the same.
+fn keyed<T: prost::Message + Default>(
+    ctx: &Ctx,
+    me: &db::Principal,
+    key: &str,
+    hash: &[u8],
+    write: impl FnOnce() -> Result<T>,
+) -> Result<(T, bool)> {
     let cutoff = fmt_time(ctx.now - chrono::Duration::days(SEND_KEY_DAYS));
     db::prune_send_keys(ctx.conn, &cutoff)?;
-    if let Some((stored, response)) = db::find_send_key(ctx.conn, &me, key)? {
+    if let Some((stored, response)) = db::find_send_key(ctx.conn, me, key)? {
         if stored != hash {
             bail!("request key {key:?} was used for a different send; use a new key");
         }
-        let mut response = <proto::SendResponse as prost::Message>::decode(&response[..])?;
-        response.replayed = true;
-        return Ok(response);
+        return Ok((T::decode(&response[..])?, true));
     }
-    let response = send_as(ctx, me.clone(), req, adapters)?;
-    let encoded = prost::Message::encode_to_vec(&response);
-    db::insert_send_key(ctx.conn, &me, key, &hash, &encoded, &ctx.now_s)?;
-    Ok(response)
+    let response = write()?;
+    db::insert_send_key(
+        ctx.conn,
+        me,
+        key,
+        hash,
+        &response.encode_to_vec(),
+        &ctx.now_s,
+    )?;
+    Ok((response, false))
 }
 
 fn validate_request_key(key: &str) -> Result<()> {
@@ -3290,7 +3313,9 @@ pub fn agent_summary(
             agents,
             remotes,
             notes_revision: Some(db::notes::max_revision(ctx.conn, me.id)? as u64),
-            blockers_revision: Some(db::blockers::revision(ctx.conn)? as u64),
+            blockers_revision: Some(
+                (db::blockers::revision(ctx.conn)? + db::threads::revision(ctx.conn)?) as u64,
+            ),
             later_revision: Some(db::later::revision(ctx.conn, me.id)? as u64),
         })
     })

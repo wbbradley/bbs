@@ -137,6 +137,21 @@ service Bbs {
   // The creator gets a notice unless it cancelled its own.
   rpc CancelBlocker(CancelBlockerRequest) returns (BlockerMutationResponse);
 
+  // Threads (threads.v1): a human's messages to an agent they own, answered
+  // by versions of one blocker chain instead of in their chat.
+  // Humans only: open a thread, or write in one at any time.
+  rpc SendThread(SendThreadRequest) returns (SendThreadResponse);
+  // The threads whose agent has not replied yet: those of the caller's
+  // agents, or an agent's own.
+  rpc ListThreads(ListThreadsRequest) returns (ListThreadsResponse);
+  rpc GetThread(GetThreadRequest) returns (Thread);
+  // Humans only: stop waiting for a reply. The agent isn't told, and may
+  // still reply.
+  rpc DismissThread(DismissThreadRequest) returns (Thread);
+  // The owner has read an informational version, which closes it. Closed
+  // already: nothing changes.
+  rpc ReadBlocker(ReadBlockerRequest) returns (Blocker);
+
   // Private per-human agent notes; both require agent-notes.v1 and a human
   // caller. Notes never enter mail, Search, tools or agent context.
   rpc ListAgentNotes(ListAgentNotesRequest) returns (ListAgentNotesResponse);
@@ -353,6 +368,8 @@ enum BlockerStatus {
   BLOCKER_ANSWERED = 2;
   BLOCKER_CANCELLED = 3;
   BLOCKER_SUPERSEDED = 4;
+  // An informational version its owner has read (threads.v1).
+  BLOCKER_READ = 5;
 }
 
 message BlockerOutcome {
@@ -425,7 +442,68 @@ message Blocker {
   bool can_cancel = 13;
   BlockerChoices choices = 14;
   BlockerGoal goal = 15;
+  // threads.v1, absent on older servers. For information: it needs no
+  // answer, and its owner reading it closes it.
+  bool informational = 16;
+  // The agent's closing text, posted by its runner because the agent did not
+  // reply in the thread itself.
+  bool plain_text = 17;
+  // The thread this chain replies in, if any.
+  optional int64 thread_id = 18;
+  // What the human wrote in the thread after this version, before the next.
+  repeated ThreadMessage follow_ups = 19;
+  // This is the current version and its thread awaits the agent's reply.
+  bool waiting = 20;
 }
+
+message ThreadMessage {
+  int64 message_id = 1;
+  Principal sender = 2;
+  string body = 3;
+  string created_at = 4;
+}
+
+message Thread {
+  int64 id = 1;
+  Principal agent = 2;
+  string created_at = 3;
+  // What the human wrote before the agent's first reply. A thread that
+  // continues a blocker the agent started has none.
+  repeated ThreadMessage opening = 4;
+  // The agent's latest reply; none before the first. GetBlocker pages back
+  // through the earlier ones, each with the follow-ups after it.
+  Blocker current = 5;
+  // The human wrote last and has not dismissed it.
+  bool waiting = 6;
+}
+
+message SendThreadRequest {
+  // Exactly one: a live agent the caller owns, to open a thread; a thread to
+  // write in; or any version of a blocker whose thread to write in, which
+  // starts one if it has none.
+  optional string agent = 1;
+  optional int64 thread_id = 2;
+  optional int64 blocker_id = 3;
+  string body = 4;
+  // As SendRequest.request_key, and required.
+  string request_key = 5;
+}
+message SendThreadResponse {
+  int64 thread_id = 1;
+  int64 message_id = 2;
+  bool replayed = 3;
+}
+message ListThreadsRequest {
+  optional uint32 limit = 1;     // 1..100, default 100
+  optional int64 after_id = 2;   // exclusive thread cursor
+}
+message ListThreadsResponse {
+  repeated Thread threads = 1;   // oldest first
+  bool has_more = 2;
+}
+message GetThreadRequest { int64 id = 1; }
+message DismissThreadRequest { int64 id = 1; }
+message ReadBlockerRequest { int64 id = 1; }
 
 message ListBlockersRequest {
   // Mutually exclusive agent and mine scopes. None means the whole board.
@@ -501,6 +579,15 @@ message PutBlockerRequest {
   // Agent only, for itself; requires blocker-goals.v1. The server supplies
   // the choices, so choices must be unset.
   BlockerGoal goal = 6;
+  // threads.v1: reply in this thread, which must be the caller's. It follows
+  // the thread's current version, so replaces must be unset. The body may
+  // be up to 8 KiB.
+  optional int64 thread_id = 7;
+  // threads.v1: needs no answer; without choices or a goal.
+  bool informational = 8;
+  // threads.v1, with thread_id and informational: the agent's plain text,
+  // posted by its runner.
+  bool plain_text = 9;
 }
 
 message AnswerBlockerRequest {
@@ -966,6 +1053,8 @@ message Message {
   // the blocker's own record, never from the body. Absent on older servers
   // and other messages.
   optional int64 blocker_id = 27;
+  // threads.v1: the thread its sender wrote this message in.
+  optional int64 thread_id = 28;
 }
 
 message WaitRequest {

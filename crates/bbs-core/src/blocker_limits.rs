@@ -20,6 +20,17 @@ pub fn validate_body(body: &str) -> Result<()> {
     Ok(())
 }
 
+/// A reply in a thread answers a person, so it may be as long as is stored.
+pub fn validate_thread_body(body: &str) -> Result<()> {
+    if body.trim().is_empty() || body.len() > MAX_STORED_BODY_BYTES {
+        bail!(
+            "a reply in a thread must be nonblank and at most 8 KiB ({MAX_STORED_BODY_BYTES} UTF-8 bytes); received {} bytes",
+            body.len()
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

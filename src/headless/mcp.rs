@@ -191,6 +191,12 @@ impl Tools {
                  a new blocker."
             );
         }
+        if current.informational {
+            bail!(
+                "Blocker #{id} is for information, so nothing will answer it: block the goal on \
+                 one that needs an answer."
+            );
+        }
         Ok(current.root_id)
     }
 
@@ -911,8 +917,7 @@ mod search_tests {
                 body: "Which branch?".into(),
                 request_key: key.into(),
                 replaces,
-                choices: None,
-                goal: None,
+                ..Default::default()
             })
             .await
         }

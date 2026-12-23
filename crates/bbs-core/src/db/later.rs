@@ -155,9 +155,9 @@ mod tests {
         )
         .unwrap();
         assert!(add(&conn, will, None, "none", "T").is_err());
-        conn.pragma_update(None, "user_version", 40).unwrap();
+        conn.execute_batch(include_str!("../../migrations/0041_later_unassigned.sql"))
+            .unwrap();
         conn.pragma_update(None, "foreign_keys", true).unwrap();
-        db::migrate(&mut conn).unwrap();
         let (id, _) = add(&conn, will, None, "none", "T").unwrap();
         let rows: Vec<_> = list(&conn, will)
             .unwrap()
