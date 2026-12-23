@@ -268,6 +268,21 @@ interface Post {
   detail: string;
   /** The thread it answers in, or null for a new one. */
   root: string | null;
+  /** The records loaded when it was sent, none of which is it. */
+  known: Set<string>;
+}
+
+/** The posts not among `records` yet. Each record stands for one post. */
+export function notIn(posts: Post[], records: HubHistoryRecord[]): Post[] {
+  const taken = new Set<string>();
+  return posts.filter((p) => {
+    const found = records.find((r) => {
+      const root = r.thread_root_id ? `${r.thread_root_namespace}:${r.thread_root_id}` : null;
+      return r.body === p.body && root === p.root && !p.known.has(idOf(r)) && !taken.has(idOf(r));
+    });
+    if (found) taken.add(idOf(found));
+    return !found;
+  });
 }
 
 interface History {
@@ -286,8 +301,6 @@ export function withNewest(old: History, page: History): History {
 
 const POLL_MS = 2000;
 const POLL_FOR_MS = 30000;
-/** Send states that no longer change. */
-const FINAL = new Set(["received", "rejected"]);
 
 /** A Hub group: members, write grants, a box to post, and history by thread. */
 export function HubGroupPage({ namespace, entity, openNav }: { namespace: string; entity: string } & PageProps) {
@@ -328,7 +341,13 @@ export function HubGroupPage({ namespace, entity, openNav }: { namespace: string
       try {
         const r = await rpc<HubGroupHistoryResponse>("hub_group_history", { group, page_token: token });
         setHistoryNote(outcomeNote(r));
-        setHistory((old) => ({ records: token ? [...old.records, ...r.records] : r.records, token: r.next_page_token }));
+        // An older page follows the records it was asked after; a refresh
+        // may have replaced them meanwhile.
+        setHistory((old) =>
+          token && old.token !== token
+            ? old
+            : { records: token ? [...old.records, ...r.records] : r.records, token: r.next_page_token },
+        );
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
@@ -343,57 +362,59 @@ export function HubGroupPage({ namespace, entity, openNav }: { namespace: string
     void readHistory("");
   }, [readInfo, readHistory]);
 
-  // Posts are read again until each is received or rejected (a sent post
-  // can still be rejected), for a while after the last post.
+  // Posts are read again, for a while after the last one, until each is
+  // rejected or in the group's history, whose record then takes its place.
+  // A home may say received before its history has the post.
   const [tick, setTick] = useState(0);
-  const unsettled = posts.filter((p) => !FINAL.has(p.state)).map((p) => p.id).join(",");
+  const waiting = posts.filter((p) => p.state !== "rejected");
+  const waitingKey = waiting.map((p) => `${p.id} ${p.state}`).join(",");
   useEffect(() => {
-    if (!unsettled || Date.now() - started.current > POLL_FOR_MS) return;
+    if (!waitingKey || Date.now() - started.current > POLL_FOR_MS) return;
     const t = setTimeout(async () => {
+      let now = waiting;
+      const unsettled = waiting.filter((p) => p.state !== "received").map((p) => p.id);
       try {
-        const r = await rpc<{ states: { message_id: number; state: string; detail?: string }[] }>("hub_post_states", {
-          message_ids: unsettled.split(",").map(Number),
-        });
-        setPosts((old) =>
-          old.map((p) => {
-            const now = r.states.find((s) => s.message_id === p.id);
-            return now ? { ...p, state: now.state, detail: now.detail ?? "" } : p;
-          }),
-        );
+        if (unsettled.length > 0) {
+          const r = await rpc<{ states: { message_id: number; state: string; detail?: string }[] }>("hub_post_states", {
+            message_ids: unsettled,
+          });
+          now = waiting.map((p) => {
+            const s = r.states.find((s) => s.message_id === p.id);
+            return s ? { ...p, state: s.state, detail: s.detail ?? "" } : p;
+          });
+        }
+        const received = now.filter((p) => p.state === "received");
+        if (received.length > 0) {
+          const r = await rpc<HubGroupHistoryResponse>("hub_group_history", { group, page_token: "" });
+          if (!outcomeNote(r)) {
+            const missing = new Set(notIn(received, r.records));
+            now = now.filter((p) => p.state !== "received" || missing.has(p));
+            setHistoryNote(null);
+            setHistory((old) => withNewest(old, { records: r.records, token: r.next_page_token }));
+          }
+        }
       } catch {
         // Read again on the next tick.
       }
+      const asked = new Set(waiting.map((p) => p.id));
+      setPosts((old) => old.flatMap((p) => (asked.has(p.id) ? now.filter((n) => n.id === p.id) : [p])));
       setTick((n) => n + 1);
     }, POLL_MS);
     return () => clearTimeout(t);
-  }, [unsettled, tick]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waitingKey, tick, group]);
 
-  // A received post is in the group's history: read its newest page, and
-  // show the record in the post's place.
-  const received = posts.filter((p) => p.state === "received").map((p) => p.id).join(",");
-  useEffect(() => {
-    if (!received) return;
-    const ids = new Set(received.split(",").map(Number));
-    void (async () => {
-      try {
-        const r = await rpc<HubGroupHistoryResponse>("hub_group_history", { group, page_token: "" });
-        if (outcomeNote(r)) return;
-        setHistoryNote(null);
-        setHistory((old) => withNewest(old, { records: r.records, token: r.next_page_token }));
-        setPosts((old) => old.filter((p) => !ids.has(p.id)));
-      } catch {
-        // The post stays, as received.
-      }
-    })();
-  }, [received, group]);
-
-  const posted = (p: Post) => {
+  const posted = (p: Omit<Post, "known">) => {
     started.current = Date.now();
-    setPosts((old) => [...old, p]);
+    setPosts((old) => [...old, { ...p, known: new Set(history.records.map(idOf)) }]);
   };
-  // The reply box goes away, so focus returns to the button that opened it.
+  // The reply box goes away, so focus returns to the button that opened it,
+  // unless another box was opened while this one was sending.
+  const openReply = useRef(replyTo);
+  openReply.current = replyTo;
   const closeReply = (to: ReplyTo) => {
-    setReplyTo((now) => (now?.parent === to.parent ? null : now));
+    if (openReply.current?.parent !== to.parent) return;
+    setReplyTo(null);
     document.getElementById(replyButton(to.parent))?.focus();
   };
 
@@ -579,7 +600,9 @@ function Record({
   onReply: (() => void) | null;
   children?: ReactNode;
 }) {
-  const at = new Date(r.authored_at_unix_micros / 1000).toISOString();
+  // The sender's home sets the time, which may be past what a Date holds.
+  const date = new Date(r.authored_at_unix_micros / 1000);
+  const at = Number.isNaN(date.getTime()) ? null : date.toISOString();
   const local = !!here && r.sender?.namespace === here;
   const cls = notice ? "card" : !local ? "groupmail" : same(r.sender?.entity_id, me) ? "side own" : "side";
   return (
@@ -596,10 +619,10 @@ function Record({
             )}
           </span>
           <span className="when">
-            <span title={fullTime(at)}>{clock(at)}</span>
+            {at && <span title={fullTime(at)}>{clock(at)}</span>}
             {onReply && (
               <>
-                {" · "}
+                {at && " · "}
                 <button id={replyButton(idOf(r))} className="link" onClick={onReply}>
                   Reply
                 </button>
@@ -650,7 +673,7 @@ function PostBox({
   group: HubEntity;
   replyTo: ReplyTo | null;
   placeholder: string;
-  onPosted: (p: Post) => void;
+  onPosted: (p: Omit<Post, "known">) => void;
   onClose: () => void;
 }) {
   const board = useBoardIfAny();

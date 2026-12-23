@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("./api", () => import("./test/fakeApi"));
 
 import * as api from "./test/fakeApi";
-import { byThread, HubGroupPage, HubGroupsSection, Outcome, withNewest } from "./pages/HubGroups";
+import { byThread, HubGroupPage, HubGroupsSection, notIn, Outcome, withNewest } from "./pages/HubGroups";
 
 afterEach(() => {
   cleanup();
@@ -196,6 +196,7 @@ describe("Hub group threads (D133)", () => {
   });
 
   it("replies in a thread with its root and the record answered", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     render(<HubGroupPage namespace="hub" entity="ops" openNav={() => {}} />);
     api.take("hub_group").resolve({ outcome: Outcome.Complete, group: null, parties: [], next_page_token: "", senders: [] });
     api.take("hub_group_history").resolve({
@@ -224,6 +225,16 @@ describe("Hub group threads (D133)", () => {
     expect(document.activeElement?.id).toBe("reply-hub:f1");
     expect(screen.getByText("agreed").closest(".hub-follow-ups")).toBeTruthy();
     expect(screen.getByText("received")).toBeTruthy();
+    // Received, but not in the history yet: it stays, and is looked for again.
+    await act(async () => vi.advanceTimersByTime(2000));
+    api.take("hub_group_history").resolve({
+      outcome: Outcome.Complete,
+      records: [rec("f1", inThread("r1")), rec("n1", { sender: ops }), rec("r1")],
+      next_page_token: "",
+    });
+    await flush();
+    expect(screen.getByText("received")).toBeTruthy();
+    await act(async () => vi.advanceTimersByTime(2000));
     api.take("hub_group_history").resolve({
       outcome: Outcome.Complete,
       records: [rec("f2", { ...inThread("r1"), body: "agreed" }), rec("f1", inThread("r1")), rec("n1", { sender: ops }), rec("r1")],
@@ -353,5 +364,71 @@ describe("Hub group threads (D133)", () => {
     expect([ids(met), met.token]).toEqual([["c", "b", "a"], "older"]);
     const gap = withNewest(old, { records: [rec("e"), rec("d")], token: "t" });
     expect([ids(gap), gap.token]).toEqual([["e", "d"], "t"]);
+  });
+
+  const open = async (records: object[], token = "") => {
+    render(<HubGroupPage namespace="hub" entity="ops" openNav={() => {}} />);
+    api.take("hub_group").resolve({ outcome: Outcome.Complete, group: null, parties: [], next_page_token: "", senders: [] });
+    api.take("hub_group_history").resolve({ outcome: Outcome.Complete, records, next_page_token: token });
+    await flush();
+  };
+  const reply = async (n: number, text: string) => {
+    fireEvent.click(screen.getAllByRole("button", { name: "Reply" })[n]);
+    api.take("hub_group").resolve({ outcome: Outcome.Complete, senders: ["will"], senders_complete: true, parties: [] });
+    await flush();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: text } });
+  };
+
+  it("shows a record whose time no date can hold", async () => {
+    await open([rec("r1", { authored_at_unix_micros: 9.2e18 })]);
+    expect(screen.getByText("body r1")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reply" })).toBeTruthy();
+  });
+
+  it("drops an older page asked for before a refresh replaced the list", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    await open([rec("r1")], "before-r1");
+    await reply(0, "hi");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await flush();
+    api.take("hub_group_post").resolve({ message_id: 1, state: "received" });
+    await flush();
+    fireEvent.click(screen.getByText("Older"));
+    const older = api.take("hub_group_history");
+    expect(older.req.page_token).toBe("before-r1");
+    await act(async () => vi.advanceTimersByTime(2000));
+    api.take("hub_group_history").resolve({ outcome: Outcome.Complete, records: [rec("r9")], next_page_token: "before-r9" });
+    await flush();
+    older.resolve({ outcome: Outcome.Complete, records: [rec("r0")], next_page_token: "" });
+    await flush();
+    expect(screen.getByText("body r9")).toBeTruthy();
+    expect(screen.queryByText("body r0")).toBeNull();
+    fireEvent.click(screen.getByText("Older"));
+    expect(api.take("hub_group_history").req.page_token).toBe("before-r9");
+  });
+
+  it("leaves focus in a reply box opened while another was sending", async () => {
+    await open([rec("r2"), rec("r1")]);
+    await reply(0, "first");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await flush();
+    const post = api.take("hub_group_post");
+    await reply(1, "second");
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    box.focus();
+    post.resolve({ message_id: 1, state: "pending" });
+    await flush();
+    expect(document.activeElement).toBe(box);
+    expect(box.value).toBe("second");
+  });
+
+  it("finds each post once, never in a record loaded before it was sent", () => {
+    const post = (id: number) => ({ id, sender: "will", body: "ok", state: "received", detail: "", root: "hub:r1", known: new Set(["hub:a"]) });
+    const ok = (id: string) => rec(id, { ...inThread("r1"), body: "ok" });
+    const left = (records: ReturnType<typeof rec>[]) => notIn([post(1), post(2)], records).map((p) => p.id);
+    expect(left([ok("a")])).toEqual([1, 2]);
+    expect(left([ok("b"), ok("a")])).toEqual([2]);
+    expect(left([ok("c"), ok("b")])).toEqual([]);
+    expect(left([rec("d", { body: "ok" })])).toEqual([1, 2]);
   });
 });
