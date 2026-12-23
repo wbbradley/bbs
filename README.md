@@ -364,7 +364,11 @@ with unread mail to you, and under "show N" those with mail to you among their
 newest 200 messages. A Hub group's copies come from the group. All of it
 counts in the Agents badge and **Next unread**. A remote sender's page shows
 your own mail with it, both ways, with notices of any that was not delivered;
-you can write to it there, and its mail is marked read as an agent's is. Its
+you can write to it there, and its mail is marked read as an agent's is. A
+group's page links to the Hub group's own page instead, since a post goes to
+all its members. When BBS doesn't know yet whether an address is a group, the
+page asks its home's directory first; if that can't say, writing waits for you
+to choose **Write anyway**. Its
 name in the Feed links there. Needs a server advertising `remote-mail.v1`.
 
 **Later** on an agent's page keeps messages you want to send it once it's free,

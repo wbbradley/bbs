@@ -1128,6 +1128,20 @@ async fn remote_correspondents_are_counted_read_and_marked_per_human() {
     assert!(shown[4].starts_with("Not delivered"), "{shown:?}");
     assert_eq!(with(&zoe, bot, false).unwrap().len(), 2);
 
+    // Copies show the group for what it is; an ordinary sender's kind is
+    // unknown until its home says.
+    let kinds = || -> Vec<String> {
+        service::agent_summary(&mut rig.conn(), &human(), proto::AgentSummaryRequest {})
+            .unwrap()
+            .remotes
+            .into_iter()
+            .map(|r| r.kind)
+            .collect()
+    };
+    assert_eq!(kinds(), ["unknown", "group"]);
+    let err = with(&human(), "id:nobody@hub", false).unwrap_err();
+    assert_eq!(err.to_string(), "there is no mail with id:nobody@hub here");
+
     // Unknown, native and run-qualified names fail plainly.
     for bad in ["id:nobody@hub", "id:zoe@bbs", "id:scott", "id:bob@hub#r9"] {
         with(&human(), bad, false).unwrap_err();
@@ -1137,6 +1151,7 @@ async fn remote_correspondents_are_counted_read_and_marked_per_human() {
     // Marking reads the caller's own mail from that one address. A retired
     // sender in a namespace nothing reaches keeps its mail, still markable.
     observe(&mut adapter, "scott/scottbot", mp::Lifecycle::Retired).await;
+    assert_eq!(kinds(), ["human", "group"]);
     db::integration::unbind_namespace(&rig.conn(), "hub").unwrap();
     assert_eq!(remotes(&human())[0], row(bot, "scott/scottbot", 2));
     assert_eq!(mark(&human(), bot).unwrap(), 2);

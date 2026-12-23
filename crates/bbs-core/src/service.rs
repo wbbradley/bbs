@@ -2262,12 +2262,14 @@ fn remote_address(conn: &Connection, name: &str) -> Result<i64> {
     if name.contains('#') {
         bail!("{name}: leave out #RUN; an address covers the mail of all its runs");
     }
-    db::remote_address_named(conn, name)?.with_context(|| {
-        format!(
-            "no mail with {name}: expected another installation's id:ENTITY@NAMESPACE; \
-             agents and humans here go by name"
-        )
-    })
+    if let Some(address) = db::remote_address_named(conn, name)? {
+        return Ok(address);
+    }
+    let parsed = entity::parse_remote(name.strip_prefix("id:").unwrap_or(name))?;
+    if parsed.address.entity.namespace == db::namespace(conn)? {
+        bail!("{name} is in this installation's namespace; use its name");
+    }
+    bail!("there is no mail with {name} here")
 }
 
 /// Unread mail oldest first, archived as returned; or archived history.
@@ -3278,6 +3280,7 @@ pub fn agent_summary(
             .map(|r| proto::RemoteCorrespondent {
                 address: r.address,
                 display_name: r.display_name,
+                kind: r.kind,
                 unread_messages: r.unread_messages,
                 oldest_unread_message: r.oldest_unread_message,
             })

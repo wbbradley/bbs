@@ -2317,6 +2317,9 @@ pub struct RemoteCorrespondent {
     /// `id:ENTITY@NAMESPACE[:ADDRESS]`, which a send can name.
     pub address: String,
     pub display_name: String,
+    /// `group` once a copy or its integration says so, `unknown` until one
+    /// says anything.
+    pub kind: String,
     pub unread_messages: u32,
     pub oldest_unread_message: Option<String>,
 }
@@ -2336,7 +2339,7 @@ static REMOTE_CORRESPONDENTS: LazyLock<String> = LazyLock::new(|| {
             WHERE d.recipient_address_id = {me} AND d.recipient_run_id = ''
               AND d.archived_at IS NULL AND d.direct = 1
             GROUP BY m.sender_address_id)
-        SELECT {}, e.display_name, coalesce(u.n, 0), u.oldest
+        SELECT {}, e.display_name, coalesce(u.n, 0), u.oldest, e.kind
         FROM entity_addresses a JOIN entities e ON e.id = a.entity_id
         LEFT JOIN unread u ON u.address = a.id
         WHERE NOT EXISTS (SELECT 1 FROM entity_local_bindings b WHERE b.entity_id = a.entity_id)
@@ -2364,6 +2367,7 @@ pub fn remote_correspondents(conn: &Connection, human: i64) -> Result<Vec<Remote
                 display_name: r.get(1)?,
                 unread_messages: r.get(2)?,
                 oldest_unread_message: r.get(3)?,
+                kind: r.get(4)?,
             })
         })?
         .collect::<Result<_, _>>()?)

@@ -4,6 +4,7 @@ import { rpc, useWatch } from "../api";
 import type { PageProps } from "../App";
 import { ActivityView, ToolRun } from "../components/ActivityView";
 import { AnswerDialog } from "../components/AnswerDialog";
+import type { RemoteEntity } from "../components/CcPicker";
 import { Composer, type ComposerHandle } from "../components/Composer";
 import { EffortControl } from "../components/Effort";
 import { GoalDialog, GoalStrip } from "../components/Goal";
@@ -13,14 +14,14 @@ import { LaterDrawer } from "../components/LaterDrawer";
 import { NoteDrawer, type NoteHandle } from "../components/NoteDrawer";
 import { PageHeader } from "../components/PageHeader";
 import { Timeline } from "../components/Timeline";
-import { go, navigate, paths, useSearch } from "../router";
+import { go, Link, navigate, paths, useSearch } from "../router";
 import { isCovered, useCovered } from "../cover";
 import { empty, mergeWindow, type Held } from "../merge";
 import { SeekNote } from "../components/SeekNote";
 import { useMessages } from "../useMessages";
 import { laterFor, useBoard, usePrefs } from "../store";
 import { Control, ContextSource, InputStatus, Kind, type Activity, type SideReport } from "../types";
-import { ago, isRemoteName, remoteAddress, remoteLabel, same } from "../util";
+import { ago, isRemoteName, remoteEntity, remoteLabel, same } from "../util";
 
 const FEED_BACKLOG = 300;
 const ACTIVITY_BACKLOG = 200;
@@ -155,25 +156,29 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
   // reconnected stream has sent what is new.
   const covered = useCovered();
   const reading = visible && following && !covered && !noteOpen && !laterOpen && seekId === null;
-  const markedRead = useRef(0);
+  // What is unread is the server's count, as the sidebar shows, since the
+  // unread mail may be older than the messages held here.
+  const unread = (remote ? correspondent?.unread_messages : info?.unread) ?? 0;
+  const oldestUnread = (remote ? correspondent?.oldest_unread_message : info?.oldestUnread) ?? null;
+  // What was unread when last asked to mark it: asked again only for more
+  // mail, or other mail, or once reading resumes. So a call that fails, or
+  // leaves mail unread, is not repeated by itself.
+  const asked = useRef<{ unread: number; oldest: string | null }>({ unread: 0, oldest: null });
   useEffect(() => {
-    if (!reading || !feedLoaded || feed.state !== "live") return;
-    // `read_at` is the recipient's: whether you have read a cc isn't known
-    // here, so one always asks.
-    const unread = messages.filter(
-      (m) =>
-        !m.to_group &&
-        !m.to_mailbox &&
-        ((!m.read_at && same(m.to_name, me)) || !!m.cc?.some((c) => same(c, me))) &&
-        (remote ? remoteAddress(m.from_name) === agent : same(m.from_name, agent)),
-    );
-    const newest = Math.max(0, ...unread.map((m) => m.id));
-    // Asked again now: an overlay may have opened in this very commit.
-    if (newest > markedRead.current && !isCovered()) {
-      markedRead.current = newest;
-      rpc("mark_read", { from: agent }).catch(() => (markedRead.current = 0));
+    if (!reading || !feedLoaded || feed.state !== "live") {
+      asked.current = { unread: 0, oldest: null };
+      return;
     }
-  }, [reading, feedLoaded, feed.state, messages, me, agent, remote]);
+    const last = asked.current;
+    if (unread === 0 || (unread <= last.unread && oldestUnread === last.oldest)) {
+      last.unread = Math.min(last.unread, unread);
+      return;
+    }
+    // Asked again now: an overlay may have opened in this very commit.
+    if (isCovered()) return;
+    asked.current = { unread, oldest: oldestUnread };
+    rpc("mark_read", { from: agent }).catch(() => {});
+  }, [reading, feedLoaded, feed.state, unread, oldestUnread, agent]);
   const markedSeen = useRef(0);
   useEffect(() => {
     if (!reading || records.length === 0 || activity.state !== "live") return;
@@ -240,6 +245,28 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
     flush();
     return out;
   }, [messages, entries, show, compact, prefs.compactHidesThoughts, me, agent, focusMessage, held.gaps, activityHeld.gaps]);
+
+  // Writing to a group reaches every member, so a remote address is written
+  // to here only once it is known to be none: by the summary, else by its
+  // home's directory, else by your word.
+  const reported = correspondent && correspondent.kind !== "unknown" ? correspondent.kind : null;
+  const [checked, setChecked] = useState<{ kind: string } | { failed: string } | null>(null);
+  const [writeAnyway, setWriteAnyway] = useState(false);
+  const checking = useRef(false);
+  const mustCheck = remote && feedLoaded && board.summary.state === "live" && reported === null;
+  useEffect(() => {
+    if (!mustCheck || checking.current) return;
+    checking.current = true;
+    const { namespace, entity_id } = remoteEntity(agent);
+    rpc<{ entities: RemoteEntity[] }>("remote_directory", { namespace, entity_id })
+      .then(({ entities }) => {
+        const kind = entities?.[0]?.kind;
+        setChecked(kind && kind !== "unknown" ? { kind } : { failed: `${namespace} doesn't say what it is` });
+      })
+      .catch((e) => setChecked({ failed: e instanceof Error ? e.message : String(e) }));
+  }, [mustCheck, agent]);
+  const kind = reported ?? (checked && "kind" in checked ? checked.kind : null);
+  const uncertain = remote && readable && feed.state !== "failed" && kind === null && !writeAnyway;
 
   const turn = turnState(entries);
   const pendingInput =
@@ -402,13 +429,29 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
               if (f && seekId !== null) go(location.pathname, true);
             }}
             scrollTo={seekId !== null ? `msg-${seekId}` : null}
-            empty={<div className="empty">{feedLoaded ? `No conversation with ${name} yet.` : "Loading…"}</div>}
+            empty={<div className="empty">
+                {feedLoaded ? `No conversation with ${name} yet.` : feed.state === "failed" ? feed.error : "Loading…"}
+              </div>}
           />
+          {remote && kind === "group" ? (
+            <div className="composer">
+              <div className="attention">
+                <span>
+                  <span className="remote">{name}</span> is a group: a post goes to all its members, so it's written on
+                  the group's page.
+                </span>
+                <span className="spacer" />
+                <Link to={paths.hubGroup(remoteEntity(agent).namespace, remoteEntity(agent).entity_id)} className="btn small">
+                  Open the group
+                </Link>
+              </div>
+            </div>
+          ) : (
           <Composer
             ref={composer}
             draftKey={`agent:${agent.toLowerCase()}`}
             placeholder={info?.send_only ? `${agent} is send-only` : `Message ${name}`}
-            disabled={remote ? !readable : (!info && board.agentsLoaded) || !!info?.send_only}
+            disabled={remote ? !readable || feed.state === "failed" || uncertain : (!info && board.agentsLoaded) || !!info?.send_only}
             onSubmit={send}
             onLater={noteId !== null && board.has("later-queue.v1") ? later : undefined}
             cc={board.has("cc.v1")}
@@ -426,6 +469,24 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
             }
             above={
               <>
+                {uncertain && feedLoaded && (
+                  <div className="attention">
+                    {checked && "failed" in checked ? (
+                      <>
+                        <span>
+                          Couldn't check whether {name} is a group ({checked.failed}). If it is, what you write goes to
+                          all its members.
+                        </span>
+                        <span className="spacer" />
+                        <button className="btn small" onClick={() => setWriteAnyway(true)}>
+                          Write anyway
+                        </button>
+                      </>
+                    ) : (
+                      <span>Checking whether {name} is a group…</span>
+                    )}
+                  </div>
+                )}
                 {info?.goal && (
                   <GoalStrip
                     agent={agent}
@@ -453,6 +514,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
               </>
             }
           />
+          )}
           <div className="statusbar">
             {!remote && (
               <span>

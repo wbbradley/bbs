@@ -295,6 +295,7 @@ describe("the sidebar's agents", () => {
     const remote = (address: string, unread: number, oldest: string | null = null) => ({
       address,
       display_name: "Scott's bot",
+      kind: "unknown",
       unread_messages: unread,
       oldest_unread_message: oldest,
     });

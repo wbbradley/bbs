@@ -65,6 +65,9 @@ async function conversation(search = "") {
   await act(async () => {});
 }
 
+/** The summary stream's word on Mateo's unread mail to you. */
+const unreadIs = (unread_messages: number, oldest: string | null = unread_messages ? "t1" : null) =>
+  api.stream("summary").push({ agents: [{ agent: "Mateo", agent_id: 7, unread_messages, oldest_unread_message: oldest, unseen_stream: 0 }] });
 const feed = () => api.streams.filter((s) => s.open && s.kind === "feed" && s.req.with === "Mateo").at(-1)!;
 
 beforeEach(() => {
@@ -89,17 +92,66 @@ describe("reading", () => {
 
   it("marks mail read when shown, but not beneath an overlay nor before a reconnect has sent what is new", async () => {
     await conversation();
+    await act(async () => unreadIs(1));
+    expect(api.pending("mark_read")).toHaveLength(0);
     await act(async () => feed().push({ messages: [mail(1, "Mateo", "ada")] }, true));
     expect(api.take("mark_read").req).toEqual({ from: "Mateo" });
+    await act(async () => unreadIs(0));
     fireEvent.click(screen.getByText("cover"));
-    await act(async () => feed().push({ messages: [mail(1, "Mateo", "ada"), mail(2, "Mateo", "ada")] }));
+    await act(async () => {
+      feed().push({ messages: [mail(1, "Mateo", "ada"), mail(2, "Mateo", "ada")] });
+      unreadIs(1, "t2");
+    });
     expect(api.pending("mark_read")).toHaveLength(0);
     fireEvent.keyDown(window, { key: "Escape" });
     await act(async () => {});
     expect(api.take("mark_read").req).toEqual({ from: "Mateo" });
     // The stream drops; what it held is not read again until it is live.
     await act(async () => feed().setState({ state: "retrying", error: "connection lost" }));
+    await act(async () => unreadIs(1, "t3"));
+    expect(api.pending("mark_read")).toHaveLength(0);
+    await act(async () => feed().push({ messages: [] }, true));
+    expect(api.take("mark_read").req).toEqual({ from: "Mateo" });
+  });
+
+  it("marks unread mail older than the messages held, and asks nothing when none is unread", async () => {
+    await conversation();
+    const newest = Array.from({ length: 300 }, (_, i) => mail(100 + i, "Mateo", "bob", { cc: ["ada"], read_at: null }));
+    await act(async () => unreadIs(0));
+    await act(async () => feed().push({ messages: newest }, true));
+    expect(api.pending("mark_read")).toHaveLength(0);
+    await act(async () => unreadIs(1));
+    expect(api.take("mark_read").req).toEqual({ from: "Mateo" });
+  });
+
+  it("asks once for mail that stays unread or a call that fails, and again for new mail", async () => {
+    await conversation();
+    await act(async () => feed().push({ messages: [mail(1, "Mateo", "ada")] }, true));
+    await act(async () => unreadIs(3));
+    // The call fails: nothing repeats it, however often the page is told the same.
+    await act(async () => api.take("mark_read").reject(new Error("no")));
+    for (const id of [2, 3]) {
+      await act(async () => feed().push({ messages: [mail(id, "bob", "Mateo")] }));
+      await act(async () => unreadIs(3));
+    }
+    expect(api.pending("mark_read")).toHaveLength(0);
+    // More mail asks again; what stays unread after it does not.
+    await act(async () => unreadIs(4));
+    await act(async () => api.take("mark_read").resolve({ count: 2 }));
+    await act(async () => unreadIs(2));
+    await act(async () => unreadIs(2));
+    expect(api.pending("mark_read")).toHaveLength(0);
+    await act(async () => unreadIs(3));
+    await act(async () => api.take("mark_read").resolve({ count: 3 }));
+    // As much unread as before, but other mail: it came as the last was read.
+    await act(async () => unreadIs(3, "t9"));
+    expect(api.take("mark_read").req).toEqual({ from: "Mateo" });
+    expect(api.pending("mark_read")).toHaveLength(0);
+    // Reading again after looking away retries what is still unread, once.
+    fireEvent.click(screen.getByText("cover"));
+    fireEvent.keyDown(window, { key: "Escape" });
     await act(async () => {});
+    expect(api.take("mark_read").req).toEqual({ from: "Mateo" });
     expect(api.pending("mark_read")).toHaveLength(0);
   });
 });
@@ -120,14 +172,20 @@ describe("a correspondent on another installation", () => {
   };
   const itsFeed = () => api.streams.filter((s) => s.open && s.kind === "feed").at(-1)!;
 
-  it("shows mail both ways, sends to its address, and marks it read as an agent's", async () => {
-    await page(WITH_REMOTE);
-    act(() =>
+  const known = (kind: string, unread_messages = 0) =>
+    act(async () =>
       api.stream("summary").push({
         agents: [],
-        remotes: [{ address: BOT, display_name: "Scott's bot", unread_messages: 1, oldest_unread_message: "x" }],
+        remotes: [
+          { address: BOT, display_name: "Scott's bot", kind, unread_messages, oldest_unread_message: unread_messages ? "x" : null },
+        ],
       }),
     );
+  const box = () => screen.queryByPlaceholderText("Message scott/scottbot@hub") as HTMLTextAreaElement | null;
+
+  it("shows mail both ways, sends to its address, and marks it read as an agent's", async () => {
+    await page(WITH_REMOTE);
+    await known("agent", 1);
     expect(screen.getByText("Scott's bot, on another installation")).toBeTruthy();
     expect(itsFeed().req.with).toBe(BOT);
     // It shares no activity here, and has none of an agent's controls.
@@ -145,18 +203,70 @@ describe("a correspondent on another installation", () => {
     // Whether it has read yours is never known.
     expect(document.getElementById("msg-1")!.querySelector(".unread")).toBeNull();
     expect(document.getElementById("msg-2")!.className).toContain("reply");
-    // Mail you are only cc'd on is read here too.
-    await act(async () => itsFeed().push({ messages: [theirs(3, { to_name: "bob", cc: ["ada"], read_at: "x" })] }));
-    expect(api.take("mark_read").req).toEqual({ from: BOT });
     // A group's copy names its author.
     await act(async () => itsFeed().push({ messages: [theirs(4, { original_from: "id:carol@hub" })] }));
     expect(document.getElementById("msg-4")!.textContent).toContain(`id:carol@hub via ${BOT}`);
 
-    const box = screen.getByPlaceholderText("Message scott/scottbot@hub");
-    fireEvent.change(box, { target: { value: "hello" } });
-    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.change(box()!, { target: { value: "hello" } });
+    fireEvent.keyDown(box()!, { key: "Enter" });
     await act(async () => {});
     expect(api.take("send").req).toEqual({ to: BOT, body: "hello" });
+    expect(api.pending("remote_directory")).toHaveLength(0);
+  });
+
+  it("sends you to a group's own page to write to it", async () => {
+    await page(WITH_REMOTE);
+    await act(async () => itsFeed().push({ messages: [theirs(1)] }, true));
+    await known("group");
+    expect(box()).toBeNull();
+    expect(screen.getByText(/a post goes to all its members/)).toBeTruthy();
+    expect(screen.getByText("Open the group").getAttribute("href")).toBe("/hub-groups/hub/scott%2Fscottbot");
+  });
+
+  it("asks its home what an unknown address is before you can write to it", async () => {
+    const open = async () => {
+      await page(WITH_REMOTE);
+      await act(async () => itsFeed().push({ messages: [theirs(1)] }, true));
+      expect(box()!.disabled).toBe(true);
+      await known("unknown");
+      expect(box()!.disabled).toBe(true);
+      expect(screen.getByText(/Checking whether/)).toBeTruthy();
+      const call = api.take("remote_directory");
+      expect(call.req).toEqual({ namespace: "hub", entity_id: "scott/scottbot" });
+      return call;
+    };
+    let call = await open();
+    await act(async () => call.resolve({ entities: [{ kind: "agent" }] }));
+    expect(box()!.disabled).toBe(false);
+    cleanup();
+
+    call = await open();
+    await act(async () => call.resolve({ entities: [{ kind: "group" }] }));
+    expect(box()).toBeNull();
+    cleanup();
+
+    // It can't say: only your word opens the composer, and it asks once.
+    call = await open();
+    await act(async () => call.reject(new Error("the relay is down")));
+    await known("unknown");
+    expect(api.pending("remote_directory")).toHaveLength(0);
+    expect(box()!.disabled).toBe(true);
+    expect(screen.getByText(/Couldn't check whether .* is a group \(the relay is down\)/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Write anyway"));
+    expect(box()!.disabled).toBe(false);
+    // Found to be a group after all, it is written to on its own page.
+    await known("group");
+    expect(box()).toBeNull();
+  });
+
+  it("says when there is no mail with an address, with nothing to write", async () => {
+    await page(WITH_REMOTE);
+    const error = `there is no mail with ${BOT} here`;
+    await act(async () => itsFeed().setState({ state: "failed", error }));
+    expect(document.querySelector(".empty")!.textContent).toBe(error);
+    expect(screen.queryByText("Loading…")).toBeNull();
+    expect(box()!.disabled).toBe(true);
+    expect(api.pending("remote_directory")).toHaveLength(0);
   });
 
   it("asks an older server for nothing it lacks", async () => {
@@ -400,6 +510,7 @@ describe("an overlay opening with new mail", () => {
     await act(async () => {
       fireEvent.click(screen.getByText("cover"));
       feed().push({ messages: [mail(1, "Mateo", "ada", { read_at: "x" }), mail(2, "Mateo", "ada")] });
+      unreadIs(1);
     });
     expect(api.pending("mark_read")).toHaveLength(0);
     fireEvent.keyDown(window, { key: "Escape" });
