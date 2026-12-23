@@ -380,13 +380,12 @@ pub fn native_target(
 }
 
 /// The entity `entity_id` in another installation's `namespace`, recorded on
-/// first sight with `kind` (`unknown` when nothing says) and its ID as display
-/// name; a known `kind` replaces `unknown`. Returns its `entities` row.
+/// first sight with its ID as display name and kind `unknown`, which only an
+/// observation ([`observe`]) replaces. Returns its `entities` row.
 pub fn foreign_entity(
     conn: &Connection,
     namespace: &str,
     entity_id: &str,
-    kind: &str,
     now: &str,
 ) -> Result<i64> {
     if namespace == super::namespace(conn)? {
@@ -394,10 +393,9 @@ pub fn foreign_entity(
     }
     conn.execute(
         "INSERT INTO entities (namespace, entity_id, kind, display_name, lifecycle, created_at)
-         VALUES (?1, ?2, ?3, ?2, 'active', ?4)
-         ON CONFLICT(namespace, entity_id) DO UPDATE SET kind = excluded.kind
-           WHERE entities.kind = 'unknown' AND excluded.kind != 'unknown'",
-        params![namespace, entity_id, kind, now],
+         VALUES (?1, ?2, 'unknown', ?2, 'active', ?3)
+         ON CONFLICT(namespace, entity_id) DO NOTHING",
+        params![namespace, entity_id, now],
     )?;
     let (id, native): (i64, bool) = conn.query_row(
         "SELECT e.id, EXISTS (SELECT 1 FROM entity_local_bindings b WHERE b.entity_id = e.id)
@@ -510,6 +508,34 @@ pub fn origin_bytes(
         .optional()?)
 }
 
+/// The row and sender's `entity_addresses` row of the message with origin
+/// `(namespace, message_id)`.
+pub fn by_origin(
+    conn: &Connection,
+    namespace: &str,
+    message_id: &str,
+) -> Result<Option<(i64, i64)>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, sender_address_id FROM messages
+             WHERE origin_namespace = ?1 AND origin_message_id = ?2",
+            params![namespace, message_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
+/// Whether `message_id` was delivered to `address` itself, not to one of its
+/// runs.
+pub fn delivered_to(conn: &Connection, message_id: i64, address: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM deliveries
+           WHERE message_id = ?1 AND recipient_address_id = ?2 AND recipient_run_id = '')",
+        params![message_id, address],
+        |r| r.get(0),
+    )?)
+}
+
 /// A message to store, as imported or sent to a remote address.
 pub struct NewMessage<'a> {
     pub origin_namespace: &'a str,
@@ -568,11 +594,18 @@ pub fn insert_encoded(conn: &Connection, m: &NewMessage) -> Result<i64> {
     Ok(conn.last_insert_rowid())
 }
 
-/// Deliver an imported message to its native recipient's inbox.
-pub fn insert_delivery(conn: &Connection, message_id: i64, address: i64) -> Result<()> {
+/// Deliver an imported message to its native recipient's inbox, already read
+/// when `read_at` is set.
+pub fn insert_delivery(
+    conn: &Connection,
+    message_id: i64,
+    address: i64,
+    read_at: Option<&str>,
+) -> Result<()> {
     conn.execute(
-        "INSERT INTO deliveries (message_id, recipient_address_id, direct) VALUES (?1, ?2, 1)",
-        params![message_id, address],
+        "INSERT INTO deliveries (message_id, recipient_address_id, direct, archived_at)
+         VALUES (?1, ?2, 1, ?3)",
+        params![message_id, address, read_at],
     )?;
     Ok(())
 }
@@ -862,7 +895,7 @@ pub fn insert_notice(
         ],
     )?;
     let id = conn.last_insert_rowid();
-    insert_delivery(conn, id, failed.sender_address)?;
+    insert_delivery(conn, id, failed.sender_address, None)?;
     Ok(id)
 }
 

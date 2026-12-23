@@ -290,6 +290,23 @@ pub fn pair(o: &mp::Message, c: &mp::Message) -> bool {
         && c.thread == o.thread
 }
 
+/// Whether the group copy `c` repeats exactly what `o`, a message kept here,
+/// says: the pair rule, except that the group may send its copies from
+/// another of its addresses than the one `o` went to.
+pub fn repeats(o: &mp::Message, c: &mp::Message) -> bool {
+    let entity = |a: &Option<mp::AddressRef>| a.as_ref().and_then(|a| a.entity.clone());
+    let group = entity(&o.recipient);
+    group.is_some()
+        && group == entity(&c.sender)
+        && pair(
+            o,
+            &mp::Message {
+                sender: o.recipient.clone(),
+                ..c.clone()
+            },
+        )
+}
+
 /// What [`pair`] compares, in one form: for an original, its ID, recipient,
 /// body, content type, sender, cc and thread; for a complete group copy, the
 /// same as the copy claims them (its original, sender, body, content type,

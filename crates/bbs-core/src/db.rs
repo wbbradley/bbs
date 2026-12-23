@@ -1300,9 +1300,9 @@ static SENDER_NAME: LazyLock<String> = LazyLock::new(|| {
 });
 
 /// Joins naming a group copy's original sender (D127): its address `oa` and
-/// entity `oe`, with [`SENDER_JOINS`]. Only imports store copies, and import
-/// refuses a copy whose original is this installation's, so the original
-/// sender is always another installation's entity.
+/// entity `oe`, with [`SENDER_JOINS`]. Only imports store copies. The
+/// original sender is another installation's entity, or a native one whose
+/// message import found the copy to repeat.
 const COPY_JOINS: &str = "
     LEFT JOIN entity_addresses oa ON m.group_copy_message_id IS NOT NULL
       AND oa.id = m.group_copy_sender_address_id
@@ -1311,7 +1311,8 @@ const COPY_JOINS: &str = "
 /// Columns read by [`copy_view`], with [`SENDER_JOINS`] and [`COPY_JOINS`]: a
 /// native human sender's reply mailbox, then a
 /// copy's original sender, whether the group sent it itself (a notice),
-/// whether the original sender is in another namespace than the group, and
+/// whether that sender is only the group's home's claim (it is in another
+/// namespace than the group, and not native: import checks those), and
 /// what the message answers. A remote sender names what it answers, so the
 /// answered message's local ID is given only when the reader whose address
 /// is the SQL `reader` sent it or had it delivered; otherwise only its
@@ -1326,12 +1327,14 @@ fn copy_columns(reader: Option<&str>) -> String {
         None => String::new(),
     };
     format!(
-        "CASE WHEN oe.id IS NULL THEN NULL ELSE {} END, oe.id = se.id, oe.namespace != se.namespace,
+        "CASE WHEN oe.id IS NULL THEN NULL ELSE {} END, oe.id = se.id,
+         oe.namespace != se.namespace AND NOT EXISTS
+           (SELECT 1 FROM entity_local_bindings ob WHERE ob.entity_id = oe.id),
          m.in_reply_to_namespace, m.in_reply_to_message_id,
          (SELECT r.id FROM messages r WHERE r.origin_namespace = m.in_reply_to_namespace
             AND r.origin_message_id = m.in_reply_to_message_id {visible}),
          CASE WHEN sb.human_id IS NOT NULL AND m.sender_run_id != '' THEN m.sender_run_id END",
-        remote_display_sql("oe", "oa", "coalesce(m.group_copy_sender_run_id, '')")
+        cc::display_sql("oe", "oa", "coalesce(m.group_copy_sender_run_id, '')")
     )
 }
 
@@ -2317,8 +2320,9 @@ pub struct RemoteCorrespondent {
     /// `id:ENTITY@NAMESPACE[:ADDRESS]`, which a send can name.
     pub address: String,
     pub display_name: String,
-    /// `group` once a copy or its integration says so, `unknown` until one
-    /// says anything.
+    /// As its integration last observed it, a directory answer included;
+    /// `unknown` until then. A copy doesn't say: a group sends copies, and so
+    /// does a home that forwards a person's mail.
     pub kind: String,
     pub unread_messages: u32,
     pub oldest_unread_message: Option<String>,
@@ -3646,7 +3650,7 @@ mod tests {
         let will = insert_human(&conn, "will", "t").unwrap();
         let zoe = insert_human(&conn, "zoe", "t").unwrap();
         integration::insert(&conn, "hub").unwrap();
-        let entity = integration::foreign_entity(&conn, "hub", "bot", "unknown", "t").unwrap();
+        let entity = integration::foreign_entity(&conn, "hub", "bot", "t").unwrap();
         let bot = integration::foreign_address(&conn, entity, NATIVE_ADDRESS, "hub").unwrap();
         // The bot's mail all goes to zoe.
         let inbox = native_address_row(&conn, EntityKind::Human, zoe).unwrap();
@@ -3660,7 +3664,7 @@ mod tests {
                     [bot, inbox],
                 )
                 .unwrap();
-                integration::insert_delivery(&conn, conn.last_insert_rowid(), inbox).unwrap();
+                integration::insert_delivery(&conn, conn.last_insert_rowid(), inbox, None).unwrap();
             }
         };
         let ops = || {

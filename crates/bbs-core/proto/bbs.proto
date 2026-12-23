@@ -916,7 +916,8 @@ message Message {
   optional bool auto_reply = 14;
   // A group copy from another installation (from_name is the group): its
   // original sender, as `id:ENTITY@NAMESPACE`, as the group's home reports
-  // it. Clients show it as `ORIGINAL via GROUP`; one that does not know this
+  // it; or the name of one of this installation's own humans or agents, when
+  // the copy repeats a message it sent from here. Clients show it as `ORIGINAL via GROUP`; one that does not know this
   // field shows the group, which did send the copy. Absent on older servers
   // and other messages.
   optional string original_from = 15;
@@ -925,6 +926,8 @@ message Message {
   optional bool group_notice = 16;
   // With original_from: the original sender is in another namespace than the
   // group, so it is only the group's home's claim, not a verified identity.
+  // Never set for one of this installation's own, checked against what it
+  // sent.
   optional bool reported = 17;
   // The message this one answers: its id here as a decimal number when this
   // installation has it and the reader can see it, else its origin as
@@ -1182,8 +1185,8 @@ message RemoteCorrespondent {
   string display_name = 2;  // as its integration last reported it; else its entity ID
   uint32 unread_messages = 3;                 // to the caller, cc included
   optional string oldest_unread_message = 4;  // RFC 3339 UTC
-  // "group" for a Hub group, else as its home's directory last said, or
-  // "unknown" until it has: such an address may be a group.
+  // As its home's directory last said, or "unknown" until it has: such an
+  // address may be a group, or a person whose home forwards their mail.
   string kind = 5;
 }
 // Every live agent, by name.

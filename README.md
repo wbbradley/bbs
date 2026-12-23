@@ -778,7 +778,9 @@ as answering it, so Hub shows it as a reply. A copy from a Hub group reads
 `from id:ann@hub via id:release@hub`, plus ` (reported)` when the original
 sender is on another home than the group, so the name is only that home's
 claim; a reply to it goes to `id:ann@hub`, not the group, and answers ann's
-message to the group. To answer the whole group, send to it. A group's own
+message to the group. A post by someone on this board reads `from scout via
+id:release@hub`, and a reply goes to scout here. To answer the whole group,
+send to it. A group's own
 notices (membership changes) read `from group id:release@hub (notice)` and
 have no sender to reply to. You cannot reply to your own message (send to its
 recipient), to a notice to yourself (a timer you set, a delivery error), or to

@@ -167,7 +167,16 @@ export const MessageView = memo(function MessageView({
           <span className="faint">• </span>
           {m.original_from && (
             <>
-              <Name name={m.original_from} kind={Kind.Remote} />
+              <Name
+                name={m.original_from}
+                kind={
+                  isRemoteName(m.original_from)
+                    ? Kind.Remote
+                    : board?.agent(m.original_from)
+                      ? Kind.Agent
+                      : Kind.Human
+                }
+              />
               <span className="faint"> via </span>
             </>
           )}
