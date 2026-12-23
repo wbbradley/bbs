@@ -1700,3 +1700,33 @@ dl.timer-meta dd {
 .msg-actions { font-size: 12px; margin-top: 4px; }
 .reply-all { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
 .reply-all .quote { white-space: pre-wrap; font-size: 12px; }
+
+/* Threads: a new one above the list, and the box to write more in one. */
+.thread-new {
+  margin: 12px 14px;
+}
+.thread-composer .composer,
+.thread-composer .composer-inner {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+.thread-composer {
+  margin-top: 14px;
+}
+.thread-link {
+  padding: 2px 14px 0;
+  font-size: 12px;
+}
+.composer-hint > .spacer {
+  flex: 1;
+}
+.composer-hint > .btn {
+  flex: none;
+}
+@media (max-width: 760px) {
+  /* No room for both, and a phone has no such keys. */
+  .composer-hint > .btn + .keys {
+    display: none;
+  }
+}

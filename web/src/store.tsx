@@ -13,6 +13,7 @@ import {
   type Principal,
   type RemoteCorrespondent,
   type ServerInfo,
+  type Thread,
 } from "./types";
 import { same, storage } from "./util";
 
@@ -36,6 +37,8 @@ interface Board {
   groupsLoaded: boolean;
   blockers: ListBlockersResponse | null;
   blockersError: string | null;
+  /** Your threads that wait for an agent's reply; null until listed. */
+  threads: Thread[] | null;
   /**
    * Open blockers in your scope by the id of the agent that created them,
    * over every page; the last complete count, null until there is one.
@@ -111,7 +114,8 @@ export async function tallyBlockers(
   for (;;) {
     for (const b of page.blockers) {
       if (b.creator?.kind === Kind.Agent) counts.set(b.creator.id, (counts.get(b.creator.id) ?? 0) + 1);
-      newest = Math.max(newest, b.root_id);
+      // Each reply in a thread is news, as a new blocker is.
+      newest = Math.max(newest, b.thread_id ? b.id : b.root_id);
     }
     if (!page.has_more) return { counts, newest };
     const next = sort === "oldest" ? page.next_after_root_id : page.next_before_id;
@@ -149,6 +153,8 @@ export function BoardProvider({
   const [groupsLoaded, setGroupsLoaded] = useState(false);
   const [blockers, setBlockers] = useState<ListBlockersResponse | null>(null);
   const [blockersError, setBlockersError] = useState<string | null>(null);
+  const [threads, setThreads] = useState<Thread[] | null>(null);
+  const threadsAsked = useRef(0);
   const [createdBlockers, setCreatedBlockers] = useState<Map<number, number> | null>(null);
   const [newestBlocker, setNewestBlocker] = useState<number | null>(null);
   // Answers that arrive after the board is gone (signed out) are dropped.
@@ -210,6 +216,13 @@ export function BoardProvider({
     blockersAgain.current = false;
     blockersListedAt.current = Date.now();
     const sort = blockerSortNow.current;
+    // Listed with the blockers: a reply leaves one list for the other.
+    if (has("threads.v1")) {
+      const asked = ++threadsAsked.current;
+      rpc<{ threads: Thread[] }>("list_threads", {})
+        .then((r) => live.current && asked === threadsAsked.current && setThreads(r.threads))
+        .catch(() => {});
+    }
     rpc<ListBlockersResponse>("list_blockers", { mine: true, limit: BLOCKER_PAGE, ...blockerOrderArgs(sort) })
       .then(async (r) => {
         if (!live.current) return;
@@ -437,6 +450,7 @@ export function BoardProvider({
     groupsLoaded,
     blockers,
     blockersError,
+    threads,
     createdBlockers,
     newestBlocker,
     notes,

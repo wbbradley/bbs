@@ -6,6 +6,7 @@ import { betweenTurns, FocusMark } from "./components/Focus";
 import { GoalMark } from "./components/Goal";
 import { ago, cap99, remoteLabel, same } from "./util";
 import type { AgentClient, RemoteCorrespondent } from "./types";
+import { threadsName } from "./components/Threads";
 
 /** How often the agents' ages are drawn again; nothing is asked of the server. */
 const AGE_TICK_MS = 30000;
@@ -113,7 +114,7 @@ export function Nav({ onSearch }: { onSearch: () => void }) {
           {item(
             paths.blockers,
             "⚑",
-            "Blockers",
+            threadsName(board.has),
             blockers > 0 && <span className="badge warn">{blockers}</span>,
           )}
           {board.has("later-queue.v1") &&

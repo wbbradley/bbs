@@ -506,6 +506,18 @@ is a reply under it. The closed list needs a server advertising
 `blockers-closed-order.v1`. Settings → Blockers → "Show recently closed
 blockers" hides it in this browser.
 
+On a server with `threads.v1` the page is called **Threads**. **New** opens a
+thread with one of your agents, as does **Start thread** under a conversation's
+message box, which sends the text in a thread instead of the chat. The agent
+replies on this page, not in the conversation, where your own message links to
+its thread. Threads whose agent has yet to reply are listed under **Waiting for
+an agent**; **Stop waiting** takes one off the list without telling the agent.
+A reply that asks something is answered like any blocker. One marked *For
+information* needs no answer: showing it marks it read and moves it to the
+recently closed. Every other thread, closed ones included, has a box to write
+more. A reply headed "Closing text of its turn" was posted by the agent's
+runner, because the agent did not reply in the thread itself.
+
 A Sort toolbar above the open blockers lists them oldest first (the queue
 order, where a rewritten blocker keeps its place), newest first, or by the
 most recently written or rewritten version. The choice is kept in this browser

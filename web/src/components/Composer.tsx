@@ -24,18 +24,20 @@ export const Composer = forwardRef<
     onSubmit: (text: string, cc: string[]) => Promise<boolean>;
     /** Saves the text to send later; resolves true when it was taken. */
     onLater?: (text: string) => Promise<boolean>;
+    /** Opens a thread with the text instead; resolves true when it was taken. */
+    onThread?: (text: string) => Promise<boolean>;
     /** Offer `@` completion to cc people (D138). */
     cc?: boolean;
     hint?: ReactNode;
     above?: ReactNode;
   }
->(function Composer({ draftKey, placeholder, disabled, onSubmit, onLater, cc: withCc, hint, above }, ref) {
+>(function Composer({ draftKey, placeholder, disabled, onSubmit, onLater, onThread, cc: withCc, hint, above }, ref) {
   const [text, setText] = useState(() => {
     const draft = loadDraft(draftKey);
     return draft.trim() ? draft : "";
   });
   // What is in flight: a send, or a save for later.
-  const [sending, setSending] = useState<"send" | "later" | null>(null);
+  const [sending, setSending] = useState<"send" | "later" | "thread" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const cc = useCc(area, setText);
@@ -44,16 +46,16 @@ export const Composer = forwardRef<
   useEffect(() => saveDraft(draftKey, text), [draftKey, text]);
   useFit(area, text);
 
-  // later saves the text alone to the Later queue; a send carries the cc.
-  const submit = async (later?: (text: string) => Promise<boolean>) => {
+  // Another way out (Later, a thread) takes the text alone; a send carries the cc.
+  const submit = async (other?: (text: string) => Promise<boolean>) => {
     const body = text;
     if (disabled || !body.trim() || sending) return;
-    setSending(later ? "later" : "send");
+    setSending(!other ? "send" : other === onThread ? "thread" : "later");
     setError(null);
     try {
       let taken: boolean;
-      if (later) {
-        taken = await later(body);
+      if (other) {
+        taken = await other(body);
       } else {
         // A cc that could not be checked holds the send; its chip says why.
         const list = withCc ? await cc.settle() : [];
@@ -109,7 +111,18 @@ export const Composer = forwardRef<
         </div>
         <div className="composer-hint">
           <span className={error ? "error-text" : undefined}>{error ?? hint}</span>
-          <span>Enter sends · {onLater && `${LATER_KEY} saves for later · `}Shift-Enter new line</span>
+          <span className="spacer" />
+          {onThread && (
+            <button
+              className="btn small"
+              title="Send this in a thread: the reply comes there, not here"
+              onClick={() => submit(onThread)}
+              disabled={disabled || sending !== null || !text.trim()}
+            >
+              Start thread
+            </button>
+          )}
+          <span className="keys">Enter sends · {onLater && `${LATER_KEY} saves for later · `}Shift-Enter new line</span>
         </div>
       </div>
     </div>

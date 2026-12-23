@@ -311,12 +311,14 @@ export function Launcher({ onClose }: { onClose: () => void }) {
     );
     const out: { r: Result; s: number; section: number }[] = [];
     for (const page of PAGES) {
-      const s = q ? scoreName(page.name, ts) : 0;
+      const threads = page.path === paths.blockers && board.has("threads.v1");
+      const name = threads ? "Threads" : page.name;
+      const s = q ? (scoreName(name, ts) ?? (threads ? scoreName(page.name, ts) : null)) : 0;
       if (s === null) continue;
       out.push({
         s,
         section: -1,
-        r: { key: `p:${page.path}`, kind: "page", label: <Hit text={page.name} terms={ts} />, go: go(page.path) },
+        r: { key: `p:${page.path}`, kind: "page", label: <Hit text={name} terms={ts} />, go: go(page.path) },
       });
     }
     for (const a of board.agents) {

@@ -7,7 +7,8 @@ import { ago, fullTime } from "../util";
 
 export const statusName = (status: number) => status === BlockerStatus.Answered ? "Answered"
   : status === BlockerStatus.Cancelled ? "Cancelled"
-  : status === BlockerStatus.Superseded ? "Superseded" : "Closed";
+  : status === BlockerStatus.Superseded ? "Superseded"
+  : status === BlockerStatus.Read ? "Read" : "Closed";
 
 export function BlockerCreator({ b }: { b: Blocker }) {
   if (!b.creator) return <span className="faint">unknown</span>;
@@ -58,6 +59,11 @@ export function BlockerMessage({ b, link, children }: { b: Blocker; link?: boole
           {b.replaces && <> · replaces #{b.replaces}</>}
         </span>
       </div>
+      {b.plain_text && (
+        <div className="faint thread-note" title={`${b.creator?.name ?? "The agent"} didn't reply in the thread itself, so the last text of its turn is shown.`}>
+          Closing text of its turn
+        </div>
+      )}
       <div className="msg-body">{children}</div>
     </article>
   );

@@ -18,6 +18,7 @@ import { go, Link, navigate, paths, useSearch } from "../router";
 import { isCovered, useCovered } from "../cover";
 import { empty, mergeWindow, type Held } from "../merge";
 import { SeekNote } from "../components/SeekNote";
+import { THREADS, useSendThread } from "../components/Threads";
 import { useMessages } from "../useMessages";
 import { laterFor, useBoard, usePrefs } from "../store";
 import { Control, ContextSource, InputStatus, Kind, type Activity, type SideReport } from "../types";
@@ -336,6 +337,17 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
     [agent, noteId, board, owned, send],
   );
 
+  const sendThread = useSendThread();
+  const startThread = useCallback(
+    async (text: string) => {
+      setNotice(null);
+      await sendThread({ agent }, text);
+      setNotice(`Sent in a thread. ${agent} replies on the Threads page.`);
+      return true;
+    },
+    [agent, sendThread],
+  );
+
   const context = contextLabel(side);
   const streamTrouble =
     (feed.state === "retrying" || feed.state === "failed")
@@ -454,6 +466,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
             placeholder={info?.send_only ? `${agent} is send-only` : `Message ${name}`}
             disabled={remote ? !readable || feed.state === "failed" || uncertain : (!info && board.agentsLoaded) || !!info?.send_only}
             onSubmit={send}
+            onThread={owned && info && !info.send_only && board.has(THREADS) ? startThread : undefined}
             onLater={noteId !== null && board.has("later-queue.v1") ? later : undefined}
             cc={board.has("cc.v1")}
             hint={
