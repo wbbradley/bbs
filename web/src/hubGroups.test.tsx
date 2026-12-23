@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("./api", () => import("./test/fakeApi"));
 
 import * as api from "./test/fakeApi";
-import { byThread, HubGroupPage, HubGroupsSection, Outcome } from "./pages/HubGroups";
+import { byThread, HubGroupPage, HubGroupsSection, Outcome, withNewest } from "./pages/HubGroups";
 
 afterEach(() => {
   cleanup();
@@ -122,26 +122,26 @@ describe("a Hub group page", () => {
     senders.resolve({ outcome: Outcome.Complete, senders: ["scout"], senders_complete: true, parties: [] });
     await flush();
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "on it" } });
-    fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await flush();
     const post = api.take("hub_group_post");
     expect(post.req).toEqual({ group: ops, sender: "scout", body: "on it" });
     post.resolve({ message_id: 41, state: "pending" });
     await flush();
-    expect(screen.getByText("scout · pending")).toBeTruthy();
+    expect(screen.getByText("pending")).toBeTruthy();
 
     await act(async () => vi.advanceTimersByTime(2000));
     const states = api.take("hub_post_states");
     expect(states.req).toEqual({ message_ids: [41] });
     states.resolve({ states: [{ message_id: 41, state: "sent" }] });
     await flush();
-    expect(screen.getByText("scout · sent")).toBeTruthy();
+    expect(screen.getByText("sent")).toBeTruthy();
 
     // A sent post is read again: the home can still reject it.
     await act(async () => vi.advanceTimersByTime(2000));
-    api.take("hub_post_states").resolve({ states: [{ message_id: 41, state: "rejected" }] });
+    api.take("hub_post_states").resolve({ states: [{ message_id: 41, state: "rejected", detail: "not_a_writer" }] });
     await flush();
-    expect(screen.getByText("scout · rejected")).toBeTruthy();
+    expect(screen.getByText("rejected: not_a_writer")).toBeTruthy();
     await act(async () => vi.advanceTimersByTime(4000));
     expect(api.pending("hub_post_states")).toEqual([]);
   });
@@ -209,15 +209,29 @@ describe("Hub group threads (D133)", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Reply" })[1]);
     api.take("hub_group").resolve({ outcome: Outcome.Complete, senders: ["scout"], senders_complete: true, parties: [] });
     await flush();
-    expect(screen.getByText(/Replying in thread hub:r1, to hub:f1/)).toBeTruthy();
+    // The box opens in place, under the message it answers.
+    const box = screen.getByPlaceholderText("Reply to ada");
+    expect(box.closest(".hub-reply")?.previousElementSibling?.textContent).toContain("body f1");
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "agreed" } });
-    fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await flush();
     const post = api.take("hub_group_post");
     expect(post.req).toEqual({ group: ops, sender: "scout", body: "agreed", thread_root: "hub:r1", in_reply_to: "hub:f1" });
-    post.resolve({ message_id: 42, state: "pending" });
+    post.resolve({ message_id: 42, state: "received" });
     await flush();
-    expect(screen.queryByText(/Replying in thread/)).toBeNull();
+    // The box closes, and the post shows in its thread until history has it.
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(document.activeElement?.id).toBe("reply-hub:f1");
+    expect(screen.getByText("agreed").closest(".hub-follow-ups")).toBeTruthy();
+    expect(screen.getByText("received")).toBeTruthy();
+    api.take("hub_group_history").resolve({
+      outcome: Outcome.Complete,
+      records: [rec("f2", { ...inThread("r1"), body: "agreed" }), rec("f1", inThread("r1")), rec("n1", { sender: ops }), rec("r1")],
+      next_page_token: "",
+    });
+    await flush();
+    expect(screen.getAllByText("agreed")).toHaveLength(1);
+    expect(screen.queryByText("received")).toBeNull();
   });
 
   it("asks for thread-reply senders, and says when the group takes replies from anyone (D137)", async () => {
@@ -239,8 +253,9 @@ describe("Hub group threads (D133)", () => {
     expect(screen.getByText("This group accepts thread replies from anyone.")).toBeTruthy();
     expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["will", "scout", "sherlock"]);
 
-    // Leaving the thread asks again, for a new post.
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    // A new post asks again: other senders may hold a grant for one.
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByText("Write a post"));
     const again = api.take("hub_group");
     expect(again.req).toEqual({ group: ops, senders: true, thread_reply: false });
     again.resolve({ outcome: Outcome.Complete, senders: [], senders_complete: true, open_thread_replies: true, parties: [] });
@@ -269,7 +284,7 @@ describe("Hub group threads (D133)", () => {
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("please look, @Sherlock ");
     expect(screen.queryByRole("listbox", { name: "Cc someone" })).toBeNull();
     expect(screen.getByLabelText("Cc").textContent).toContain("Sherlock@will");
-    fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await flush();
     const post = api.take("hub_group_post");
     expect(post.req).toEqual({
@@ -291,6 +306,52 @@ describe("Hub group threads (D133)", () => {
       next_page_token: "",
     });
     await flush();
-    expect(screen.getByText("cc id:bob@work, id:will/Sherlock@bbs")).toBeTruthy();
+    expect(screen.getByText("cc bob@work, will/Sherlock@bbs")).toBeTruthy();
+  });
+
+  it("keeps a failed reply open with its text, and why", async () => {
+    render(<HubGroupPage namespace="hub" entity="ops" openNav={() => {}} />);
+    api.take("hub_group").resolve({ outcome: Outcome.Complete, group: null, parties: [], next_page_token: "", senders: [] });
+    api.take("hub_group_history").resolve({ outcome: Outcome.Complete, records: [rec("r1")], next_page_token: "" });
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    api.take("hub_group").resolve({ outcome: Outcome.Complete, senders: ["will"], senders_complete: true, parties: [] });
+    await flush();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "hello" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await flush();
+    api.take("hub_group_post").reject(new Error("the relay is down"));
+    await flush();
+    expect(screen.getByText("the relay is down")).toBeTruthy();
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("hello");
+  });
+
+  it("renders Markdown, and colours a record by whose home it is from", async () => {
+    render(<HubGroupPage namespace="hub" entity="ops" openNav={() => {}} />);
+    api.take("hub_group").resolve({ outcome: Outcome.Complete, group: null, parties: [scout], next_page_token: "", senders: [] });
+    api.take("hub_group_history").resolve({
+      outcome: Outcome.Complete,
+      records: [
+        rec("r2", { sender: scout.entity, body: "**bold** move" }),
+        rec("r1"),
+        rec("n1", { sender: ops, body: "ada joined" }),
+      ],
+      next_page_token: "",
+    });
+    await flush();
+    const bold = screen.getByText("bold");
+    expect(bold.tagName).toBe("STRONG");
+    expect(bold.closest("article")?.className).toBe("msg side");
+    expect(screen.getByText("body r1").closest("article")?.className).toBe("msg groupmail");
+    expect(screen.getByText("ada joined").closest("article")?.className).toBe("msg card");
+  });
+
+  it("puts the newest page over the loaded one, or in its place across a gap", () => {
+    const old = { records: [rec("b"), rec("a")], token: "older" };
+    const ids = (h: { records: { message_id: string }[] }) => h.records.map((r) => r.message_id);
+    const met = withNewest(old, { records: [rec("c"), rec("b")], token: "t" });
+    expect([ids(met), met.token]).toEqual([["c", "b", "a"], "older"]);
+    const gap = withNewest(old, { records: [rec("e"), rec("d")], token: "t" });
+    expect([ids(gap), gap.token]).toEqual([["e", "d"], "t"]);
   });
 });

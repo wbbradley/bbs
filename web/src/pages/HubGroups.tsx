@@ -1,12 +1,15 @@
 // D134: Hub groups the enrolled homes share with this BBS, read from the
 // groups' homes each time a page opens. BBS keeps no copy, and every caller,
 // person or agent, sees the same groups.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { rpc } from "../api";
 import type { PageProps } from "../App";
+import { Composer } from "../components/Composer";
 import { PageHeader } from "../components/PageHeader";
-import { navigate, paths } from "../router";
-import { CcField, useCc } from "../components/CcPicker";
+import { Markdown } from "../Markdown";
+import { NameLink, navigate, paths } from "../router";
+import { useBoardIfAny } from "../store";
+import { clock, fullTime, loadDraft, remoteLabel, same, saveDraft } from "../util";
 
 export interface HubEntity {
   namespace: string;
@@ -256,25 +259,52 @@ export function HubGroupsSection() {
   );
 }
 
+/** A post made here, shown until the group's history has it. */
 interface Post {
   id: number;
   sender: string;
   body: string;
   state: string;
+  detail: string;
+  /** The thread it answers in, or null for a new one. */
+  root: string | null;
 }
 
-/** A Hub group: members, write grants and history, and a box to post. */
+interface History {
+  records: HubHistoryRecord[];
+  /** The next older page, empty at the end. */
+  token: string;
+}
+
+/** The newest page over what is loaded, which it replaces when they don't meet. */
+export function withNewest(old: History, page: History): History {
+  const known = new Set(old.records.map(idOf));
+  const fresh = page.records.filter((r) => !known.has(idOf(r)));
+  if (fresh.length === page.records.length && old.records.length > 0) return page;
+  return { records: [...fresh, ...old.records], token: old.records.length > 0 ? old.token : page.token };
+}
+
+const POLL_MS = 2000;
+const POLL_FOR_MS = 30000;
+/** Send states that no longer change. */
+const FINAL = new Set(["received", "rejected"]);
+
+/** A Hub group: members, write grants, a box to post, and history by thread. */
 export function HubGroupPage({ namespace, entity, openNav }: { namespace: string; entity: string } & PageProps) {
+  const board = useBoardIfAny();
   const group = useMemo(() => ({ namespace, entity_id: entity }), [namespace, entity]);
   const [info, setInfo] = useState<HubGroupResponse | null>(null);
   const [parties, setParties] = useState<HubParty[]>([]);
   const [partyToken, setPartyToken] = useState("");
-  const [records, setRecords] = useState<HubHistoryRecord[]>([]);
-  const [historyToken, setHistoryToken] = useState("");
+  const [history, setHistory] = useState<History>({ records: [], token: "" });
   const [historyNote, setHistoryNote] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [writing, setWriting] = useState(false);
   const [replyTo, setReplyTo] = useState<ReplyTo | null>(null);
+  const [posts, setPosts] = useState<Post[]>([]);
+  const started = useRef(0);
 
   const readInfo = useCallback(
     async (token: string) => {
@@ -298,12 +328,12 @@ export function HubGroupPage({ namespace, entity, openNav }: { namespace: string
       try {
         const r = await rpc<HubGroupHistoryResponse>("hub_group_history", { group, page_token: token });
         setHistoryNote(outcomeNote(r));
-        setRecords((old) => (token ? [...old, ...r.records] : r.records));
-        setHistoryToken(r.next_page_token);
+        setHistory((old) => ({ records: token ? [...old.records, ...r.records] : r.records, token: r.next_page_token }));
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
         setBusy(false);
+        setLoaded(true);
       }
     },
     [group],
@@ -313,15 +343,100 @@ export function HubGroupPage({ namespace, entity, openNav }: { namespace: string
     void readHistory("");
   }, [readInfo, readHistory]);
 
+  // Posts are read again until each is received or rejected (a sent post
+  // can still be rejected), for a while after the last post.
+  const [tick, setTick] = useState(0);
+  const unsettled = posts.filter((p) => !FINAL.has(p.state)).map((p) => p.id).join(",");
+  useEffect(() => {
+    if (!unsettled || Date.now() - started.current > POLL_FOR_MS) return;
+    const t = setTimeout(async () => {
+      try {
+        const r = await rpc<{ states: { message_id: number; state: string; detail?: string }[] }>("hub_post_states", {
+          message_ids: unsettled.split(",").map(Number),
+        });
+        setPosts((old) =>
+          old.map((p) => {
+            const now = r.states.find((s) => s.message_id === p.id);
+            return now ? { ...p, state: now.state, detail: now.detail ?? "" } : p;
+          }),
+        );
+      } catch {
+        // Read again on the next tick.
+      }
+      setTick((n) => n + 1);
+    }, POLL_MS);
+    return () => clearTimeout(t);
+  }, [unsettled, tick]);
+
+  // A received post is in the group's history: read its newest page, and
+  // show the record in the post's place.
+  const received = posts.filter((p) => p.state === "received").map((p) => p.id).join(",");
+  useEffect(() => {
+    if (!received) return;
+    const ids = new Set(received.split(",").map(Number));
+    void (async () => {
+      try {
+        const r = await rpc<HubGroupHistoryResponse>("hub_group_history", { group, page_token: "" });
+        if (outcomeNote(r)) return;
+        setHistoryNote(null);
+        setHistory((old) => withNewest(old, { records: r.records, token: r.next_page_token }));
+        setPosts((old) => old.filter((p) => !ids.has(p.id)));
+      } catch {
+        // The post stays, as received.
+      }
+    })();
+  }, [received, group]);
+
+  const posted = (p: Post) => {
+    started.current = Date.now();
+    setPosts((old) => [...old, p]);
+  };
+  // The reply box goes away, so focus returns to the button that opened it.
+  const closeReply = (to: ReplyTo) => {
+    setReplyTo((now) => (now?.parent === to.parent ? null : now));
+    document.getElementById(replyButton(to.parent))?.focus();
+  };
+
   const note = info && outcomeNote(info);
   const g = info?.group;
-  // Replies are offered only where posting is; the post box scrolls into view.
-  const reply = note
-    ? undefined
-    : (to: ReplyTo) => {
-        setReplyTo(to);
-        document.querySelector(".hub-post")?.scrollIntoView?.({ behavior: "smooth" });
-      };
+  const items = useMemo(() => byThread(history.records, group), [history.records, group]);
+  const roots = new Set(items.map((i) => (i.kind === "thread" ? i.root : "")));
+  // This BBS's namespace, known from the group's members here.
+  const here = g?.bbs_members?.[0]?.entity?.namespace ?? parties.find((p) => p.sender)?.entity?.namespace;
+  const me = board?.me.name;
+
+  const record = (r: HubHistoryRecord, root: string | null) => {
+    const id = idOf(r);
+    const to = root === null || note ? null : { root, parent: id };
+    return (
+      <Record
+        key={id}
+        r={r}
+        here={here}
+        me={me}
+        notice={root === null && !r.thread_unknown}
+        onReply={to && (() => setReplyTo(to))}
+      >
+        {to && replyTo?.parent === id && (
+          <div className="hub-reply">
+            <PostBox
+              key={id}
+              group={group}
+              replyTo={to}
+              placeholder={`Reply to ${shortName(r.sender)}`}
+              onPosted={posted}
+              onClose={() => closeReply(to)}
+            />
+          </div>
+        )}
+      </Record>
+    );
+  };
+  const own = (root: string | null) =>
+    posts
+      .filter((p) => (p.root !== null && roots.has(p.root) ? p.root : null) === root)
+      .map((p) => <OwnPost key={`post-${p.id}`} p={p} />);
+
   return (
     <>
       <PageHeader
@@ -356,43 +471,55 @@ export function HubGroupPage({ namespace, entity, openNav }: { namespace: string
             </button>
           )}
         </section>
-        {!note && <PostBox group={group} replyTo={replyTo} clearReply={() => setReplyTo(null)} />}
+        {!note && (
+          <section>
+            <h2>Post</h2>
+            {writing ? (
+              <PostBox
+                group={group}
+                replyTo={null}
+                placeholder={`Post to ${g?.display_name || entity}`}
+                onPosted={posted}
+                onClose={() => setWriting(false)}
+              />
+            ) : (
+              <button className="btn small" onClick={() => setWriting(true)}>
+                Write a post
+              </button>
+            )}
+          </section>
+        )}
         <section>
           <h2>History</h2>
           {historyNote && <div className="notice">History: {historyNote}.</div>}
-          {!historyNote && records.length === 0 && <div className="empty">No messages.</div>}
-          <ol className="hub-history">
-            {byThread(records, group).map((item) =>
+          {!loaded && <div className="empty">Loading…</div>}
+          {loaded && !historyNote && !error && items.length === 0 && posts.length === 0 && (
+            <div className="empty">No messages.</div>
+          )}
+          <div className="hub-history">
+            {own(null)}
+            {items.map((item) =>
               item.kind === "flat" ? (
-                <Record key={idOf(item.record)} r={item.record} />
+                record(item.record, null)
               ) : (
-                <li key={item.root} className="hub-thread">
-                  <ol>
-                    {item.record ? (
-                      <Record r={item.record} onReply={reply && (() => reply({ root: item.root, parent: item.root }))} />
-                    ) : (
-                      <li className="faint">Thread {item.root}: its first message is older; load older messages to see it.</li>
-                    )}
-                    {item.followUps.length > 0 && (
-                      <li>
-                        <ol className="hub-follow-ups">
-                          {item.followUps.map((f) => (
-                            <Record
-                              key={idOf(f)}
-                              r={f}
-                              onReply={reply && (() => reply({ root: item.root, parent: idOf(f) }))}
-                            />
-                          ))}
-                        </ol>
-                      </li>
-                    )}
-                  </ol>
-                </li>
+                <div key={item.root} className="hub-thread" role="group" aria-label="Thread">
+                  {item.record ? (
+                    record(item.record, item.root)
+                  ) : (
+                    <div className="faint hub-older" title={item.root}>
+                      This thread's first message is older; load older messages to see it.
+                    </div>
+                  )}
+                  <div className="hub-follow-ups">
+                    {item.followUps.map((f) => record(f, item.root))}
+                    {own(item.root)}
+                  </div>
+                </div>
               ),
             )}
-          </ol>
-          {historyToken && (
-            <button className="btn small" disabled={busy} onClick={() => readHistory(historyToken)}>
+          </div>
+          {history.token && (
+            <button className="btn small" disabled={busy} onClick={() => readHistory(history.token)}>
               Older
             </button>
           )}
@@ -402,212 +529,223 @@ export function HubGroupPage({ namespace, entity, openNav }: { namespace: string
   );
 }
 
-/** One history record, with a reply action when it may be answered. */
-function Record({ r, onReply }: { r: HubHistoryRecord; onReply?: () => void }) {
+const replyButton = (id: string) => `reply-${id}`;
+
+/** `Theo` of `will/Theo`. */
+const shortName = (e: HubEntity | null) => e?.entity_id.split("/").pop() || "?";
+
+/** Who wrote a record: the name, linked for an agent here, then its owner and home. */
+function Author({ e, here }: { e: HubEntity | null; here?: string }) {
+  const board = useBoardIfAny();
+  if (!e) return <span className="faint">?</span>;
+  const cut = e.entity_id.lastIndexOf("/");
+  const name = e.entity_id.slice(cut + 1);
+  const local = e.namespace === here;
+  const owner = cut > 0 ? e.entity_id.slice(0, cut) : "";
+  const agent = local && owner ? board?.agent(name) : undefined;
   return (
-    <li>
-      <div className="faint">
-        {ref(r.sender)}
-        {r.reported && <span title="reported by the sender's home"> (reported)</span>} ·{" "}
-        {new Date(r.authored_at_unix_micros / 1000).toLocaleString()}
-        {onReply && (
-          <>
-            {" "}
-            ·{" "}
-            <button className="link" onClick={onReply}>
-              Reply
-            </button>
-          </>
-        )}
-      </div>
-      {r.cc && r.cc.length > 0 && <div className="faint">cc {r.cc.join(", ")}</div>}
-      <div className="hub-body">
-        {isText(r.content_type) ? r.body : <span className="faint">({r.content_type}, not shown)</span>}
-      </div>
-    </li>
+    <span title={ref(e)}>
+      {agent && same(agent.owner, owner) ? (
+        <NameLink to={paths.agent(agent.name)} className="agent">
+          {name}
+        </NameLink>
+      ) : (
+        <span className={!local ? "remote" : owner ? "agent" : "human"}>{name}</span>
+      )}
+      <span className="faint">
+        {" "}
+        {owner}@{e.namespace}
+      </span>
+    </span>
   );
 }
 
-const POLL_MS = 2000;
-const POLL_FOR_MS = 30000;
-/** Send states that no longer change. */
-const FINAL = new Set(["received", "rejected"]);
+/**
+ * One history record, as a card: the viewer's own posts, others here, and
+ * other homes each have their colours. `children` sits under it.
+ */
+function Record({
+  r,
+  here,
+  me,
+  notice,
+  onReply,
+  children,
+}: {
+  r: HubHistoryRecord;
+  here?: string;
+  me?: string;
+  notice: boolean;
+  onReply: (() => void) | null;
+  children?: ReactNode;
+}) {
+  const at = new Date(r.authored_at_unix_micros / 1000).toISOString();
+  const local = !!here && r.sender?.namespace === here;
+  const cls = notice ? "card" : !local ? "groupmail" : same(r.sender?.entity_id, me) ? "side own" : "side";
+  return (
+    <>
+      <article className={`msg ${cls}`}>
+        <div className="msg-head">
+          <span className="names">
+            {notice ? <span className="faint">Notice from the group</span> : <Author e={r.sender} here={here} />}
+            {r.reported && !local && (
+              <span className="faint" title="reported by the sender's home">
+                {" "}
+                (reported)
+              </span>
+            )}
+          </span>
+          <span className="when">
+            <span title={fullTime(at)}>{clock(at)}</span>
+            {onReply && (
+              <>
+                {" · "}
+                <button id={replyButton(idOf(r))} className="link" onClick={onReply}>
+                  Reply
+                </button>
+              </>
+            )}
+          </span>
+        </div>
+        {r.cc && r.cc.length > 0 && <div className="faint hub-cc">cc {r.cc.map(remoteLabel).join(", ")}</div>}
+        <div className="msg-body">
+          {isText(r.content_type) ? (
+            <Markdown text={r.body} />
+          ) : (
+            <span className="faint">({r.content_type}, not shown)</span>
+          )}
+        </div>
+      </article>
+      {children}
+    </>
+  );
+}
 
-/** Post as the person or one of their agents that holds a write grant. */
+/** A post made here that the history doesn't show yet, with its state. */
+function OwnPost({ p }: { p: Post }) {
+  return (
+    <article className="msg side own">
+      <div className="msg-head">
+        <span className="names">{p.sender}</span>
+        <span className={p.state === "rejected" ? "error-text" : "when"}>
+          {p.state}
+          {p.detail && `: ${p.detail}`}
+        </span>
+      </div>
+      <div className="msg-body">
+        <Markdown text={p.body} />
+      </div>
+    </article>
+  );
+}
+
+/** Post as the person or one of their agents that may: a new thread, or a reply. */
 function PostBox({
   group,
   replyTo,
-  clearReply,
+  placeholder,
+  onPosted,
+  onClose,
 }: {
   group: HubEntity;
   replyTo: ReplyTo | null;
-  clearReply: () => void;
+  placeholder: string;
+  onPosted: (p: Post) => void;
+  onClose: () => void;
 }) {
-  const [senders, setSenders] = useState<string[] | null>(null);
-  const [complete, setComplete] = useState(true);
-  // Whether the senders were read for a thread reply, and whether the group
-  // takes thread replies from anyone (D137).
-  const [forThread, setForThread] = useState(false);
-  const [openReplies, setOpenReplies] = useState(false);
+  const board = useBoardIfAny();
+  const [info, setInfo] = useState<HubGroupResponse | null>(null);
   const [sender, setSender] = useState("");
-  const [body, setBody] = useState("");
-  const [posts, setPosts] = useState<Post[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const started = useRef(0);
-  // D138: `@` offers people to cc. The sender's home delivers the cc.
-  const box = useRef<HTMLTextAreaElement>(null);
-  const cc = useCc(box, setBody);
+  const draftKey = `hub:${ref(group)}:${replyTo?.parent ?? "new"}`;
 
-  const edit = (text: string, caret: number) => {
-    setBody(text);
-    cc.edit(text, caret);
-  };
-
-  const open = async () => {
-    setError(null);
-    try {
-      const thread = !!replyTo;
-      const r = await rpc<HubGroupResponse>("hub_group", { group, senders: true, thread_reply: thread });
-      setSenders(r.senders);
-      setComplete(r.senders_complete);
-      setForThread(thread);
-      setOpenReplies(thread && !!r.open_thread_replies);
-      setSender(r.senders[0] ?? "");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
-
-  const post = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const thread = replyTo ? { thread_root: replyTo.root, in_reply_to: replyTo.parent } : {};
-      // A cc that could not be checked holds the post; its chip says why.
-      const list = await cc.settle();
-      if (list === null) return;
-      const r = await rpc<{ message_id: number; state: string }>("hub_group_post", {
-        group,
-        sender,
-        body,
-        ...thread,
-        ...(list.length > 0 ? { cc: list } : {}),
-      });
-      setPosts((old) => [{ id: r.message_id, sender, body, state: r.state }, ...old]);
-      setBody("");
-      cc.clear();
-      clearReply();
-      started.current = Date.now();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  // A reply opens the box. Who may post differs between a thread reply and a
-  // new post when the group takes thread replies from anyone, so switching
-  // between them reads the senders again.
+  // Who may post differs between a thread reply and a new post when the
+  // group takes thread replies from anyone (D137).
+  const thread = !!replyTo;
   useEffect(() => {
-    if (replyTo ? senders === null || !forThread : senders !== null && forThread) void open();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [replyTo]);
+    let gone = false;
+    rpc<HubGroupResponse>("hub_group", { group, senders: true, thread_reply: thread }).then(
+      (r) => {
+        if (gone) return;
+        setInfo(r);
+        setSender(r.senders[0] ?? "");
+      },
+      (e) => !gone && setError(e instanceof Error ? e.message : String(e)),
+    );
+    return () => {
+      gone = true;
+    };
+  }, [group, thread]);
 
-  // Posts are read again until each is received or rejected (a sent post
-  // can still be rejected), for a while after the last post.
-  const [tick, setTick] = useState(0);
-  const open_ = posts.filter((p) => !FINAL.has(p.state)).map((p) => p.id);
-  const key = open_.join(",");
-  useEffect(() => {
-    if (!key || Date.now() - started.current > POLL_FOR_MS) return;
-    const t = setTimeout(async () => {
-      try {
-        const r = await rpc<{ states: { message_id: number; state: string }[] }>("hub_post_states", {
-          message_ids: key.split(",").map(Number),
-        });
-        setPosts((old) =>
-          old.map((p) => ({ ...p, state: r.states.find((s) => s.message_id === p.id)?.state ?? p.state })),
-        );
-      } catch {
-        // Read again on the next tick.
-      }
-      setTick((n) => n + 1);
-    }, POLL_MS);
-    return () => clearTimeout(t);
-  }, [key, tick]);
+  const close = (
+    <button className="btn small" onClick={onClose}>
+      Close
+    </button>
+  );
+  if (!info || info.senders.length === 0) {
+    return (
+      <div className="hub-post-note">
+        <span className={error ? "error-text" : "faint"}>
+          {error ??
+            (info ? "Neither you nor any of your agents holds a write grant on this group." : "Checking who may post…")}
+        </span>
+        {close}
+      </div>
+    );
+  }
+
+  const submit = async (body: string, cc: string[]) => {
+    const r = await rpc<{ message_id: number; state: string }>("hub_group_post", {
+      group,
+      sender,
+      body,
+      ...(replyTo ? { thread_root: replyTo.root, in_reply_to: replyTo.parent } : {}),
+      ...(cc.length > 0 ? { cc } : {}),
+    });
+    onPosted({ id: r.message_id, sender, body, state: r.state, detail: "", root: replyTo?.root ?? null });
+    // Closing drops the box before it can clear its draft. Text typed during
+    // the send stays, in an open box.
+    const draft = loadDraft(draftKey);
+    if (!draft || draft === body) {
+      saveDraft(draftKey, "");
+      onClose();
+    }
+    return true;
+  };
 
   return (
-    <section className="hub-post">
-      <h2>Post</h2>
-      {senders === null ? (
-        <button className="btn small" onClick={open}>
-          Write a post
-        </button>
-      ) : senders.length === 0 ? (
-        <div className="faint">Neither you nor any of your agents holds a write grant on this group.</div>
-      ) : (
+    <Composer
+      draftKey={draftKey}
+      placeholder={placeholder}
+      cc
+      onSubmit={submit}
+      hint={`Every member gets it. Type @ to cc someone${thread ? ", who gets it as a direct message that names the thread" : ""}.`}
+      above={
         <>
-          {!complete && (
+          {!info.senders_complete && (
             <div className="notice">
               Couldn't read every write grant, so every sender is offered. The group's home may refuse the post.
             </div>
           )}
-          <label className="field">
-            <span>Post as</span>
-            <select className="input" value={sender} onChange={(e) => setSender(e.target.value)}>
-              {senders.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-          </label>
-          {openReplies && <p className="faint">This group accepts thread replies from anyone.</p>}
-          <p className="faint">A post through an agent is the agent's: replies go to it.</p>
-          {replyTo && (
-            <div className="notice">
-              Replying in thread {replyTo.root}
-              {replyTo.parent !== replyTo.root && <>, to {replyTo.parent}</>}.{" "}
-              <button className="link" onClick={clearReply}>
-                Cancel
-              </button>
-            </div>
-          )}
-          <textarea
-            ref={box}
-            className="input"
-            value={body}
-            onChange={(e) => edit(e.target.value, e.target.selectionStart)}
-            onBlur={() => cc.close()}
-            onKeyDown={(e) => {
-              cc.key(e);
-            }}
-            rows={3}
-            aria-label="Post"
-          />
-          <CcField cc={cc} disabled={busy} />
-          <p className="faint">
-            Type @ to cc someone: they get the post as a direct message{replyTo ? " that names the thread" : ""}.
-          </p>
-          <button className="btn primary small" disabled={busy || !body.trim() || !sender} onClick={post}>
-            Post
-          </button>
+          <div className="hub-post-as">
+            <label>
+              Post as{" "}
+              <select className="input" value={sender} onChange={(e) => setSender(e.target.value)}>
+                {info.senders.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {!same(sender, board?.me.name) && <span className="faint">Replies go to {sender}.</span>}
+            {thread && info.open_thread_replies && (
+              <span className="faint">This group accepts thread replies from anyone.</span>
+            )}
+            {close}
+          </div>
         </>
-      )}
-      {error && <div className="notice error">{error}</div>}
-      {posts.length > 0 && (
-        <ul className="hub-posts">
-          {posts.map((p) => (
-            <li key={p.id}>
-              <span className="faint">
-                {p.sender} · {p.state}
-              </span>{" "}
-              {p.body}
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
+      }
+    />
   );
 }

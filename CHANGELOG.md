@@ -8,6 +8,17 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Changed
+
+- Web: a Hub group's history reads like a conversation. Messages are cards
+  with Markdown and a header coloured by who wrote them (you, others here,
+  other homes), with a thread's replies set in under its first message.
+  **Reply** opens a box under the message it answers instead of moving to the
+  top of the page. A post shows in its thread with its state until the
+  group's home has it, then the history updates by itself. The post and reply
+  boxes work like the conversation's: Enter sends, Shift-Enter adds a line,
+  drafts are kept in the browser, and dictation is offered.
+
 ## 0.58.0 - 2026-12-23
 
 ### Added
