@@ -652,6 +652,13 @@ pub async fn run(dir: &Path, as_human: Option<&str>, args: HeadlessRunArgs) -> R
                         let joined = !outbox.delivers() && next.iter().any(|m| owner_chat(m, &owner));
                         if joined {
                             text.push_str(&format!("\n\n(From here on, your plain text in this turn is sent to {owner}.)"));
+                        } else if !outbox.delivers()
+                            && let [m] = next.as_slice()
+                            && owner_direct(m, &owner)
+                        {
+                            // A blocker's answer or cancel notice leaves the turn quiet.
+                            text.push_str("\n\n");
+                            text.push_str(&blocker_note(&owner, m.blocker_id));
                         }
                         match agent_harness.steer(&text).await {
                             Ok(()) => {
@@ -1568,8 +1575,8 @@ fn quiet_note(owner: &str) -> String {
     )
 }
 
-/// Added to the prompt of a turn that the owner's answer to a blocker, or
-/// their cancelling it, started.
+/// Added to the owner's answer to a blocker, or their cancelling it, where it
+/// starts a turn or is steered into a quiet one.
 fn blocker_note(owner: &str, blocker: Option<i64>) -> String {
     let replaces = blocker.map_or(String::new(), |id| {
         format!(" (with replaces {id} if that blocker is yours, to stay in its thread)")
@@ -1577,7 +1584,7 @@ fn blocker_note(owner: &str, blocker: Option<i64>) -> String {
     format!(
         "(This is about a blocker, so your plain text in this turn is not sent to {owner}; it \
          stays in your activity log. If {owner} asked something here, or must decide or know \
-         something, use bbs_blocker_put{replaces}. Do not send one only to acknowledge this.)"
+         something, reply briefly with bbs_blocker_put{replaces}. Do not send one only to acknowledge this.)"
     )
 }
 

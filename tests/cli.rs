@@ -5999,6 +5999,62 @@ fn a_thread_message_survives_a_restart(mode: Mode) {
     assert_eq!(rig.count("thread_reply"), 0);
 }
 
+fn headless_a_blocker_answer_steered_into_a_quiet_turn_keeps_it_quiet(mode: Mode) {
+    let bbs = Bbs::with_mode("quiet-steer", mode);
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_codex.py");
+    let dir = bbs.home.join(".config/bbs");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("config.toml"),
+        format!(
+            "[headless]\nmin_turn_interval = \"0s\"\n[headless.harness.codex]\n\
+             type = \"codex-app-server\"\ncommand = [\"python3\", {fake:?}]\n\
+             provider = \"fakeprovider\"\n"
+        ),
+    )
+    .unwrap();
+    let (_, peer) = bbs.register();
+    let run = RunGuard::start(&bbs, "Zed");
+    bbs.logged("session", 1);
+    let tz = headless_state(&bbs, "Zed")["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = bbs.ok(&["--token", &tz, "blocker", "put", "--json", "Ship it?"]);
+    let out: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let id = out["blocker"]["id"].to_string();
+    bbs.ok(&["--token", &peer, "send", "--to", "Zed", "STEERTWICE"]);
+    bbs.logged_text("the steerable turn", "waiting-steer");
+    bbs.ok(&["blocker", "answer", &id, "which region?"]);
+    bbs.logged_text("the text after the answer", "after steer 1");
+    bbs.ok(&["send", "--to", "Zed", "hello"]);
+    bbs.logged("owner_delivery", 1);
+    bbs.logged("turn_end", 1);
+    run.stop();
+    let records = bbs.records();
+    let steers: Vec<&str> = records
+        .iter()
+        .filter(|r| r["event"] == "steer")
+        .map(|r| r["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(steers.len(), 2, "{steers:?}");
+    assert!(steers[0].contains("which region?"), "{}", steers[0]);
+    assert!(
+        steers[0].contains(&format!("bbs_blocker_put (with replaces {id} ")),
+        "{}",
+        steers[0]
+    );
+    assert!(
+        steers[1].ends_with("(From here on, your plain text in this turn is sent to will.)"),
+        "{}",
+        steers[1]
+    );
+    // Only what was said after the owner's own message reached them.
+    let inbox = bbs.ok(&["read"]);
+    assert!(inbox.contains("after steer 2"), "{inbox}");
+    assert!(!inbox.contains("after steer 1"), "{inbox}");
+}
+
 fn connect_is_for_humans_at_a_terminal(mode: Mode) {
     let bbs = Bbs::with_mode("connect", mode);
     let (_, token) = bbs.register();
@@ -6291,6 +6347,7 @@ both_modes!(
     headless_acp_takes_the_preamble_as_a_system_prompt,
     headless_text_of_turns_others_start_is_not_delivered,
     headless_text_of_a_blocker_answers_turn_is_not_delivered,
+    headless_a_blocker_answer_steered_into_a_quiet_turn_keeps_it_quiet,
     connect_is_for_humans_at_a_terminal,
     control_messages_are_for_owned_agents_only,
     goal_controls_are_for_owned_agents_only,
