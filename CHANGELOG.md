@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.61.0 - 2026-12-24
+
 ### Added
 
 - A color scheme in Neuralwatt's brand palette. On the web, choose Neuralwatt
