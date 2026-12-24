@@ -277,6 +277,8 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
   const send = useCallback(
     async (text: string, cc: string[] = []) => {
       setNotice(null);
+      // Until then Enter doesn't know whether it starts a thread.
+      if (!remote && !board.agentsLoaded) throw new Error("Still loading. Nothing was sent; try again.");
       if (owned && text.trim() === "/answer") {
         if (pendingInput) setAnswering(true);
         else setNotice(`${agent} has no questions waiting.`);
@@ -289,7 +291,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
       await rpc("send", { to: agent, body: text, ...(cc.length > 0 ? { cc } : {}) });
       return true;
     },
-    [agent, owned, side, pendingInput],
+    [agent, owned, remote, board.agentsLoaded, side, pendingInput],
   );
 
   const cancelTurn = async () => {
@@ -340,12 +342,14 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
   const sendThread = useSendThread();
   const startThread = useCallback(
     async (text: string) => {
+      // Commands are never messages, whichever button.
+      if (["/answer", "/context"].includes(text.trim())) return send(text);
       setNotice(null);
       await sendThread({ agent }, text);
       setNotice(`Sent in a thread. ${agent} replies on the Threads page.`);
       return true;
     },
-    [agent, sendThread],
+    [agent, send, sendThread],
   );
 
   const context = contextLabel(side);

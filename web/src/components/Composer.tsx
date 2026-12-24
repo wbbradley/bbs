@@ -10,8 +10,9 @@ export interface ComposerHandle {
 }
 
 /**
- * A growing text box. Enter sends; Shift-Enter adds a line; with `onLater`,
- * ⌘-Enter or Ctrl-Enter saves the text for later instead. The draft is kept
+ * A growing text box. Enter sends, or with `onThread` starts a thread, which
+ * leaves the plain send a button without a key; Shift-Enter adds a line; with
+ * `onLater`, ⌘-Enter or Ctrl-Enter saves the text for later instead. The draft is kept
  * in this browser per discussion until it is sent or saved.
  */
 export const Composer = forwardRef<
@@ -47,9 +48,14 @@ export const Composer = forwardRef<
   useFit(area, text);
 
   // Another way out (Later, a thread) takes the text alone; a send carries the cc.
+  // A thread is what Enter does, so it must not drop a cc unasked.
   const submit = async (other?: (text: string) => Promise<boolean>) => {
     const body = text;
     if (disabled || !body.trim() || sending) return;
+    if (other && other === onThread && cc.chips.length > 0) {
+      setError("A thread can't cc anyone. Use Chat, or remove the cc.");
+      return;
+    }
     setSending(!other ? "send" : other === onThread ? "thread" : "later");
     setError(null);
     try {
@@ -100,7 +106,7 @@ export const Composer = forwardRef<
                 submit(onLater);
               } else if (sendsOnEnter(e.nativeEvent)) {
                 e.preventDefault();
-                submit();
+                submit(onThread);
               }
             }}
           />
@@ -108,21 +114,26 @@ export const Composer = forwardRef<
           {onThread && (
             <button
               className="btn small"
-              title="Send this in a thread: the reply comes there, not here"
-              onClick={() => submit(onThread)}
+              title="Send this here: the reply comes in this conversation"
+              onClick={() => submit()}
               disabled={disabled || sending !== null || !text.trim()}
             >
-              Start thread
+              Chat
             </button>
           )}
-          <button className="btn primary small" onClick={() => submit()} disabled={disabled || sending !== null || !text.trim()}>
-            {sending === "later" ? "Saving…" : sending ? "Sending…" : "Send"}
+          <button
+            className="btn primary small"
+            title={onThread && "Send this in a thread: the reply comes there, not here"}
+            onClick={() => submit(onThread)}
+            disabled={disabled || sending !== null || !text.trim()}
+          >
+            {sending === "later" ? "Saving…" : sending ? "Sending…" : onThread ? "Start thread" : "Send"}
           </button>
         </div>
         <div className="composer-hint">
           <span className={error ? "error-text" : undefined}>{error ?? hint}</span>
           <span className="spacer" />
-          <span className="keys">Enter sends · {onLater && `${LATER_KEY} saves for later · `}Shift-Enter new line</span>
+          <span className="keys">Enter {onThread ? "starts a thread" : "sends"} · {onLater && `${LATER_KEY} saves for later · `}Shift-Enter new line</span>
         </div>
       </div>
     </div>

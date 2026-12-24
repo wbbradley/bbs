@@ -210,7 +210,12 @@ export const NEW_THREAD_DRAFT = "thread-new";
 const NEW_THREAD_AGENT = "thread-new-agent";
 
 /** Open a thread with one of your agents, at first `suggested`. */
-export function NewThread({ suggested, onOpened }: { suggested?: string; onOpened: (thread: number, agent: string) => void }) {
+export function NewThread({ suggested, onOpened, onCancel }: {
+  suggested?: string;
+  onOpened: (thread: number, agent: string) => void;
+  /** Told once the text is discarded. */
+  onCancel: () => void;
+}) {
   const board = useBoard();
   const send = useSendThread();
   const [text, setText] = useState(() => loadDraft(NEW_THREAD_DRAFT));
@@ -232,14 +237,17 @@ export function NewThread({ suggested, onOpened }: { suggested?: string; onOpene
     // Kept together: a suggestion may differ when the text is next shown.
     saveDraft(NEW_THREAD_AGENT, value ? agent : "");
   };
+  const discard = () => {
+    saveDraft(NEW_THREAD_DRAFT, "");
+    saveDraft(NEW_THREAD_AGENT, "");
+  };
   const start = async () => {
     if (busy || !agent || !text.trim()) return;
     setBusy(true);
     setError(null);
     try {
       const thread = await send({ agent }, text);
-      saveDraft(NEW_THREAD_DRAFT, "");
-      saveDraft(NEW_THREAD_AGENT, "");
+      discard();
       onOpened(thread, agent);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -286,6 +294,9 @@ export function NewThread({ suggested, onOpened }: { suggested?: string; onOpene
       <div className="composer-hint">
         <span className={error ? "error-text" : ""}>{error}</span>
         <span className="spacer" />
+        <button className="btn small" disabled={busy} title="Discard this text" onClick={() => (discard(), onCancel())}>
+          Cancel
+        </button>
         <button className="btn small primary" disabled={busy || !agent || !text.trim()} onClick={start}>
           {busy ? "Sending…" : "Start thread"}
         </button>

@@ -67,9 +67,10 @@ export function LaterItem({
   const editable = board.has("later-edit.v1") && !m.retired;
   const movable = board.has("later-move.v1");
   const unassigned = agent_id === 0;
-  // Only your own agents answer in threads.
+  // Only your own agents answer in threads; one not picked yet may be one.
   const threadable =
-    board.has(THREADS) && board.has("later-thread.v1") && !m.retired && !unassigned && reachable(board.agent(agent), board.me.name);
+    board.has(THREADS) && board.has("later-thread.v1") && !m.retired &&
+    (unassigned || reachable(board.agent(agent), board.me.name));
   const [text, setText] = useState(() => {
     const kept = loadLaterEdit(laterEditKey(id));
     return kept?.stored === m.body ? kept.text : m.body;
@@ -302,24 +303,29 @@ export function LaterItem({
           {status}
         </span>
         <span className="spacer" />
+        <button
+          className={`btn small${threadable ? "" : " primary"}`}
+          disabled={busy !== null || m.retired || unassigned || !storable(text)}
+          title={
+            m.retired ? `${m.agent} retired`
+              : unassigned ? "Pick an agent first"
+              : threadable ? `Send to ${m.agent} now: the reply comes in your conversation`
+              : `Send to ${m.agent} now`
+          }
+          onClick={() => act("send")}
+        >
+          {busy === "send" ? "Sending…" : threadable ? "Chat" : "Send"}
+        </button>
         {threadable && (
           <button
-            className="btn small"
-            disabled={busy !== null || !storable(text)}
-            title={`Send to ${m.agent} in a thread: the reply comes on the Threads page`}
+            className="btn small primary"
+            disabled={busy !== null || unassigned || !storable(text)}
+            title={unassigned ? "Pick an agent first" : `Send to ${m.agent} in a thread: the reply comes on the Threads page`}
             onClick={() => act("thread")}
           >
             {busy === "thread" ? "Sending…" : "Start thread"}
           </button>
         )}
-        <button
-          className="btn small primary"
-          disabled={busy !== null || m.retired || unassigned || !storable(text)}
-          title={m.retired ? `${m.agent} retired` : unassigned ? "Pick an agent first" : `Send to ${m.agent} now`}
-          onClick={() => act("send")}
-        >
-          {busy === "send" ? "Sending…" : "Send"}
-        </button>
         <button className="btn small ghost danger" disabled={busy !== null} onClick={() => act("delete")}>
           Delete
         </button>

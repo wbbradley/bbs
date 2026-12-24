@@ -545,6 +545,17 @@ describe("changing the agent", () => {
     expect(screen.queryByDisplayValue("hello there")).toBeNull();
   });
 
+  it("makes a thread the main way to send, except to others' agents", async () => {
+    server([message(1, "mine"), { ...message(2, "theirs", 9), agent: "Ana" }, { ...message(3, "nobody's", 0), agent: "" }]);
+    await page([...WITH_MOVE.capabilities, "threads.v1", "later-thread.v1", "later-unassigned.v1"]);
+    const buttons = (text: string) =>
+      [...screen.getByDisplayValue(text).closest(".later-item")!.querySelectorAll<HTMLButtonElement>(".later-meta button")]
+        .map((b) => `${b.textContent}${b.className.includes("primary") ? "*" : ""}${b.disabled ? " off" : ""}`);
+    expect(buttons("mine")).toEqual(["Chat", "Start thread*", "Delete"]);
+    expect(buttons("theirs")).toEqual(["Send*", "Delete"]);
+    expect(buttons("nobody's")).toEqual(["Chat off", "Start thread* off", "Delete"]);
+  });
+
   it("offers no thread where the server would send to the chat instead", async () => {
     server([message(1, "hello")]);
     await page([...WITH_MOVE.capabilities, "threads.v1"]);

@@ -8,6 +8,16 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Changed
+
+- Web: in a conversation with an agent of yours, Enter and the main button now
+  start a thread. **Send** is renamed **Chat** and has no key. A thread can't
+  cc anyone, so a message with a cc needs **Chat**.
+- Web: **Start thread** is also the main button on messages saved for later,
+  with **Chat** beside it.
+- Web: a new thread's **Close** is now **Cancel**, beside **Start thread**, and
+  discards the text.
+
 ### Added
 
 - Web: show one agent's threads on the Threads page. The ⚑ count beside an
