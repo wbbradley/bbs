@@ -373,13 +373,14 @@ to choose **Write anyway**. Its
 name in the Feed links there. Needs a server advertising `remote-mail.v1`.
 
 **Later** on an agent's page keeps messages you want to send it once it's free,
-so they don't distract it now. Each saved message has **Send**, which sends it as
-an ordinary direct message from you, and **Delete**. Its text can be edited in
-place: it is stored by itself when you pause typing, and **Send** stores it
-first, so what you see is what is sent. The last save wins between browsers.
-**Start thread** sends it in a thread instead, to an agent of yours.
+so they don't distract it now. Each saved message for an agent of yours has
+**Start thread**, which sends it in a thread, **Chat**, which sends it as an
+ordinary direct message from you, and **Delete**. For anyone else's agent there
+is only **Send**, a direct message. Its text can be edited in place: it is
+stored by itself when you pause typing, and sending stores it first, so what
+you see is what is sent. The last save wins between browsers.
 The **Later** page in the sidebar lists the messages you've saved for every
-agent, oldest first, with the same editing, Send and Delete. The agent each
+agent, oldest first, with the same editing and buttons. The agent each
 one is for is a menu there: pick another to change who gets it, or
 **Unassigned** for none yet. **New** there saves a message for an agent you
 pick, or unassigned; it can be sent once it has an agent.
@@ -478,7 +479,8 @@ group's page; anything else opens in place with the records around it. The
 launcher is 75% of the window's width. Enter opens the selected result; Esc, a click
 outside or `Cmd-K` again closes it and puts focus back where it was,
 such as your place in a draft. In conversation and blocker reply boxes, Enter
-sends and Shift-Enter adds a line. Conversation inputs have no chevron, keep
+sends, or starts a thread in a conversation with an agent of yours, and
+Shift-Enter adds a line. Conversation inputs have no chevron, keep
 empty placeholders to one row, and refit their height when their width changes,
 preserving the text you type.
 
@@ -510,8 +512,9 @@ is a reply under it. The closed list needs a server advertising
 blockers" hides it in this browser.
 
 On a server with `threads.v1` the page is called **Threads**. **New** opens a
-thread with one of your agents, as does **Start thread** beside **Send** in a
-conversation, which sends the text in a thread instead of the chat. The agent
+thread with one of your agents; **Cancel** there discards the text. Enter or
+**Start thread** in a conversation with one of your agents opens one too;
+**Chat** beside it sends the text to the conversation instead. The agent
 replies on this page, not in the conversation, where your own message links to
 its thread. Threads whose agent has yet to reply are listed under **Waiting for
 an agent**; **Stop waiting** takes one off the list without telling the agent.

@@ -168,15 +168,14 @@ export function BlockersPage({ openNav }: PageProps) {
       </>}
       openNav={openNav}
     >
-      {canWrite && (
-        <button className="btn primary small" aria-expanded={writing} onClick={() => setWriting(!writing)}>
-          {writing ? "Close" : "New"}
-        </button>
+      {canWrite && !writing && (
+        <button className="btn primary small" onClick={() => setWriting(true)}>New</button>
       )}
     </PageHeader>
     {canWrite && writing && (
       <NewThread
         suggested={only?.name}
+        onCancel={() => setWriting(false)}
         onOpened={(id, agent) => {
           // One with another agent would be missing from the filtered list.
           const stays = !only || same(only.name, agent);

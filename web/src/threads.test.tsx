@@ -10,6 +10,7 @@ import { Composer } from "./components/Composer";
 import { MessageView } from "./components/MessageView";
 import { Nav } from "./Nav";
 import { BlockersPage } from "./pages/Blockers";
+import { Conversation } from "./pages/Conversation";
 import { go } from "./router";
 import { useBoard } from "./store";
 import { Board, INFO } from "./test/setup";
@@ -284,6 +285,28 @@ describe("threads", () => {
     });
   });
 
+  it("discards a new thread's text for good on Cancel", async () => {
+    await page();
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    fireEvent.change(screen.getByLabelText("Agent to start a thread with"), { target: { value: "Zed" } });
+    fireEvent.change(screen.getByLabelText("New thread"), { target: { value: "never mind" } });
+    // Leaving the page keeps it.
+    cleanup();
+    await page();
+    expect((screen.getByLabelText("New thread") as HTMLTextAreaElement).value).toBe("never mind");
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(cancel.nextElementSibling!.textContent).toBe("Start thread");
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+    fireEvent.click(cancel);
+    expect(screen.queryByLabelText("New thread")).toBeNull();
+    cleanup();
+    await page();
+    expect(screen.queryByLabelText("New thread")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    expect((screen.getByLabelText("New thread") as HTMLTextAreaElement).value).toBe("");
+    expect((screen.getByLabelText("Agent to start a thread with") as HTMLSelectElement).value).toBe("");
+  });
+
   it("reads an informational reply at the first sign of its reader, and keeps it in view", async () => {
     open = [reply(5), reply(6, { thread_id: 4 })];
     await page();
@@ -455,6 +478,72 @@ describe("threads", () => {
     render(<Board info={CAPS}><Nav onSearch={() => {}} /></Board>);
     await act(async () => {});
     expect(screen.getByText("Threads")).toBeTruthy();
+  });
+
+  it("is what Enter does in a conversation, with Chat a button of its own", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true);
+    const onThread = vi.fn().mockResolvedValue(true);
+    render(<Composer draftKey="y" placeholder="Message Zed" onSubmit={onSubmit} onThread={onThread} />);
+    const area = screen.getByPlaceholderText("Message Zed") as HTMLTextAreaElement;
+    expect(screen.getByText(/Enter starts a thread/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    fireEvent.change(area, { target: { value: "one" } });
+    await act(async () => fireEvent.keyDown(area, { key: "Enter" }));
+    expect(onThread).toHaveBeenCalledExactlyOnceWith("one");
+    expect(onSubmit).not.toHaveBeenCalled();
+    fireEvent.change(area, { target: { value: "two" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Chat" })));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith("two", []);
+    expect(onThread).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds a message with a cc rather than drop the cc", async () => {
+    api.auto.set("list_agents", () => ({ agents: [{ ...ZED, groups: [], retired: false }], humans: [{ name: "bob" }] }));
+    const onSubmit = vi.fn().mockResolvedValue(true);
+    const onThread = vi.fn();
+    render(<Composer draftKey="z" placeholder="Message Zed" onSubmit={onSubmit} onThread={onThread} cc />);
+    const area = screen.getByPlaceholderText("Message Zed") as HTMLTextAreaElement;
+    await act(async () => fireEvent.change(area, { target: { value: "ask @bob", selectionStart: 8 } }));
+    // This Enter takes the name; the next would start a thread.
+    fireEvent.keyDown(area, { key: "Enter" });
+    await act(async () => fireEvent.keyDown(area, { key: "Enter" }));
+    expect(onThread).not.toHaveBeenCalled();
+    expect(screen.getByText(/A thread can't cc anyone/)).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Chat" })));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith("ask @bob ", ["bob"]);
+  });
+
+  it("still runs commands typed in a conversation, and sends nothing before the agents and the server are known", async () => {
+    api.auto.set("list_agents", () => new Promise(() => {}));
+    api.auto.set("list_threads", () => ({ threads: [], has_more: false }));
+    const open = (info: typeof CAPS | null = CAPS) => render(<Board info={info}><Conversation agent="Zed" openNav={() => {}} /></Board>);
+    open();
+    const type = async (text: string) => {
+      const area = screen.getByPlaceholderText("Message Zed");
+      fireEvent.change(area, { target: { value: text } });
+      await act(async () => fireEvent.keyDown(area, { key: "Enter" }));
+    };
+    await type("too soon");
+    expect(screen.getByText(/Still loading/)).toBeTruthy();
+    expect(api.pending("send")).toHaveLength(0);
+    cleanup();
+    localStorage.clear();
+    api.auto.set("list_agents", () => ({ agents: [{ ...ZED, groups: [], retired: false, send_only: false }], humans: [] }));
+    open(null);
+    await act(async () => {});
+    await type("too soon");
+    expect(screen.getByText(/Still loading/)).toBeTruthy();
+    expect(api.pending("send")).toHaveLength(0);
+    cleanup();
+    localStorage.clear();
+    open();
+    await act(async () => {});
+    await type("/context");
+    expect(screen.getByText("Context not reported.")).toBeTruthy();
+    expect(api.pending("send_thread")).toHaveLength(0);
+    await type("hello");
+    expect(api.take("send_thread").req).toMatchObject({ agent: "Zed", body: "hello" });
+    expect(api.pending("send")).toHaveLength(0);
   });
 
   it("starts from the composer, and links a thread's message in the conversation", async () => {
