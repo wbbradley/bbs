@@ -172,6 +172,8 @@ export const paths = {
     `/hub-groups/${encodeURIComponent(namespace)}/${encodeURIComponent(entity)}`,
   blockers: "/blockers",
   blocker: (id: number) => `/blockers/${id}`,
+  /** The Threads page showing only this agent's. */
+  blockersOf: (agent: string) => `/blockers?agent=${encodeURIComponent(agent)}`,
   /** The open queue with this chain selected. */
   blockerInQueue: (root: number) => `/blockers?root=${root}`,
   /** The Threads page with this thread open. */

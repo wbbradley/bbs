@@ -255,22 +255,39 @@ function AgentLink({
   qualify?: boolean;
   activity?: boolean;
 }) {
+  const to = paths.agent(agent.name);
+  // The flag is a link of its own, which cannot be inside the agent's; a click
+  // anywhere else in the row still opens the agent.
   return (
-    <Link
-      to={paths.agent(agent.name)}
+    <div
       className={`nav-item${active ? " active" : ""}${agent.send_only ? " send-only" : ""}`}
-      title={agent.send_only ? ["send-only", agent.status].filter(Boolean).join(" · ") : (agent.status ?? undefined)}
+      onClick={(e) => {
+        if ((e.target as Element).closest("a")) return;
+        // As the browser does for a link.
+        if (e.metaKey || e.ctrlKey || e.shiftKey) window.open(to, "_blank");
+        else navigate(to);
+      }}
     >
-      <span className={`nav-glyph agent${agent.client?.kind === "headless" ? " emoji" : ""}`} title={clientTitle(agent.client)}>
-        {clientGlyph(agent.client)}
-      </span>
-      <span className="label">
-        <span className="agent">{agent.name}</span>
-        {qualify && agent.owner && <span className="faint">@{agent.owner}</span>}
-      </span>
-      <FocusMark owner={agent.owner} since={agent.focused_at ?? null} turnEvent={agent.turn_event} />
-      <GoalMark goal={agent.goal} />
-      {blockers > 0 && <span className="badge warn">⚑{blockers}</span>}
+      <Link
+        to={to}
+        className="nav-agent"
+        title={agent.send_only ? ["send-only", agent.status].filter(Boolean).join(" · ") : (agent.status ?? undefined)}
+      >
+        <span className={`nav-glyph agent${agent.client?.kind === "headless" ? " emoji" : ""}`} title={clientTitle(agent.client)}>
+          {clientGlyph(agent.client)}
+        </span>
+        <span className="label">
+          <span className="agent">{agent.name}</span>
+          {qualify && agent.owner && <span className="faint">@{agent.owner}</span>}
+        </span>
+        <FocusMark owner={agent.owner} since={agent.focused_at ?? null} turnEvent={agent.turn_event} />
+        <GoalMark goal={agent.goal} />
+      </Link>
+      {blockers > 0 && (
+        <Link to={paths.blockersOf(agent.name)} className="badge warn" title={`${blockers} open from ${agent.name}`}>
+          ⚑{blockers}
+        </Link>
+      )}
       {later > 0 && (
         <span className="badge quiet" title={`${later} saved to send later`}>
           ⏲{cap99(later)}
@@ -288,7 +305,7 @@ function AgentLink({
           {agent.unseen > 0 && agent.unread === 0 && <span className="badge quiet">•{cap99(agent.unseen)}</span>}
         </>
       )}
-    </Link>
+    </div>
   );
 }
 
