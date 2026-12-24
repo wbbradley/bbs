@@ -1725,8 +1725,16 @@ dl.timer-meta dd {
   flex: none;
 }
 @media (max-width: 760px) {
-  /* No room for both, and a phone has no such keys. */
-  .composer-hint > .btn + .keys {
+  /* The text keeps the full width, with the buttons under it. */
+  .composer-box.two-sends {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .composer-box.two-sends textarea {
+    flex-basis: 100%;
+  }
+  /* A phone has no such keys. */
+  .composer-hint > .keys {
     display: none;
   }
 }

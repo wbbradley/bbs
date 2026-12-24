@@ -482,7 +482,7 @@ describe("changing the agent", () => {
   const WITH_MOVE = { ...WITH_EDIT, capabilities: [...WITH_EDIT.capabilities, "later-move.v1"] } as unknown as ServerInfo;
   const live = (id: number, name: string, owner: string, more = {}) => ({ id, name, owner, retired: false, groups: [], ...more });
 
-  const page = async () => {
+  const page = async (capabilities = WITH_MOVE.capabilities) => {
     api.auto.set("list_agents", () => ({
       agents: [
         live(9, "Ana", "bob"),
@@ -492,7 +492,7 @@ describe("changing the agent", () => {
       humans: [],
     }));
     render(
-      <Board info={WITH_MOVE}>
+      <Board info={{ ...WITH_MOVE, capabilities }}>
         <LaterPage openNav={() => {}} />
       </Board>,
     );
@@ -523,6 +523,33 @@ describe("changing the agent", () => {
     fireEvent.click(screen.getByText("Send"));
     await settle();
     expect(requests).toEqual([{ id: 1, agent_id: 9 }]);
+  });
+
+  it("starts a thread with your own agent, storing a waiting edit first", async () => {
+    const s = server([message(1, "hello"), { ...message(2, "hi", 9), agent: "Ana" }]);
+    const requests: unknown[] = [];
+    const send = api.auto.get("send_later")!;
+    api.auto.set("send_later", (req) => {
+      requests.push(req);
+      return send(req);
+    });
+    await page([...WITH_MOVE.capabilities, "threads.v1", "later-thread.v1"]);
+    // Ana is bob's: only its owner has threads with an agent.
+    const start = screen.getByRole("button", { name: "Start thread" });
+    expect(start.closest(".later-item")!.querySelector("textarea")!.value).toBe("hello");
+    fireEvent.change(screen.getByDisplayValue("hello"), { target: { value: "hello there" } });
+    fireEvent.click(start);
+    await settle();
+    expect(requests).toEqual([{ id: 1, agent_id: 7, thread: true }]);
+    expect(s.sent).toEqual(["hello there"]);
+    expect(screen.queryByDisplayValue("hello there")).toBeNull();
+  });
+
+  it("offers no thread where the server would send to the chat instead", async () => {
+    server([message(1, "hello")]);
+    await page([...WITH_MOVE.capabilities, "threads.v1"]);
+    expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Start thread" })).toBeNull();
   });
 
   it("can't be sent while the change is on its way, and keeps the agent if it fails", async () => {

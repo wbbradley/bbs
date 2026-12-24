@@ -376,6 +376,7 @@ so they don't distract it now. Each saved message has **Send**, which sends it a
 an ordinary direct message from you, and **Delete**. Its text can be edited in
 place: it is stored by itself when you pause typing, and **Send** stores it
 first, so what you see is what is sent. The last save wins between browsers.
+**Start thread** sends it in a thread instead, to an agent of yours.
 The **Later** page in the sidebar lists the messages you've saved for every
 agent, oldest first, with the same editing, Send and Delete. The agent each
 one is for is a menu there: pick another to change who gets it, or
@@ -388,7 +389,8 @@ they follow you between browsers, and an agent sees one only when you send it.
 You can keep up to 50 per agent, and 50 unassigned. A retired agent's saved messages can be
 deleted, or moved to another agent, but not edited or sent. Needs a server
 advertising `later-queue.v1`, `later-edit.v1` to edit, `later-move.v1` to
-change the agent, and `later-unassigned.v1` for **New** and unassigned messages.
+change the agent, `later-unassigned.v1` for **New** and unassigned messages, and
+`later-thread.v1` for **Start thread**.
 
 **Hub groups** (D134) appear on the Groups page below BBS's own groups: every
 Hub group each enrolled home shares with this BBS, by namespace, read from
@@ -507,8 +509,8 @@ is a reply under it. The closed list needs a server advertising
 blockers" hides it in this browser.
 
 On a server with `threads.v1` the page is called **Threads**. **New** opens a
-thread with one of your agents, as does **Start thread** under a conversation's
-message box, which sends the text in a thread instead of the chat. The agent
+thread with one of your agents, as does **Start thread** beside **Send** in a
+conversation, which sends the text in a thread instead of the chat. The agent
 replies on this page, not in the conversation, where your own message links to
 its thread. Threads whose agent has yet to reply are listed under **Waiting for
 an agent**; **Stop waiting** takes one off the list without telling the agent.

@@ -80,7 +80,7 @@ export const Composer = forwardRef<
       <div className="composer-inner">
         {above}
         {withCc && <CcField cc={cc} disabled={sending !== null} />}
-        <div className="composer-box" style={sending ? { opacity: 0.7 } : undefined}>
+        <div className={onThread ? "composer-box two-sends" : "composer-box"} style={sending ? { opacity: 0.7 } : undefined}>
           <textarea
             ref={area}
             rows={1}
@@ -105,13 +105,6 @@ export const Composer = forwardRef<
             }}
           />
           <MicButton target={area} value={text} onChange={setText} disabled={disabled} />
-          <button className="btn primary small" onClick={() => submit()} disabled={disabled || sending !== null || !text.trim()}>
-            {sending === "later" ? "Saving…" : sending ? "Sending…" : "Send"}
-          </button>
-        </div>
-        <div className="composer-hint">
-          <span className={error ? "error-text" : undefined}>{error ?? hint}</span>
-          <span className="spacer" />
           {onThread && (
             <button
               className="btn small"
@@ -122,6 +115,13 @@ export const Composer = forwardRef<
               Start thread
             </button>
           )}
+          <button className="btn primary small" onClick={() => submit()} disabled={disabled || sending !== null || !text.trim()}>
+            {sending === "later" ? "Saving…" : sending ? "Sending…" : "Send"}
+          </button>
+        </div>
+        <div className="composer-hint">
+          <span className={error ? "error-text" : undefined}>{error ?? hint}</span>
+          <span className="spacer" />
           <span className="keys">Enter sends · {onLater && `${LATER_KEY} saves for later · `}Shift-Enter new line</span>
         </div>
       </div>

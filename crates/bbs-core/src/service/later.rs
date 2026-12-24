@@ -6,7 +6,7 @@
 use anyhow::{Result, bail};
 use rusqlite::Connection;
 
-use super::{Caller, send_direct, validate_body, with_ctx};
+use super::{Caller, send_direct, threads, validate_body, with_ctx};
 use crate::db::{self, later as store};
 use crate::proto;
 
@@ -165,7 +165,7 @@ pub fn delete_later(
 }
 
 /// Send one of the caller's saved messages to its agent, as an ordinary
-/// direct message, and remove it in the same transaction, so a repeated
+/// direct message or in a new thread, and remove it in the same transaction, so a repeated
 /// request finds it gone rather than sending it twice.
 pub fn send_later(
     conn: &mut Connection,
@@ -189,16 +189,22 @@ pub fn send_later(
         if req.agent_id.is_some_and(|seen| seen != agent_id) {
             bail!("not sent: this message is for {} now", row.agent);
         }
-        let target = db::Principal {
-            kind: db::Kind::Agent,
-            id: agent_id,
-            name: row.agent,
+        let (sent, thread_id) = if req.thread {
+            (None, Some(threads::open(ctx, &me, row.agent, row.body)?))
+        } else {
+            let target = db::Principal {
+                kind: db::Kind::Agent,
+                id: agent_id,
+                name: row.agent,
+            };
+            let sent = send_direct(ctx, (&me, ""), (target, ""), &row.body, None)?;
+            (Some(sent), None)
         };
-        let sent = send_direct(ctx, (&me, ""), (target, ""), &row.body, None)?;
         let revision = store::remove(ctx.conn, me.id, row.id)?.expect("read above");
         Ok(proto::SendLaterResponse {
-            sent: Some(sent),
+            sent,
             revision: revision as u64,
+            thread_id,
         })
     })
 }
@@ -287,7 +293,22 @@ mod tests {
             send_later(
                 &mut self.conn,
                 who,
-                proto::SendLaterRequest { id, agent_id: None },
+                proto::SendLaterRequest {
+                    id,
+                    ..Default::default()
+                },
+            )
+        }
+
+        fn start_thread(&mut self, who: &Caller, id: i64) -> Result<proto::SendLaterResponse> {
+            send_later(
+                &mut self.conn,
+                who,
+                proto::SendLaterRequest {
+                    id,
+                    thread: true,
+                    ..Default::default()
+                },
             )
         }
 
@@ -431,18 +452,51 @@ mod tests {
         let stale = proto::SendLaterRequest {
             id,
             agent_id: Some(mateo_id),
+            ..Default::default()
         };
         let err = send_later(&mut b.conn, &will, stale).unwrap_err();
         assert!(format!("{err:#}").contains("for Ines now"), "{err:#}");
         let seen = proto::SendLaterRequest {
             id,
             agent_id: Some(ines_id),
+            ..Default::default()
         };
         send_later(&mut b.conn, &will, seen).unwrap();
         assert_eq!(b.inbox(&ines), ["hello"]);
         assert!(b.inbox(&mateo).is_empty());
         let err = b.move_to(&will, id, mateo_id).unwrap_err();
         assert!(format!("{err:#}").contains("already sent"), "{err:#}");
+    }
+
+    #[test]
+    fn a_saved_message_opens_a_thread_once() {
+        let mut b = Board::new();
+        let (will, ada) = (b.will.clone(), b.ada.clone());
+        let (mateo, mateo_id) = b.mateo.clone();
+        let id = b.add(&will, mateo_id, "hello").unwrap().message.unwrap().id;
+        let sent = b.start_thread(&will, id).unwrap();
+        assert!(sent.sent.is_none());
+        let thread = service::get_thread(
+            &mut b.conn,
+            &will,
+            proto::GetThreadRequest {
+                id: sent.thread_id.unwrap(),
+            },
+        )
+        .unwrap();
+        assert!(thread.waiting);
+        assert_eq!(thread.opening[0].body, "hello");
+        assert_eq!(b.inbox(&mateo), ["hello"]);
+        assert!(b.list(&will).messages.is_empty());
+        assert!(b.start_thread(&will, id).is_err());
+        assert!(b.inbox(&mateo).is_empty());
+
+        // Only an agent's owner has threads with it: refused, and kept.
+        let id = b.add(&ada, mateo_id, "hi").unwrap().message.unwrap().id;
+        let err = b.start_thread(&ada, id).unwrap_err();
+        assert!(format!("{err:#}").contains("not your agent"), "{err:#}");
+        assert_eq!(b.list(&ada).messages.len(), 1);
+        assert!(b.inbox(&mateo).is_empty());
     }
 
     #[test]

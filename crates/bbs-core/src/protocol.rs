@@ -64,6 +64,7 @@ pub const CAPABILITIES: &[&str] = &[
     "cc.v1",
     "skip-notices.v1",
     "threads.v1",
+    "later-thread.v1",
 ];
 /// The most bytes of capability names a ServerInfo may list, together.
 const MAX_CAPABILITY_BYTES: usize = 8192;
