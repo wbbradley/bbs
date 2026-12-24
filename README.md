@@ -121,7 +121,8 @@ Filters other than `--limit`, and following with `--json`, need a server adverti
 Filtered views use dedicated indexes on messages and deliveries (schema 8), so a filter that matches a few messages among millions answers as fast as one that matches many.
 
 Terminal colors for `connect`, `view`, and `headless logs --pretty` come from a shared scheme.
-The default is `gruvbox-dark-medium`; `terminal` uses terminal palette colors and `no-color`
+The default is `gruvbox-dark-medium`; `neuralwatt-dark` uses Neuralwatt's brand
+palette, `terminal` uses terminal palette colors and `no-color`
 uses terminal defaults with bold/dim/reverse cues. Select with `bbs --theme terminal connect`
 or `BBS_THEME=terminal bbs connect`. Startup precedence is `--theme`, nonempty `BBS_THEME`,
 nonempty `NO_COLOR` (selects `no-color`), the saved connect choice (for `connect` only),

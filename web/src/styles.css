@@ -59,6 +59,65 @@
   color-scheme: light;
 }
 
+/* Neuralwatt's brand palette: deep forest, spruce, terracotta, pearl,
+   off-white and envy, with tints chosen to keep text readable. Terracotta is
+   the accent, so agents wear it; humans are blue, groups moss, and search
+   matches the mauve of the brand's aurora gradient. The dark
+   one matches Scheme::Neuralwatt in src/ui/theme.rs. */
+:root[data-theme="neuralwatt-dark"] {
+  --bg: #081a17;
+  --bg-deep: #04110f;
+  --surface: #1c2a24;
+  --selection: #2b352a;
+  --border: #2b3a32;
+  --text: #f3efe6;
+  --muted: #b4c2af;
+  --faint: #8a9a87;
+  --technical: #fdfcf7;
+  --agent: #e69274;
+  --human: #8fbfe6;
+  --group: #c4c27f;
+  --success: #8fce8a;
+  --warning: #f2a64a;
+  --error: #ff7085;
+  --orange: #e0a6f0;
+  --info: #8accb8;
+  --human-note: #515b54;
+  --other: #182d2f;
+  --other-header: #284148;
+  --group-body: #22221a;
+  --group-header: #3d2a1e;
+  --info-surface: #223d37;
+  color-scheme: dark;
+}
+
+:root[data-theme="neuralwatt-light"] {
+  --bg: #fdfcf7;
+  --bg-deep: #f3efe6;
+  --surface: #ece7da;
+  --selection: #d9dccd;
+  --border: #d9d5c6;
+  --text: #081a17;
+  --muted: #46544c;
+  --faint: #5f6c64;
+  --technical: #2b352a;
+  --agent: #a83e1b;
+  --human: #2b5a8c;
+  --group: #64633a;
+  --success: #2f6e2a;
+  --warning: #85530a;
+  --error: #b00f3a;
+  --orange: #7d2a86;
+  --info: #266a5b;
+  --human-note: #9baa95;
+  --other: #eaeded;
+  --other-header: #d5dde2;
+  --group-body: #f9ebe3;
+  --group-header: #f5dbd0;
+  --info-surface: #dae4de;
+  color-scheme: light;
+}
+
 * {
   box-sizing: border-box;
 }

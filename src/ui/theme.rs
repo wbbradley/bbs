@@ -58,6 +58,8 @@ pub enum Scheme {
     #[default]
     #[serde(rename = "gruvbox-dark-medium")]
     Gruvbox,
+    #[serde(rename = "neuralwatt-dark")]
+    Neuralwatt,
     Terminal,
     NoColor,
 }
@@ -68,9 +70,12 @@ static SCHEME: RwLock<Scheme> = RwLock::new(Scheme::Gruvbox);
 pub fn resolve(cli: Option<&str>, env: Option<&str>, no_color: bool) -> Result<Scheme> {
     match cli.or(env.filter(|s| !s.is_empty())) {
         Some("gruvbox-dark-medium") => Ok(Scheme::Gruvbox),
+        Some("neuralwatt-dark") => Ok(Scheme::Neuralwatt),
         Some("terminal") => Ok(Scheme::Terminal),
         Some("no-color") => Ok(Scheme::NoColor),
-        Some(_) => bail!("unknown theme; choose gruvbox-dark-medium, terminal, or no-color"),
+        Some(_) => bail!(
+            "unknown theme; choose gruvbox-dark-medium, neuralwatt-dark, terminal, or no-color"
+        ),
         None if no_color => Ok(Scheme::NoColor),
         None => Ok(Scheme::Gruvbox),
     }
@@ -121,11 +126,17 @@ pub fn on_surface(surface: Style, category: Style) -> Style {
 }
 
 impl Scheme {
-    pub const ALL: [Self; 3] = [Self::Gruvbox, Self::Terminal, Self::NoColor];
+    pub const ALL: [Self; 4] = [
+        Self::Gruvbox,
+        Self::Neuralwatt,
+        Self::Terminal,
+        Self::NoColor,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Gruvbox => "Gruvbox dark medium",
+            Self::Neuralwatt => "Neuralwatt dark",
             Self::Terminal => "Terminal palette",
             Self::NoColor => "No color",
         }
@@ -177,6 +188,21 @@ impl Scheme {
                 Color::Rgb(250, 189, 47),
                 Color::Rgb(251, 73, 52),
             ),
+            // Neuralwatt's brand palette and readable tints of it; the web page's
+            // neuralwatt-dark in web/src/styles.css has the same values.
+            Self::Neuralwatt => (
+                Color::Rgb(8, 26, 23),
+                Color::Rgb(28, 42, 36),
+                Color::Rgb(43, 53, 42),
+                Color::Rgb(243, 239, 230),
+                Color::Rgb(180, 194, 175),
+                Color::Rgb(253, 252, 247),
+                Color::Rgb(230, 146, 116),
+                Color::Rgb(143, 191, 230),
+                Color::Rgb(143, 206, 138),
+                Color::Rgb(242, 166, 74),
+                Color::Rgb(255, 112, 133),
+            ),
             Self::Terminal => (
                 Color::Black,
                 Color::Indexed(236),
@@ -197,17 +223,19 @@ impl Scheme {
             Text => Style::new().fg(text),
             HumanSurface => Style::new().fg(text).bg(surface),
             HumanNote => Style::new().fg(match self {
-                Self::Gruvbox => tint(surface, text, 25),
+                Self::Gruvbox | Self::Neuralwatt => tint(surface, text, 25),
                 Self::Terminal => Color::Indexed(240),
                 Self::NoColor => unreachable!(),
             }),
             OtherConversation => Style::new().fg(text).bg(match self {
                 Self::Gruvbox => Color::Rgb(44, 54, 52),
+                Self::Neuralwatt => tint(bg, participant, 12),
                 Self::Terminal => Color::Indexed(235),
                 Self::NoColor => unreachable!(),
             }),
             OtherConversationHeader => Style::new().fg(text).bg(match self {
                 Self::Gruvbox => Color::Rgb(43, 65, 59),
+                Self::Neuralwatt => tint(bg, participant, 24),
                 Self::Terminal => Color::Indexed(237),
                 Self::NoColor => unreachable!(),
             }),
@@ -219,6 +247,10 @@ impl Scheme {
                     // changing the body/header hue or their text contrast abruptly.
                     Self::Gruvbox => {
                         tint(bg, Color::Rgb(254, 128, 25), if header { 18 } else { 10 })
+                    }
+                    // Brand terracotta.
+                    Self::Neuralwatt => {
+                        tint(bg, Color::Rgb(213, 89, 52), if header { 26 } else { 13 })
                     }
                     // ANSI colors have terminal-defined RGB values. Keep palette
                     // references rather than pretending we can transform those RGBs.
@@ -233,12 +265,13 @@ impl Scheme {
             Accent | Logo | Agent => Style::new().fg(accent),
             Human => Style::new().fg(participant),
             KeyHint => Style::new().fg(participant).italic(),
+            Group if self == Self::Neuralwatt => Style::new().fg(Color::Rgb(196, 194, 127)),
             Hotkey | Warning | Group => Style::new().fg(warning),
             Success | Go => Style::new().fg(success),
             Error | Stop => Style::new().fg(error),
             Selection => Style::new().fg(text).bg(selection).bold(),
             Cursor => Style::new().fg(bg).bg(text),
-            TitleBar | StatusBar if self == Self::Gruvbox => {
+            TitleBar | StatusBar if matches!(self, Self::Gruvbox | Self::Neuralwatt) => {
                 Style::new().fg(text).bg(selection).bold()
             }
             TitleBar | StatusBar => Style::new().fg(bg).bg(accent).bold(),
@@ -247,6 +280,7 @@ impl Scheme {
                 let info = match self {
                     // Gruvbox aqua (base0C).
                     Self::Gruvbox => Color::Rgb(142, 192, 124),
+                    Self::Neuralwatt => Color::Rgb(138, 204, 184),
                     Self::Terminal => Color::Cyan,
                     Self::NoColor => unreachable!(),
                 };
@@ -255,6 +289,7 @@ impl Scheme {
                 } else {
                     Style::new().fg(text).bg(match self {
                         Self::Gruvbox => tint(bg, info, 18),
+                        Self::Neuralwatt => tint(bg, info, 20),
                         Self::Terminal => Color::Indexed(23),
                         Self::NoColor => unreachable!(),
                     })
@@ -264,6 +299,8 @@ impl Scheme {
                 .fg(match self {
                     // Gruvbox orange (base09).
                     Self::Gruvbox => Color::Rgb(254, 128, 25),
+                    // Mauve, clear of the terracotta that names wear.
+                    Self::Neuralwatt => Color::Rgb(224, 166, 240),
                     Self::Terminal => Color::Indexed(208),
                     Self::NoColor => unreachable!(),
                 })
@@ -380,7 +417,7 @@ mod tests {
 
     #[test]
     fn the_warning_badge_reads_in_the_schemes_own_warning_colour() {
-        for scheme in [Scheme::Gruvbox, Scheme::Terminal] {
+        for scheme in [Scheme::Gruvbox, Scheme::Neuralwatt, Scheme::Terminal] {
             let title = scheme.style(Role::WarningTitle);
             for other in [
                 Role::Screen,
@@ -406,7 +443,7 @@ mod tests {
 
     #[test]
     fn the_info_card_is_calm_and_stands_apart_from_warnings_and_surfaces() {
-        for scheme in [Scheme::Gruvbox, Scheme::Terminal] {
+        for scheme in [Scheme::Gruvbox, Scheme::Neuralwatt, Scheme::Terminal] {
             let card = scheme.style(Role::InfoSurface).bg.unwrap();
             let title = scheme.style(Role::InfoTitle);
             for other in [
@@ -527,7 +564,7 @@ pub(crate) mod testing {
         let _restore = Restore(OVERRIDE.replace(Some(scheme)));
         f();
     }
-    pub const SCHEMES: [Scheme; 3] = Scheme::ALL;
+    pub const SCHEMES: [Scheme; 4] = Scheme::ALL;
     pub fn assert_buffer(buffer: &ratatui::buffer::Buffer) {
         use Role::*;
         let roles = [

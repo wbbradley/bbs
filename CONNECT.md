@@ -26,7 +26,7 @@ several separate `bbs group` commands.
 ## Look and feel
 
 - Gruvbox dark medium by default; `--theme` or `BBS_THEME` can select
-  `terminal` or `no-color`. Gruvbox title/status bars use a quiet warm gray
+  `neuralwatt-dark`, `terminal` or `no-color`. Gruvbox title/status bars use a quiet warm gray
   surface with light text; the BBS logo uses muted text. All rendered components
   consume semantic styles from `src/ui/theme.rs`, including the lighter shared
   outgoing/input surface.
@@ -269,7 +269,8 @@ the load error is resolved. Exit reports the affected path if loading failed.
 
 ### Config screen
 
-`[C]onfig` on the main menu lists Gruvbox dark medium, Terminal palette, and No color.
+`[C]onfig` on the main menu lists Gruvbox dark medium, Neuralwatt dark, Terminal
+palette, and No color.
 Up/Down selects a row; Enter applies it immediately and saves it in
 `~/.local/state/bbs/connect.json`. Esc returns to the menu. Startup
 `--theme`, nonempty `BBS_THEME`, and nonempty `NO_COLOR` override the saved preference;

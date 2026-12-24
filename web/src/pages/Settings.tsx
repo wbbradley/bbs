@@ -2,7 +2,7 @@ import type { PageProps } from "../App";
 import { AgentDrain } from "../components/AgentDrain";
 import { ClientNotices } from "../components/ClientNotices";
 import { PageHeader } from "../components/PageHeader";
-import { useBoard, usePrefs } from "../store";
+import { THEMES, useBoard, usePrefs, type Theme } from "../store";
 import { threadsName } from "../components/Threads";
 
 export function SettingsPage({ openNav }: PageProps) {
@@ -15,14 +15,16 @@ export function SettingsPage({ openNav }: PageProps) {
       <div className="page" style={{ maxWidth: 640 }}>
         <h3>Appearance</h3>
         <p className="muted">Kept in this browser.</p>
-        <div className="segmented" style={{ marginBottom: 16 }}>
-          <button className={prefs.theme === "dark" ? "on" : ""} onClick={() => setPrefs({ theme: "dark" })}>
-            Gruvbox dark
-          </button>
-          <button className={prefs.theme === "light" ? "on" : ""} onClick={() => setPrefs({ theme: "light" })}>
-            Gruvbox light
-          </button>
-        </div>
+        <label style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 16 }}>
+          <span style={{ whiteSpace: "nowrap" }}>Color scheme</span>
+          <select className="input" value={prefs.theme} onChange={(e) => setPrefs({ theme: e.target.value as Theme })}>
+            {Object.entries(THEMES).map(([theme, name]) => (
+              <option key={theme} value={theme}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
         <label style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8 }}>
           <input type="checkbox" checked={prefs.compact} onChange={(e) => setPrefs({ compact: e.target.checked })} />
           Compact agent conversations: hide tool calls and mail among others

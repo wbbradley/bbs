@@ -8,6 +8,13 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- A color scheme in Neuralwatt's brand palette. On the web, choose Neuralwatt
+  dark or Neuralwatt light in Settings; in the terminal, choose
+  `neuralwatt-dark` with `--theme`, `BBS_THEME` or the Config page. A
+  `connect` older than this one fails to start while `neuralwatt-dark` is saved.
+
 ## 0.60.0 - 2026-12-24
 
 ### Added
