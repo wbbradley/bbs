@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.60.0 - 2026-12-24
+
 ### Added
 
 - Web: **Start thread** on a message saved for later sends it to your agent in
