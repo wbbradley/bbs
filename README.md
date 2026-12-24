@@ -479,7 +479,8 @@ group's page; anything else opens in place with the records around it. The
 launcher is 75% of the window's width. Enter opens the selected result; Esc, a click
 outside or `Cmd-K` again closes it and puts focus back where it was,
 such as your place in a draft. In conversation and blocker reply boxes, Enter
-sends and Shift-Enter adds a line. Conversation inputs have no chevron, keep
+sends, or starts a thread in a conversation with an agent of yours, and
+Shift-Enter adds a line. Conversation inputs have no chevron, keep
 empty placeholders to one row, and refit their height when their width changes,
 preserving the text you type.
 

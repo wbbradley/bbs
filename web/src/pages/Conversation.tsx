@@ -278,7 +278,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
     async (text: string, cc: string[] = []) => {
       setNotice(null);
       // Until then Enter doesn't know whether it starts a thread.
-      if (!remote && !board.agentsLoaded) throw new Error("Still loading. Nothing was sent; try again.");
+      if (!remote && (!board.agentsLoaded || !board.info)) throw new Error("Still loading. Nothing was sent; try again.");
       if (owned && text.trim() === "/answer") {
         if (pendingInput) setAnswering(true);
         else setNotice(`${agent} has no questions waiting.`);
@@ -291,7 +291,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
       await rpc("send", { to: agent, body: text, ...(cc.length > 0 ? { cc } : {}) });
       return true;
     },
-    [agent, owned, remote, board.agentsLoaded, side, pendingInput],
+    [agent, owned, remote, board.agentsLoaded, board.info, side, pendingInput],
   );
 
   const cancelTurn = async () => {

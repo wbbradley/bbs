@@ -513,10 +513,10 @@ describe("threads", () => {
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith("ask @bob ", ["bob"]);
   });
 
-  it("still runs commands typed in a conversation, and sends nothing before the agents are known", async () => {
+  it("still runs commands typed in a conversation, and sends nothing before the agents and the server are known", async () => {
     api.auto.set("list_agents", () => new Promise(() => {}));
     api.auto.set("list_threads", () => ({ threads: [], has_more: false }));
-    const open = () => render(<Board info={CAPS}><Conversation agent="Zed" openNav={() => {}} /></Board>);
+    const open = (info: typeof CAPS | null = CAPS) => render(<Board info={info}><Conversation agent="Zed" openNav={() => {}} /></Board>);
     open();
     const type = async (text: string) => {
       const area = screen.getByPlaceholderText("Message Zed");
@@ -529,6 +529,13 @@ describe("threads", () => {
     cleanup();
     localStorage.clear();
     api.auto.set("list_agents", () => ({ agents: [{ ...ZED, groups: [], retired: false, send_only: false }], humans: [] }));
+    open(null);
+    await act(async () => {});
+    await type("too soon");
+    expect(screen.getByText(/Still loading/)).toBeTruthy();
+    expect(api.pending("send")).toHaveLength(0);
+    cleanup();
+    localStorage.clear();
     open();
     await act(async () => {});
     await type("/context");
