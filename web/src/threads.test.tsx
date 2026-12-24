@@ -228,6 +228,35 @@ describe("threads", () => {
       expect(detail().getByText(/Not confirmed: unreachable/)).toBeTruthy();
     });
 
+    it.each([false, true])("lets a refused answer be corrected under another agent (long queue: %s)", async (long) => {
+      await two();
+      if (long) {
+        api.auto.set("list_blockers", (req) => {
+          if (req.closed_only) return { blockers: [], active_count: 0, has_more: false };
+          if (req.agent) return { blockers: [question(6, YAN)], active_count: 1, has_more: false };
+          return { blockers: open, active_count: 60, has_more: true, next_after_root_id: null };
+        });
+        await refresh();
+      }
+      const answer = () => screen.getByPlaceholderText("Your answer goes to the agent as mail.") as HTMLTextAreaElement;
+      fireEvent.change(answer(), { target: { value: "Go on" } });
+      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      await act(async () => fireEvent.change(filter(), { target: { value: "Yan" } }));
+      await act(async () => api.take("answer_blocker").reject(new api.ApiError("too long", 400)));
+      await refresh();
+      fireEvent.click(list().getByText("Question 5?"));
+      expect(screen.queryByText(/no longer open/i)).toBeNull();
+      expect(detail().getByText("too long")).toBeTruthy();
+      expect(answer().readOnly).toBe(false);
+      expect((screen.getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled).toBe(false);
+      // Dismissed, it leaves this agent's list with its text kept.
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Dismiss" })));
+      expect(listed()).not.toContain("Question 5?");
+      await act(async () => fireEvent.change(filter(), { target: { value: "" } }));
+      fireEvent.click(list().getByText("Question 5?"));
+      expect(answer().value).toBe("Go on");
+    });
+
     it("never gives text already written to another agent", async () => {
       go("/blockers?agent=Yan");
       await two();

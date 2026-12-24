@@ -296,9 +296,14 @@ function Queue({ only, thread, setThread }: { only: Only | null; thread: number 
   // outcome, until dismissed.
   const openOf = useOpenOf(only);
   const open = openOf ?? board.blockers;
-  const listed = (open?.blockers ?? []).filter((b) => !closedIds.has(b.id) && isFrom(only, b.creator));
+  const inScope = (open?.blockers ?? []).filter((b) => isFrom(only, b.creator));
+  // Another agent's blocker stays while it holds a write's outcome: it is
+  // still open, so a refused answer can be corrected.
+  const others = (board.blockers?.blockers ?? []).filter(
+    (b) => kept[b.root_id] && !inScope.some((o) => o.root_id === b.root_id),
+  );
+  const listed = [...inScope, ...others].filter((b) => !closedIds.has(b.id));
   const listedRoots = new Set(listed.map((b) => b.root_id));
-  // Not filtered: an answer that failed must stay in sight.
   const held = Object.values(kept)
     .filter((k) => !listedRoots.has(k.root))
     .map((k) => k.row);
