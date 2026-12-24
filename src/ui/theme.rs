@@ -299,7 +299,8 @@ impl Scheme {
                 .fg(match self {
                     // Gruvbox orange (base09).
                     Self::Gruvbox => Color::Rgb(254, 128, 25),
-                    Self::Neuralwatt => Color::Rgb(232, 130, 92),
+                    // Mauve, clear of the terracotta that names wear.
+                    Self::Neuralwatt => Color::Rgb(224, 166, 240),
                     Self::Terminal => Color::Indexed(208),
                     Self::NoColor => unreachable!(),
                 })

@@ -269,7 +269,8 @@ the load error is resolved. Exit reports the affected path if loading failed.
 
 ### Config screen
 
-`[C]onfig` on the main menu lists Gruvbox dark medium, Terminal palette, and No color.
+`[C]onfig` on the main menu lists Gruvbox dark medium, Neuralwatt dark, Terminal
+palette, and No color.
 Up/Down selects a row; Enter applies it immediately and saves it in
 `~/.local/state/bbs/connect.json`. Esc returns to the menu. Startup
 `--theme`, nonempty `BBS_THEME`, and nonempty `NO_COLOR` override the saved preference;

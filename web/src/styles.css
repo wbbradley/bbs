@@ -61,7 +61,8 @@
 
 /* Neuralwatt's brand palette: deep forest, spruce, terracotta, pearl,
    off-white and envy, with tints chosen to keep text readable. Terracotta is
-   the accent, so agents wear it; humans are blue and groups moss. The dark
+   the accent, so agents wear it; humans are blue, groups moss, and search
+   matches the mauve of the brand's aurora gradient. The dark
    one matches Scheme::Neuralwatt in src/ui/theme.rs. */
 :root[data-theme="neuralwatt-dark"] {
   --bg: #081a17;
@@ -79,9 +80,9 @@
   --success: #8fce8a;
   --warning: #f2a64a;
   --error: #ff7085;
-  --orange: #e8825c;
+  --orange: #e0a6f0;
   --info: #8accb8;
-  --human-note: #4f5c55;
+  --human-note: #515b54;
   --other: #182d2f;
   --other-header: #284148;
   --group-body: #22221a;
@@ -106,7 +107,7 @@
   --success: #2f6e2a;
   --warning: #85530a;
   --error: #b00f3a;
-  --orange: #c24a26;
+  --orange: #7d2a86;
   --info: #266a5b;
   --human-note: #9baa95;
   --other: #eaeded;
