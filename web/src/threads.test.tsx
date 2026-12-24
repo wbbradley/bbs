@@ -191,6 +191,55 @@ describe("threads", () => {
       expect(list().queryByText(/More beyond/)).toBeNull();
     });
 
+    it("does not open the dropped thread again under the first filter", async () => {
+      await two();
+      fireEvent.click(list().getByText("How is it?"));
+      await act(async () => fireEvent.change(filter(), { target: { value: "Yan" } }));
+      await act(async () => fireEvent.change(filter(), { target: { value: "" } }));
+      expect(detail().queryByText("How is it?")).toBeNull();
+      expect(detail().getByText("Question 6?")).toBeTruthy();
+    });
+
+    it("reads no reply that is only passed over in the menu", async () => {
+      open = [reply(5, { creator: ZED, thread_id: null }), reply(6, { creator: YAN, thread_id: null })];
+      await two();
+      for (const value of ["Yan", "Zed"]) {
+        await act(async () => fireEvent.keyDown(filter(), { key: "ArrowDown" }));
+        await act(async () => fireEvent.change(filter(), { target: { value } }));
+        await act(async () => fireEvent.click(filter()));
+      }
+      expect(detail().getByText("Reply 5.")).toBeTruthy();
+      expect(api.pending("read_blocker")).toHaveLength(0);
+      await act(async () => fireEvent.wheel(detail().getByText("Reply 5.")));
+      expect(new Set(api.pending("read_blocker").map((c) => c.req.id))).toEqual(new Set([5]));
+    });
+
+    it("keeps a failed answer in sight under another agent", async () => {
+      await two();
+      const answer = screen.getByPlaceholderText("Your answer goes to the agent as mail.");
+      fireEvent.change(answer, { target: { value: "Go on" } });
+      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      await act(async () => fireEvent.change(filter(), { target: { value: "Yan" } }));
+      open = [question(6, YAN)];
+      await act(async () => api.take("answer_blocker").reject(new api.ApiError("unreachable", 0)));
+      await refresh();
+      expect(listed()).toContain("Question 5?");
+      fireEvent.click(list().getByText("Question 5?"));
+      expect(detail().getByText(/Not confirmed: unreachable/)).toBeTruthy();
+    });
+
+    it("never gives text already written to another agent", async () => {
+      go("/blockers?agent=Yan");
+      await two();
+      fireEvent.click(screen.getByRole("button", { name: "New" }));
+      fireEvent.change(screen.getByLabelText("New thread"), { target: { value: "for Yan" } });
+      cleanup();
+      go("/blockers?agent=Zed");
+      await two();
+      expect((screen.getByLabelText("New thread") as HTMLTextAreaElement).value).toBe("for Yan");
+      expect((screen.getByLabelText("Agent to start a thread with") as HTMLSelectElement).value).toBe("Yan");
+    });
+
     it("suggests the agent for a new thread, and shows all once one opens with another", async () => {
       go("/blockers?agent=Yan");
       await two();

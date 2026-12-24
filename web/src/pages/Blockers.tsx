@@ -150,6 +150,7 @@ export function BlockersPage({ openNav }: PageProps) {
   const [shown, setShown] = useState<{ id: number | null; filter: string }>(
     () => ({ id: Number(new URLSearchParams(location.search).get("thread")) || null, filter }),
   );
+  useEffect(() => setShown((s) => (s.filter === filter ? s : { id: null, filter })), [filter]);
   const thread = shown.filter === filter ? shown.id : null;
   const setThread = useCallback((id: number | null) => setShown({ id, filter }), [filter]);
   const open = !only ? (board.blockers?.active_count ?? 0)
@@ -297,10 +298,10 @@ function Queue({ only, thread, setThread }: { only: Only | null; thread: number 
   const open = openOf ?? board.blockers;
   const listed = (open?.blockers ?? []).filter((b) => !closedIds.has(b.id) && isFrom(only, b.creator));
   const listedRoots = new Set(listed.map((b) => b.root_id));
+  // Not filtered: an answer that failed must stay in sight.
   const held = Object.values(kept)
     .filter((k) => !listedRoots.has(k.root))
-    .map((k) => k.row)
-    .filter((b) => isFrom(only, b.creator));
+    .map((k) => k.row);
   const rows = [...listed, ...held];
   const roots = rows.map((b) => b.root_id);
   // A version that closes leaves the open listing, so a change there may add
@@ -375,7 +376,9 @@ function Queue({ only, thread, setThread }: { only: Only | null; thread: number 
   useEffect(() => {
     if (!showsNews) return;
     const { id, root_id } = showsNews;
-    const read = () => {
+    const read = (e?: Event) => {
+      // Choosing an agent passes over others' replies.
+      if (e?.target instanceof Element && e.target.closest(".blocker-agent")) return;
       setPicked(null);
       setProblem(null);
       setInformed(showsNews);
@@ -392,7 +395,7 @@ function Queue({ only, thread, setThread }: { only: Only | null; thread: number 
     if (picked === id || asked === root_id) return read();
     const onKey = (e: KeyboardEvent) => {
       // Alone they may only be leaving the window, as in Alt-Tab.
-      if (!["Alt", "Control", "Meta", "Shift"].includes(e.key)) read();
+      if (!["Alt", "Control", "Meta", "Shift"].includes(e.key)) read(e);
     };
     // Not `scroll`, which the page's own scrolling fires too. Captured, so
     // that it is read before a click on another row replaces it.

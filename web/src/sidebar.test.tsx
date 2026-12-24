@@ -188,6 +188,10 @@ describe("the sidebar's agents", () => {
     expect(location.pathname + location.search).toBe("/blockers?agent=Jefe");
     await act(async () => fireEvent.click(screen.getByText("now")));
     expect(location.pathname + location.search).toBe(paths.agent("Jefe"));
+    const opened = vi.spyOn(window, "open").mockReturnValue(null);
+    fireEvent.click(screen.getByText("now"), { metaKey: true });
+    expect(opened).toHaveBeenCalledWith(paths.agent("Jefe"), "_blank");
+    opened.mockRestore();
     history.pushState(null, "", "/");
   });
 

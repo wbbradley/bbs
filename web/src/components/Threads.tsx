@@ -214,7 +214,10 @@ export function NewThread({ suggested, onOpened }: { suggested?: string; onOpene
   const board = useBoard();
   const send = useSendThread();
   const [text, setText] = useState(() => loadDraft(NEW_THREAD_DRAFT));
-  const [picked, setPicked] = useState(() => loadDraft(NEW_THREAD_AGENT) || (suggested ?? ""));
+  const [picked, setPicked] = useState(
+    // Text written before keeps its agent, or still needs one chosen.
+    () => loadDraft(NEW_THREAD_AGENT) || (loadDraft(NEW_THREAD_DRAFT) ? "" : (suggested ?? "")),
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -226,6 +229,8 @@ export function NewThread({ suggested, onOpened }: { suggested?: string; onOpene
   const edit = (value: string) => {
     setText(value);
     saveDraft(NEW_THREAD_DRAFT, value);
+    // Kept together: a suggestion may differ when the text is next shown.
+    saveDraft(NEW_THREAD_AGENT, value ? agent : "");
   };
   const start = async () => {
     if (busy || !agent || !text.trim()) return;

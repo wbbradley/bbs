@@ -261,7 +261,12 @@ function AgentLink({
   return (
     <div
       className={`nav-item${active ? " active" : ""}${agent.send_only ? " send-only" : ""}`}
-      onClick={(e) => !(e.target as Element).closest("a") && navigate(to)}
+      onClick={(e) => {
+        if ((e.target as Element).closest("a")) return;
+        // As the browser does for a link.
+        if (e.metaKey || e.ctrlKey || e.shiftKey) window.open(to, "_blank");
+        else navigate(to);
+      }}
     >
       <Link
         to={to}
