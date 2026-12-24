@@ -8,6 +8,8 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+## 0.63.0 - 2026-12-24
+
 ### Changed
 
 - Web: in a conversation with an agent of yours, Enter and the main button now
