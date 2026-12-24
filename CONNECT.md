@@ -26,7 +26,7 @@ several separate `bbs group` commands.
 ## Look and feel
 
 - Gruvbox dark medium by default; `--theme` or `BBS_THEME` can select
-  `terminal` or `no-color`. Gruvbox title/status bars use a quiet warm gray
+  `neuralwatt-dark`, `terminal` or `no-color`. Gruvbox title/status bars use a quiet warm gray
   surface with light text; the BBS logo uses muted text. All rendered components
   consume semantic styles from `src/ui/theme.rs`, including the lighter shared
   outgoing/input surface.

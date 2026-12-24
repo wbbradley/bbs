@@ -513,8 +513,17 @@ export function sortAgents(
 /** How the blockers queue lists open blockers. */
 export type BlockerSort = "oldest" | "newest" | "updated";
 
+/** The color schemes, as `data-theme` in styles.css names them. */
+export const THEMES = {
+  dark: "Gruvbox dark",
+  light: "Gruvbox light",
+  "neuralwatt-dark": "Neuralwatt dark",
+  "neuralwatt-light": "Neuralwatt light",
+};
+export type Theme = keyof typeof THEMES;
+
 export interface Prefs {
-  theme: "dark" | "light";
+  theme: Theme;
   compact: boolean;
   compactHidesThoughts: boolean;
   blockerSound: boolean;

@@ -6499,7 +6499,12 @@ fn themes_are_local_and_redirected_pretty_logs_stay_plain() {
     std::fs::write(dir.join("log.jsonl"),
         "{\"event\":\"text\",\"text\":\"**body**\"}\n{\"event\":\"error\",\"message\":\"failure\"}\n"
     ).unwrap();
-    for theme in ["gruvbox-dark-medium", "terminal", "no-color"] {
+    for theme in [
+        "gruvbox-dark-medium",
+        "neuralwatt-dark",
+        "terminal",
+        "no-color",
+    ] {
         let out = bbs
             .command(&["--theme", theme, "headless", "logs", "Zed", "--pretty"])
             .env("BBS_THEME", "invalid-ignored-by-cli")

@@ -2436,7 +2436,12 @@ mod tests {
             assert_eq!(app.stack.len(), 2, "Config opens directly over the menu");
             assert!(screen(&mut app, 80, 24).contains("Current: Gruvbox dark medium"));
             let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-            for target in [Scheme::Terminal, Scheme::NoColor, Scheme::Gruvbox] {
+            for target in [
+                Scheme::Neuralwatt,
+                Scheme::Terminal,
+                Scheme::NoColor,
+                Scheme::Gruvbox,
+            ] {
                 let code = if target == Scheme::Gruvbox {
                     KeyCode::Home
                 } else {
@@ -2494,8 +2499,8 @@ mod tests {
             enter(&mut app);
             let out = screen(&mut app, 80, 24);
             assert!(out.contains("Cannot save color scheme"), "{out}");
-            assert!(out.contains("Current: Terminal palette"), "{out}");
-            assert_eq!(scheme::current(), Scheme::Terminal);
+            assert!(out.contains("Current: Neuralwatt dark"), "{out}");
+            assert_eq!(scheme::current(), Scheme::Neuralwatt);
         });
     }
 
@@ -2528,7 +2533,7 @@ mod tests {
             key(&mut app, 'c');
             key(&mut app, 'j');
             enter(&mut app);
-            assert_eq!(scheme::current(), Scheme::Terminal);
+            assert_eq!(scheme::current(), Scheme::Neuralwatt);
             press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
             let (feed, act) = mateo_streams(&mut app, &mut rx);
             app.on_event(Event::Data(Data::Feed {
