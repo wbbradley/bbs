@@ -1369,10 +1369,14 @@ message SendLaterRequest {
   // The agent the caller saw it was for (later-move.v1): refused when it was
   // moved to another since. Unset sends to whichever it is for.
   optional int64 agent_id = 2;
+  // later-thread.v1: open a thread with it instead, as SendThread does. An
+  // older server ignores this and sends it to the agent's chat.
+  bool thread = 3;
 }
 message SendLaterResponse {
-  SendResponse sent = 1;
+  SendResponse sent = 1;         // none for a thread
   uint64 revision = 2;
+  optional int64 thread_id = 3;  // the thread opened
 }
 message MarkSeenRequest {
   string agent = 1;

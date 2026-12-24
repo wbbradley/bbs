@@ -8,6 +8,16 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- Web: **Start thread** on a message saved for later sends it to your agent in
+  a thread. `SendLater` takes `thread` for it (`later-thread.v1`).
+
+### Changed
+
+- Web: **Start thread** in a conversation is now beside **Send**; on a phone
+  both are under the text.
+
 ## 0.59.0 - 2026-12-23
 
 ### Added

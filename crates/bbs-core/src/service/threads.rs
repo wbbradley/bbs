@@ -109,6 +109,16 @@ fn hash(req: &proto::SendThreadRequest) -> Vec<u8> {
         .to_vec()
 }
 
+/// Open a thread with a live agent of `me`'s; returns its id.
+pub(super) fn open(ctx: &Ctx<'_>, me: &Principal, agent: String, body: String) -> Result<i64> {
+    let req = proto::SendThreadRequest {
+        agent: Some(agent),
+        body,
+        ..Default::default()
+    };
+    Ok(write(ctx, me, &req)?.thread_id)
+}
+
 fn write(
     ctx: &Ctx<'_>,
     me: &Principal,

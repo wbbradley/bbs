@@ -42,7 +42,7 @@ export function useSendThread() {
 }
 
 /** Whether you can open a thread with an agent: a live one of yours that reads mail. */
-function reachable(a: LiveAgent | undefined, me: string): boolean {
+export function reachable(a: LiveAgent | undefined, me: string): boolean {
   return !!a && a.id !== null && !a.send_only && same(a.owner, me);
 }
 

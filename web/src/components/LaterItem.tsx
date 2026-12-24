@@ -5,6 +5,7 @@ import { useBoard } from "../store";
 import type { LaterMessage } from "../types";
 import { ago, draftOwnerNow, fullTime, loadDraft, saveDraft } from "../util";
 import { AgentSelect } from "./AgentSelect";
+import { reachable, THREADS } from "./Threads";
 import { useFit } from "./useFit";
 
 export const LATER_LIMIT = 65536;
@@ -61,11 +62,14 @@ export function LaterItem({
   onError: (error: string | null) => void;
 }) {
   const board = useBoard();
-  const { putLater, syncLater } = board;
+  const { putLater, syncLater, refreshBlockers } = board;
   const { id, agent_id, agent } = m;
   const editable = board.has("later-edit.v1") && !m.retired;
   const movable = board.has("later-move.v1");
   const unassigned = agent_id === 0;
+  // Only your own agents answer in threads.
+  const threadable =
+    board.has(THREADS) && board.has("later-thread.v1") && !m.retired && !unassigned && reachable(board.agent(agent), board.me.name);
   const [text, setText] = useState(() => {
     const kept = loadLaterEdit(laterEditKey(id));
     return kept?.stored === m.body ? kept.text : m.body;
@@ -74,7 +78,7 @@ export function LaterItem({
   const [saved, setSaved] = useState(false);
   // Why the last save failed; it matters only while the text is not stored.
   const [failed, setFailed] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"send" | "delete" | "move" | null>(null);
+  const [busy, setBusy] = useState<"send" | "thread" | "delete" | "move" | null>(null);
   const [picked, setPicked] = useState<number | null>(null);
   // The same, as of now, for work that outlasts a render.
   const now = useRef({
@@ -203,14 +207,15 @@ export function LaterItem({
     void act("move");
   };
 
-  const act = async (what: "send" | "delete" | "move") => {
+  const act = async (what: "send" | "thread" | "delete" | "move") => {
     const s = now.current;
     if (s.acting) return;
     s.acting = true;
+    const sending = what === "send" || what === "thread";
     setBusy(what);
     onError(null);
     try {
-      if (what === "send" && editable && !(await save())) return;
+      if (sending && editable && !(await save())) return;
       window.clearTimeout(s.timer);
       if (s.saving) await s.saving;
       if (what === "move") {
@@ -220,7 +225,10 @@ export function LaterItem({
       }
       // Naming the agent shown, so one changed elsewhere is never sent to.
       if (what === "send") await rpc("send_later", { id, agent_id });
-      else await rpc("delete_later", { id });
+      else if (what === "thread") {
+        await rpc("send_later", { id, agent_id, thread: true });
+        refreshBlockers();
+      } else await rpc("delete_later", { id });
       // Gone, so nothing is left to store.
       s.text = s.stored;
       saveDraft(laterEditKey(id), "", s.owner);
@@ -262,7 +270,7 @@ export function LaterItem({
               <AgentSelect
                 agent={m}
                 picked={picked}
-                disabled={busy === "send" || busy === "delete"}
+                disabled={busy !== null && busy !== "move"}
                 onChange={pick}
               />{" "}
               {!m.retired && !unassigned && <NameLink to={paths.agent(m.agent)} className="faint">open</NameLink>}
@@ -294,6 +302,16 @@ export function LaterItem({
           {status}
         </span>
         <span className="spacer" />
+        {threadable && (
+          <button
+            className="btn small"
+            disabled={busy !== null || !storable(text)}
+            title={`Send to ${m.agent} in a thread: the reply comes on the Threads page`}
+            onClick={() => act("thread")}
+          >
+            {busy === "thread" ? "Sending…" : "Start thread"}
+          </button>
+        )}
         <button
           className="btn small primary"
           disabled={busy !== null || m.retired || unassigned || !storable(text)}
