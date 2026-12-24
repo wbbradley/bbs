@@ -113,6 +113,99 @@ describe("threads", () => {
     expect(detail().getByText(/Waiting for/).textContent).toBe("Waiting for Zed");
   });
 
+  describe("of one agent", () => {
+    const YAN = { id: 11, kind: 1, name: "Yan", owner: "ada" };
+    const question = (id: number, creator: Blocker["creator"]) =>
+      reply(id, { creator, body: `Question ${id}?`, informational: false, thread_id: null });
+    const filter = () => screen.getByLabelText("Show threads of") as HTMLSelectElement;
+    const listed = () => [...document.querySelectorAll(".blocker-row .preview")].map((p) => p.textContent);
+    const agents = [ZED, YAN].map((a) => ({ ...a, groups: [], retired: false, send_only: false }));
+    /** `page`, with a second agent. */
+    const two = async () => {
+      const set = api.auto.set.bind(api.auto);
+      const spy = vi.spyOn(api.auto, "set").mockImplementation((method, f) =>
+        set(method, method === "list_agents" ? () => ({ agents, humans: [] }) : f));
+      await page();
+      spy.mockRestore();
+    };
+
+    beforeEach(() => {
+      open = [question(5, ZED), question(6, YAN)];
+      closed = [
+        reply(1, { creator: ZED, status: BlockerStatus.Read, thread_id: null }),
+        reply(2, { creator: YAN, status: BlockerStatus.Read, thread_id: null }),
+      ];
+      waiting = [thread(), thread({ id: 4, agent: YAN, opening: [wrote(41, "And you?")] })];
+    });
+
+    it("shows only its open, waiting and closed ones, chosen in the menu or by a link", async () => {
+      await two();
+      expect(listed()).toEqual(["Question 5?", "Question 6?", "How is it?", "And you?", "Reply 1.", "Reply 2."]);
+      expect([...filter().options].map((o) => o.text)).toEqual(["All agents", "Yan (1)", "Zed (1)"]);
+      expect(screen.getByText("2 open")).toBeTruthy();
+      await act(async () => fireEvent.change(filter(), { target: { value: "Yan" } }));
+      expect(location.search).toBe("?agent=Yan");
+      expect(listed()).toEqual(["Question 6?", "And you?", "Reply 2."]);
+      expect(detail().getByText("Question 6?")).toBeTruthy();
+      expect(screen.getByText("1 open")).toBeTruthy();
+      // As a flag in the sidebar does, on the page already open.
+      await act(async () => go("/blockers?agent=zed"));
+      expect(filter().value).toBe("Zed");
+      expect(listed()).toEqual(["Question 5?", "How is it?", "Reply 1."]);
+      await act(async () => fireEvent.change(filter(), { target: { value: "" } }));
+      expect(location.search).toBe("");
+      expect(listed()).toHaveLength(6);
+    });
+
+    it("drops the thread being read when another agent is chosen", async () => {
+      await two();
+      fireEvent.click(list().getByText("How is it?"));
+      await act(async () => {});
+      expect(detail().getByText("How is it?")).toBeTruthy();
+      await act(async () => fireEvent.change(filter(), { target: { value: "Yan" } }));
+      expect(detail().queryByText("How is it?")).toBeNull();
+      expect(detail().getByText("Question 6?")).toBeTruthy();
+    });
+
+    it("shows everything for an agent that is not one of yours", async () => {
+      go("/blockers?agent=Nobody");
+      await two();
+      expect(filter().value).toBe("");
+      expect(listed()).toHaveLength(6);
+    });
+
+    it("asks for the agent's own when the queue is longer than a page", async () => {
+      go("/blockers?agent=Yan");
+      await two();
+      const asked: Record<string, unknown>[] = [];
+      api.auto.set("list_blockers", (req) => {
+        asked.push(req);
+        if (req.closed_only) return { blockers: [], active_count: 0, has_more: false };
+        if (req.agent) return { blockers: [question(6, YAN), question(70, YAN)], active_count: 2, has_more: false };
+        return { blockers: [question(5, ZED)], active_count: 60, has_more: true, next_after_root_id: null };
+      });
+      await refresh();
+      expect(asked).toContainEqual({ agent: "Yan", limit: 50 });
+      expect(asked).toContainEqual({ agent: "Yan", closed_only: true, limit: 50 });
+      expect(listed().slice(0, 2)).toEqual(["Question 6?", "Question 70?"]);
+      expect(list().queryByText(/More beyond/)).toBeNull();
+    });
+
+    it("suggests the agent for a new thread, and shows all once one opens with another", async () => {
+      go("/blockers?agent=Yan");
+      await two();
+      fireEvent.click(screen.getByRole("button", { name: "New" }));
+      const to = screen.getByLabelText("Agent to start a thread with") as HTMLSelectElement;
+      expect(to.value).toBe("Yan");
+      fireEvent.change(to, { target: { value: "Zed" } });
+      fireEvent.change(screen.getByLabelText("New thread"), { target: { value: "How is it?" } });
+      fireEvent.click(screen.getByRole("button", { name: "Start thread" }));
+      await act(async () => api.take("send_thread").resolve({ thread_id: 3, message_id: 40, replayed: false }));
+      expect(location.search).toBe("");
+      expect(detail().getByText("How is it?")).toBeTruthy();
+    });
+  });
+
   it("reads an informational reply at the first sign of its reader, and keeps it in view", async () => {
     open = [reply(5), reply(6, { thread_id: 4 })];
     await page();

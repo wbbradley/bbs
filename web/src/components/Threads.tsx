@@ -209,12 +209,12 @@ export function OpenThread({ id, onSent, onRefused }: { id: number; onSent: (thr
 export const NEW_THREAD_DRAFT = "thread-new";
 const NEW_THREAD_AGENT = "thread-new-agent";
 
-/** Open a thread with one of your agents. */
-export function NewThread({ onOpened }: { onOpened: (thread: number) => void }) {
+/** Open a thread with one of your agents, at first `suggested`. */
+export function NewThread({ suggested, onOpened }: { suggested?: string; onOpened: (thread: number, agent: string) => void }) {
   const board = useBoard();
   const send = useSendThread();
   const [text, setText] = useState(() => loadDraft(NEW_THREAD_DRAFT));
-  const [picked, setPicked] = useState(() => loadDraft(NEW_THREAD_AGENT));
+  const [picked, setPicked] = useState(() => loadDraft(NEW_THREAD_AGENT) || (suggested ?? ""));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -235,7 +235,7 @@ export function NewThread({ onOpened }: { onOpened: (thread: number) => void }) 
       const thread = await send({ agent }, text);
       saveDraft(NEW_THREAD_DRAFT, "");
       saveDraft(NEW_THREAD_AGENT, "");
-      onOpened(thread);
+      onOpened(thread, agent);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);

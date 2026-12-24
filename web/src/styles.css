@@ -300,6 +300,17 @@ kbd {
   background: var(--selection);
   font-weight: 600;
 }
+div.nav-item {
+  cursor: pointer;
+}
+.nav-agent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  color: inherit;
+}
 .nav-item.send-only .label {
   font-style: italic;
 }
@@ -1239,6 +1250,12 @@ mark {
   display: flex;
   align-items: center;
   gap: 8px;
+  font-size: 12px;
+}
+.page-header .blocker-agent {
+  width: auto;
+  max-width: 14rem;
+  padding: 3px 6px;
   font-size: 12px;
 }
 .blocker-list-title {

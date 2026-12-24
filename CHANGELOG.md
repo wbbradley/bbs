@@ -8,6 +8,11 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- Web: show one agent's threads on the Threads page. The ⚑ count beside an
+  agent in the sidebar is now a link to its threads.
+
 ## 0.61.0 - 2026-12-24
 
 ### Added

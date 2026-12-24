@@ -13,9 +13,9 @@ import { PageHeader } from "../components/PageHeader";
 import { BlockerOptions } from "../components/BlockerOptions";
 import { MicButton } from "../components/Dictation";
 import { CcField, useCc } from "../components/CcPicker";
-import { Link, navigate, paths } from "../router";
-import { useBoard, usePrefs, type BlockerSort } from "../store";
-import { BlockerChoiceMode, BlockerStatus, Kind, type Blocker, type BlockerMutationResponse } from "../types";
+import { go, Link, navigate, paths, useSearch } from "../router";
+import { blockerOrderArgs, useBoard, usePrefs, type BlockerSort } from "../store";
+import { BlockerChoiceMode, BlockerStatus, Kind, type Blocker, type BlockerMutationResponse, type ListBlockersResponse } from "../types";
 import { ago, draftOwnerNow, loadDraft, ownedKey, randomKey, revealDetail, same, saveDraft, storage } from "../util";
 
 /** After a blocker's text changes under the reader, its actions wait this long. */
@@ -74,22 +74,97 @@ export function nearest(selected: number | null, old: number[], now: number[]): 
   return now[Math.min(at, now.length - 1)];
 }
 
+/** The agent whose threads are shown; its id is null until the agents are listed. */
+interface Only {
+  id: number | null;
+  name: string;
+}
+
+/** The agent the address asks for (`?agent=`), if it is one of yours. */
+function useOnly(): Only | null {
+  const { agents, agentsLoaded, me } = useBoard();
+  const name = useSearch().get("agent");
+  if (!name) return null;
+  const agent = agents.find((a) => same(a.name, name) && same(a.owner, me.name));
+  return agent ? { id: agent.id, name: agent.name } : agentsLoaded ? null : { id: null, name };
+}
+
+const isFrom = (only: Only | null, who: { id: number; name: string; kind?: number } | null | undefined) =>
+  !only || (!!who && (who.kind ?? Kind.Agent) === Kind.Agent && (only.id === null ? same(who.name, only.name) : who.id === only.id));
+
+/**
+ * One agent's open blockers, asked for only when the queue has more than its
+ * first page, which may leave some out; null otherwise and until they arrive.
+ */
+function useOpenOf(only: Only | null): ListBlockersResponse | null {
+  const { blockers, has } = useBoard();
+  const [prefs] = usePrefs();
+  const sort = has("blockers-order.v1") ? prefs.blockerSort : "oldest";
+  const agent = blockers?.has_more && only?.id != null ? only.name : null;
+  const [got, setGot] = useState<{ agent: string; page: ListBlockersResponse } | null>(null);
+  useEffect(() => {
+    if (!agent) return;
+    let live = true;
+    rpc<ListBlockersResponse>("list_blockers", { agent, limit: 50, ...blockerOrderArgs(sort) })
+      .then((page) => live && setGot({ agent, page }))
+      // The queue's first page still shows; its next listing asks again.
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [agent, sort, blockers]);
+  return agent && got?.agent === agent ? got.page : null;
+}
+
+/** Whose threads to show, kept in the address so that a link can choose it. */
+function AgentFilter({ only }: { only: Only | null }) {
+  const { agents, createdBlockers, me } = useBoard();
+  const mine = agents
+    .filter((a) => same(a.owner, me.name))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  return (
+    <select
+      className="input blocker-agent"
+      aria-label="Show threads of"
+      value={only?.name ?? ""}
+      onChange={(e) => go(e.target.value ? paths.blockersOf(e.target.value) : paths.blockers, true)}
+    >
+      <option value="">All agents</option>
+      {only && !mine.some((a) => a.name === only.name) && <option value={only.name}>{only.name}</option>}
+      {mine.map((a) => {
+        const open = a.id === null ? 0 : (createdBlockers?.get(a.id) ?? 0);
+        return <option key={a.name} value={a.name}>{a.name}{open > 0 && ` (${open})`}</option>;
+      })}
+    </select>
+  );
+}
+
 export function BlockersPage({ openNav }: PageProps) {
   const board = useBoard();
   const unsupported = board.info !== null && !board.has("blockers-mine.v1");
   const name = threadsName(board.has);
   // The thread shown, by its id: one a link asked for, or that waits for its agent.
-  const [thread, setThread] = useState<number | null>(
-    () => Number(new URLSearchParams(location.search).get("thread")) || null,
+  // It belongs to the filter it was chosen under: another one drops it.
+  const only = useOnly();
+  const filter = only?.name.toLowerCase() ?? "";
+  const [shown, setShown] = useState<{ id: number | null; filter: string }>(
+    () => ({ id: Number(new URLSearchParams(location.search).get("thread")) || null, filter }),
   );
+  const thread = shown.filter === filter ? shown.id : null;
+  const setThread = useCallback((id: number | null) => setShown({ id, filter }), [filter]);
+  const open = !only ? (board.blockers?.active_count ?? 0)
+    : only.id === null ? 0 : (board.createdBlockers?.get(only.id) ?? 0);
   const canWrite = !unsupported && board.has(THREADS);
   // Text left unsent last time is shown again.
   const [writing, setWriting] = useState(() => !!loadDraft(NEW_THREAD_DRAFT));
   return <>
     <PageHeader
       title={name}
-      sub={`${board.blockers?.active_count ?? 0} open`}
-      afterSub={!unsupported && board.has("blockers-order.v1") && <SortControl />}
+      sub={`${open} open`}
+      afterSub={!unsupported && <>
+        <AgentFilter only={only} />
+        {board.has("blockers-order.v1") && <SortControl />}
+      </>}
       openNav={openNav}
     >
       {canWrite && (
@@ -100,15 +175,19 @@ export function BlockersPage({ openNav }: PageProps) {
     </PageHeader>
     {canWrite && writing && (
       <NewThread
-        onOpened={(id) => {
-          setThread(id);
+        suggested={only?.name}
+        onOpened={(id, agent) => {
+          // One with another agent would be missing from the filtered list.
+          const stays = !only || same(only.name, agent);
+          setShown({ id, filter: stays ? filter : "" });
+          if (!stays) go(paths.blockers, true);
           setWriting(false);
         }}
       />
     )}
     {unsupported
       ? <div className="page"><div className="notice warning">The blockers queue needs a newer server (blockers-mine.v1).</div></div>
-      : <section className="blocker-mode" aria-label={name}><Queue thread={thread} setThread={setThread} /></section>}
+      : <section className="blocker-mode" aria-label={name}><Queue only={only} thread={thread} setThread={setThread} /></section>}
   </>;
 }
 
@@ -169,8 +248,8 @@ function SortControl() {
   );
 }
 
-/** Open blockers to answer, then the most recently closed, read only. */
-function Queue({ thread, setThread }: { thread: number | null; setThread: (id: number | null) => void }) {
+/** Open blockers to answer, then the most recently closed, read only; of one agent with `only`. */
+function Queue({ only, thread, setThread }: { only: Only | null; thread: number | null; setThread: (id: number | null) => void }) {
   const board = useBoard();
   // The human this page is for; a write ends as theirs even if another
   // human has signed in by the time it does.
@@ -214,26 +293,31 @@ function Queue({ thread, setThread }: { thread: number | null; setThread: (id: n
 
   // The server's rows, then rows it no longer lists that hold a write's
   // outcome, until dismissed.
-  const listed = (board.blockers?.blockers ?? []).filter((b) => !closedIds.has(b.id));
+  const openOf = useOpenOf(only);
+  const open = openOf ?? board.blockers;
+  const listed = (open?.blockers ?? []).filter((b) => !closedIds.has(b.id) && isFrom(only, b.creator));
   const listedRoots = new Set(listed.map((b) => b.root_id));
   const held = Object.values(kept)
     .filter((k) => !listedRoots.has(k.root))
-    .map((k) => k.row);
+    .map((k) => k.row)
+    .filter((b) => isFrom(only, b.creator));
   const rows = [...listed, ...held];
   const roots = rows.map((b) => b.root_id);
   // A version that closes leaves the open listing, so a change there may add
   // to the closed one.
   const [prefs] = usePrefs();
   const closed = useClosedBlockers(
-    prefs.showClosedBlockers && board.has("blockers-closed-order.v1") && board.blockers !== null,
+    // Not before a filter's agent is known to exist.
+    prefs.showClosedBlockers && board.has("blockers-closed-order.v1") && board.blockers !== null && only?.id !== null,
     `${board.blockers?.active_count}:${listed.map((b) => b.id).join(",")}`,
+    only?.name,
   );
   // Threads whose agent has the turn; one with an earlier reply is in the
   // closed listing too, but shows here.
-  const threads = board.threads ?? [];
-  const waiting = new Set(threads.map((t) => t.id));
+  const threads = (board.threads ?? []).filter((t) => isFrom(only, t.agent));
+  const waiting = new Set((board.threads ?? []).map((t) => t.id));
   const closedRows = (closed.rows ?? []).filter(
-    (b) => !roots.includes(b.root_id) && !(b.thread_id && waiting.has(b.thread_id)),
+    (b) => isFrom(only, b.creator) && !roots.includes(b.root_id) && !(b.thread_id && waiting.has(b.thread_id)),
   );
   // A closed thread the human chose to read; choosing an open one clears it.
   const [reading, setReading] = useState<number | null>(null);
@@ -244,6 +328,18 @@ function Queue({ thread, setThread }: { thread: number | null; setThread: (id: n
   const [picked, setPicked] = useState<number | null>(null);
   // What went wrong with reading or writing in a thread.
   const [problem, setProblem] = useState<string | null>(null);
+  // Another filter starts over: what was being read may not be in it.
+  const filter = only?.name.toLowerCase() ?? "";
+  const filtered = useRef(filter);
+  useEffect(() => {
+    if (filtered.current === filter) return;
+    filtered.current = filter;
+    setReading(null);
+    setInformed(null);
+    setPicked(null);
+    setProblem(null);
+    setDone(null);
+  }, [filter]);
   const read = reading === null ? null
     : informed?.root_id === reading ? informed
     : (closedRows.find((b) => b.root_id === reading) ?? null);
@@ -322,7 +418,8 @@ function Queue({ thread, setThread }: { thread: number | null; setThread: (id: n
   );
   const focusAfterCopy = useCallback(() => focusAnswer(true), [focusAnswer]);
   useEffect(() => {
-    focusAnswer();
+    // Still choosing an agent with the keyboard, perhaps.
+    if (!(document.activeElement instanceof HTMLSelectElement)) focusAnswer();
   }, [target, focusAnswer]);
   useEffect(() => {
     order.current = roots;
@@ -413,7 +510,7 @@ function Queue({ thread, setThread }: { thread: number | null; setThread: (id: n
           <div className="blocker-list">
             <div className="blocker-list-title">Open</div>
             {rows.length === 0 && (
-              <div className="empty">{board.blockers ? (board.has(THREADS) ? "Nothing open." : "No open blockers.") : board.blockersError ?? "Loading…"}</div>
+              <div className="empty">{board.blockers ? only ? `Nothing open from ${only.name}.` : board.has(THREADS) ? "Nothing open." : "No open blockers." : board.blockersError ?? "Loading…"}</div>
             )}
             {rows.map((b) => (
               <div
@@ -440,7 +537,7 @@ function Queue({ thread, setThread }: { thread: number | null; setThread: (id: n
                 <div className="preview">{b.body.split("\n")[0].replace(/[*_`#>]/g, "")}</div>
               </div>
             ))}
-            {board.blockers?.has_more && <div className="blocker-row faint">More beyond the first 50…</div>}
+            {open?.has_more && <div className="blocker-row faint">More beyond the first 50…</div>}
             {threads.length > 0 && <div className="blocker-list-title">Waiting for an agent</div>}
             {threads.map((t) => {
               const answer = t.current?.outcome;
@@ -515,7 +612,7 @@ function Queue({ thread, setThread }: { thread: number | null; setThread: (id: n
                 onDismiss={dismiss}
               />
             ) : (
-              <div className="empty">Nothing needs you.</div>
+              <div className="empty">{only ? `Nothing from ${only.name} needs you.` : "Nothing needs you."}</div>
             )}
             </div>
           </div>

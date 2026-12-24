@@ -13,7 +13,7 @@ import { LaterPage } from "./pages/Later";
 import { GroupsPage } from "./pages/Groups";
 import { SettingsPage } from "./pages/Settings";
 import { TimerPage, TimersPage } from "./pages/Timers";
-import { navigate, paths, usePath } from "./router";
+import { navigate, paths, usePath, useSearch } from "./router";
 import { useBlockerSound } from "./sound";
 import { BoardProvider } from "./store";
 import type { Principal, ServerInfo } from "./types";
@@ -83,11 +83,12 @@ export function App() {
 
 function Shell() {
   const path = usePath();
+  const search = useSearch().toString();
   const [navOpen, setNavOpen] = useState(false);
   const [launcher, setLauncher] = useState(false);
   useBlockerSound();
 
-  useEffect(() => setNavOpen(false), [path]);
+  useEffect(() => setNavOpen(false), [path, search]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.metaKey && !e.ctrlKey && e.key.toLowerCase() === "k") {

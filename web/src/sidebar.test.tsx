@@ -97,8 +97,7 @@ function Queue() {
 
 /** The names and right-hand labels of the sidebar's agent rows, in order. */
 const rows = () =>
-  [...document.querySelectorAll("a.nav-item")]
-    .filter((a) => a.getAttribute("href")?.startsWith("/agents/"))
+  [...document.querySelectorAll('div.nav-item:has(.nav-agent), a.nav-item[href^="/agents/"]')]
     // Without the client mark, which comes first.
     .map((a) => a.textContent!.slice(a.querySelector(".nav-glyph")!.textContent!.length).trim());
 
@@ -134,7 +133,7 @@ describe("the sidebar's agents", () => {
     listings(new Map([[0, page([])]]));
     await show();
     const glyphs = () =>
-      [...document.querySelectorAll("a.nav-item .nav-glyph.agent")].map((g) => [g.textContent, g.getAttribute("title")]);
+      [...document.querySelectorAll(".nav-item .nav-glyph.agent")].map((g) => [g.textContent, g.getAttribute("title")]);
     // None reported yet: the plain diamond.
     expect(glyphs().map(([g]) => g)).toEqual(["◆", "◆", "◆"]);
     const since = "2026-10-27T11:00:00Z";
@@ -176,6 +175,20 @@ describe("the sidebar's agents", () => {
     // Others' agents keep their mail counts; their flags are their own too.
     act(() => api.stream("summary").push({ agents: [summary(MATEO, { unread_messages: 3 }), summary(ZED, { unread_messages: 4 })] }));
     expect(rows()).toEqual(["Frank⚑12h36m ago", "Jefe⚑2now", "Zed", "Mateo@bob⚑1✉3"]);
+  });
+
+  it("link each flag to that agent's threads, and the rest of the row to the agent", async () => {
+    listings(new Map([[0, page([blocker(by(JEFE))])]]));
+    await show();
+    const flag = screen.getByRole("link", { name: "⚑1" });
+    expect(flag.getAttribute("href")).toBe("/blockers?agent=Jefe");
+    // A link inside another is not valid HTML, and would open both.
+    expect(flag.parentElement!.closest("a")).toBeNull();
+    await act(async () => fireEvent.click(flag));
+    expect(location.pathname + location.search).toBe("/blockers?agent=Jefe");
+    await act(async () => fireEvent.click(screen.getByText("now")));
+    expect(location.pathname + location.search).toBe(paths.agent("Jefe"));
+    history.pushState(null, "", "/");
   });
 
   it("show how long ago each last sent or posted, keeping time with no requests of their own", async () => {
@@ -341,14 +354,14 @@ describe("the sidebar's agents", () => {
     api.auto.set("list_agents", () => ({ agents: [bot, JEFE, quiet, ZED, theirs], humans: [] }));
     await show();
     expect(rows()).toEqual(["Jefenow", "Zed", "Announcer", "Bulletin"]);
-    const link = (name: string) => document.querySelector(`a.nav-item[href="${paths.agent(name)}"]`)!;
-    expect(link("Announcer").className).toContain("send-only");
+    const link = (name: string) => document.querySelector(`.nav-item a[href="${paths.agent(name)}"]`)!;
+    expect(link("Announcer").closest(".nav-item")!.className).toContain("send-only");
     expect(link("Announcer").getAttribute("title")).toBe("send-only · posts digests");
     expect(link("Bulletin").getAttribute("title")).toBe("send-only");
-    expect(link("Jefe").className).not.toContain("send-only");
+    expect(link("Jefe").closest(".nav-item")!.className).not.toContain("send-only");
     // Others' send-only agents are italic too.
     fireEvent.click(screen.getByText("show 1"));
-    expect(link("Broadcast").className).toContain("send-only");
+    expect(link("Broadcast").closest(".nav-item")!.className).toContain("send-only");
   });
 
   it("say so when every one of your agents is inactive", async () => {
@@ -415,7 +428,7 @@ describe("the sidebar's agents", () => {
     const pages = new Map([[0, page([blocker(by(ZED)), blocker(by(ZED)), blocker(by(JEFE))])]]);
     listings(pages);
     await show();
-    const names = () => [...document.querySelectorAll("a.nav-item .label .agent")].map((a) => a.textContent);
+    const names = () => [...document.querySelectorAll(".nav-item .label .agent")].map((a) => a.textContent);
     const alphabetical = ["alpha", "Beta", "Frank", "Jefe", "Zed"];
     expect(names()).toEqual(alphabetical);
 
