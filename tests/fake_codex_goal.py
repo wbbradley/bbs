@@ -85,6 +85,11 @@ for line in sys.stdin:
         if scenario not in ["before-ack", "closed-before-ack"]:
             reply(mid, dict(turn=dict(id=root, rootTurnId=root, status="inProgress")))
         start(root)
+        if scenario == "gap-cancel":
+            # Succeeds only once the runner has bound the root turn; until then
+            # it would queue the turn's end.
+            call("bound", root)
+            read_response("bound", True)
         finish(root)
         if scenario == "closed-before-ack":
             start("goal-early")
@@ -101,6 +106,10 @@ for line in sys.stdin:
         if scenario == "gap-exit":
             break
         if scenario == "gap-cancel":
+            # The runner reads this stream in order, so its reply shows that it
+            # has seen the goal as active and the root turn as finished.
+            call("sync", root, "child")
+            read_response("sync", False)
             record("between")
             continue
         start("goal-1")
