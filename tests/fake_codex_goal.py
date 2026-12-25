@@ -101,6 +101,10 @@ for line in sys.stdin:
         if scenario == "gap-exit":
             break
         if scenario == "gap-cancel":
+            # The runner reads this stream in order, so its reply shows that it
+            # has seen the goal as active and the root turn as finished.
+            call("sync", root, "child")
+            read_response("sync", False)
             record("between")
             continue
         start("goal-1")
