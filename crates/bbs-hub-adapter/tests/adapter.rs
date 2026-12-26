@@ -114,6 +114,7 @@ impl Bbs {
                     main,
                     None,
                     Some(integration),
+                    bbs_server::serve::Proxy::default(),
                     &path,
                     Some("bbs"),
                     false,

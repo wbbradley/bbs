@@ -210,6 +210,7 @@ async fn messages_and_directory_round_trip_with_go_hub() {
             main,
             None,
             Some(integration),
+            bbs_server::serve::Proxy::default(),
             &serve_dir,
             Some("bbs"),
             false,

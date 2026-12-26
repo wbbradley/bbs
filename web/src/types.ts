@@ -77,6 +77,20 @@ export interface Message {
   thread_root?: string | null;
   /** threads.v1: the thread its sender wrote it in. */
   thread_id?: number | null;
+  /** origins.v1: where it was sent from, on your and your agents' messages. */
+  origin_address?: string | null;
+  origin_device?: string | null;
+}
+
+/** origins.v1: an address you or an agent of yours called from. */
+export interface SeenOrigin {
+  kind: number;
+  name: string;
+  address: string;
+  /** The device's name then; null when it was not known. */
+  device: string | null;
+  first_seen: string;
+  last_seen: string;
 }
 
 export interface Timer {

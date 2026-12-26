@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { PageProps } from "../App";
+import { DevicesButton } from "../components/Devices";
 import { PageHeader } from "../components/PageHeader";
 import { navigate, paths } from "../router";
 import { sortAgents, useBoard } from "../store";
@@ -47,6 +48,7 @@ export function AgentsPage({ openNav }: PageProps) {
             Everyone's
           </button>
         </div>
+        {scope === "mine" && <DevicesButton />}
         <input
           className="input"
           style={{ width: 200 }}

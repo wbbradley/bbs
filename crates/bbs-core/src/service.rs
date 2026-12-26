@@ -47,7 +47,9 @@ pub use later::{
 mod threads;
 pub use threads::{dismiss_thread, get_thread, list_threads, read_blocker, send_thread};
 mod notes;
+mod origins;
 pub use notes::{MAX_NOTE_BYTES, list_agent_notes, put_agent_note};
+pub use origins::list_origins;
 
 /// Who is calling: the agent owning `token`, else the human named `human`.
 #[derive(Default, Clone)]
@@ -60,6 +62,8 @@ pub struct Caller {
     /// The client's own report of its kind and version, recorded for agents.
     pub client_kind: Option<String>,
     pub client_version: Option<String>,
+    /// Where the call came from. Set by the server, never by the client.
+    pub origin: Option<db::Origin>,
 }
 
 const NO_CALLER: Caller = Caller {
@@ -69,6 +73,7 @@ const NO_CALLER: Caller = Caller {
     require_human_token: false,
     client_kind: None,
     client_version: None,
+    origin: None,
 };
 
 pub fn fmt_time(t: DateTime<Utc>) -> String {
@@ -89,7 +94,14 @@ fn with_ctx<T>(
         now_s: fmt_time(now),
         caller,
     };
+    let before = match &caller.origin {
+        Some(_) => db::last_message_id(&tx)?,
+        None => 0,
+    };
     let out = f(&ctx)?;
+    if let Some(origin) = &caller.origin {
+        db::note_message_origins(&tx, before, origin)?;
+    }
     tx.commit()?;
     Ok(out)
 }
@@ -107,8 +119,24 @@ impl Ctx<'_> {
         fmt_time(self.now - ACTIVE_AT_DEBOUNCE)
     }
 
-    /// Resolve the caller and record activity.
+    /// Resolve the caller and record its activity and where it called from.
     fn actor(&self) -> Result<db::Principal> {
+        let me = self.authenticate()?;
+        if let Some(origin) = &self.caller.origin
+            && db::note_principal_origin(self.conn, &me, origin, &self.now_s, &self.touch_cutoff())?
+        {
+            tracing::info!(
+                name = me.name,
+                kind = ?me.kind,
+                address = origin.address,
+                device = origin.device.as_deref().unwrap_or("-"),
+                "first call from this origin"
+            );
+        }
+        Ok(me)
+    }
+
+    fn authenticate(&self) -> Result<db::Principal> {
         if let Some(token) = &self.caller.token {
             let token = token.trim().to_ascii_lowercase();
             let Some(agent) = db::agent_by_token(self.conn, &token)? else {
@@ -250,6 +278,8 @@ fn message(m: db::MessageView, reader: Option<&str>) -> proto::Message {
         pair_digest: m.pair.map(|p| p.1),
         blocker_id: m.blocker_id,
         thread_id,
+        origin_address: None,
+        origin_device: None,
     }
 }
 
@@ -2644,10 +2674,15 @@ pub fn feed(
             before_id: None,
             ids: None,
         };
-        let messages = db::feed_messages(ctx.conn, req.backlog, &filter)?
+        let mut messages: Vec<_> = db::feed_messages(ctx.conn, req.backlog, &filter)?
             .into_iter()
             .map(|m| message(m, None))
             .collect();
+        let ids: Vec<i64> = messages.iter().map(|m| m.id).collect();
+        let mut origins = db::message_origins_for(ctx.conn, me.id, &ids)?;
+        for m in &mut messages {
+            origins::set(m, origins.remove(&m.id));
+        }
         Ok(proto::FeedSnapshot {
             messages,
             ..Default::default()
@@ -2701,7 +2736,14 @@ fn sync_page(
     let rows = db::feed_messages(conn, req.backlog + 1, &filter)?;
     let ids: Vec<i64> = rows.iter().map(|m| m.id).collect();
     let scopes = db::owned_agent_scopes(conn, human, &ids)?;
-    fill_sync_page(rows, scopes, req.backlog as usize, MAX_SYNC_PAGE_BYTES)
+    let origins = db::message_origins_for(conn, human, &ids)?;
+    fill_sync_page(
+        rows,
+        scopes,
+        origins,
+        req.backlog as usize,
+        MAX_SYNC_PAGE_BYTES,
+    )
 }
 
 /// A message that, with its agents, cannot fit in a sync page by itself.
@@ -2728,6 +2770,7 @@ impl std::error::Error for SyncPageTooLarge {}
 fn fill_sync_page(
     rows: Vec<db::MessageView>,
     mut scopes: HashMap<i64, Vec<(i64, String)>>,
+    mut origins: HashMap<i64, db::Origin>,
     backlog: usize,
     budget: usize,
 ) -> Result<proto::FeedSnapshot> {
@@ -2751,7 +2794,9 @@ fn fill_sync_page(
             caught_up = false;
             break;
         }
-        let row = self::message(row, None);
+        let origin = origins.remove(&row.id);
+        let mut row = self::message(row, None);
+        origins::set(&mut row, origin);
         let size = message::encoded_len(1, &row) + message::encoded_len(3, &scope);
         if bytes + size > budget {
             if page.messages.is_empty() {
@@ -7594,7 +7639,7 @@ mod tests {
         let page = |budget: usize| {
             let rows = db::feed_messages(&conn, 10, &filter).unwrap();
             let scopes = db::owned_agent_scopes(&conn, me, &ids).unwrap();
-            fill_sync_page(rows, scopes, 10, budget)
+            fill_sync_page(rows, scopes, HashMap::new(), 10, budget)
         };
         // The whole snapshot, caught_up and scopes included, exactly.
         let all = page(MAX_SYNC_PAGE_BYTES).unwrap();

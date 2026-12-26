@@ -372,7 +372,7 @@ The current schema version is 42, tracked in SQLite `user_version`; schema 27
 is the Hub entity/address model. Every command that opens a database, other
 than `bbs backup`, checks it first: `bbs serve`, `bbs admin human ...`, and
 every local-mode command. A new database (version 0, such as an empty file) is
-created at schema 42 in one immediate transaction: migrations 1-26, then
+created at schema 43 in one immediate transaction: migrations 1-26, then
 [0027_hub_model.sql](crates/bbs-core/migrations/0027_hub_model.sql) with no
 records, in the namespace `bbs serve --namespace` names (default `bbs`),
 which `bbs_installation` keeps, then the migrations after the Hub model. A
@@ -399,7 +399,9 @@ row's destination with its recipient's namespace; 40 adds `messages.notice`,
 which marks membership notices for `read --wait --skip-notices`; 41 rebuilds
 `later_messages` so a saved message may have no agent yet; 42 adds `threads`
 and `thread_messages`, adds `blockers.informational` and `plain_text`, and
-rebuilds `blocker_events` to allow `read` (see [Threads](#threads)).
+rebuilds `blocker_events` to allow `read` (see [Threads](#threads)); 43 adds
+`origins`, `message_origins` and `principal_origins` (see
+[Origins](#origins)).
 Concurrent openers serialize on the write lock and re-check
 the version under it. Because SQLite ignores the foreign-key
 pragma inside a transaction, the runner disables enforcement before opening
@@ -414,7 +416,7 @@ requires the pre-cutover backup, rollback to a schema-27 release the backup
 taken before schema 28, rollback to a schema-28 release the backup taken
 before schema 29, and rollback to a schema-29 release the backup taken before
 schema 30. Likewise for each later schema: rolling back to a release before
-schema 42 needs the backup taken before it.
+schema 43 needs the backup taken before it.
 
 Every human, agent and group is an entity (`entities`, bound to its native row
 by `entity_local_bindings`) with one default address, `native`. Messages store
@@ -442,6 +444,20 @@ backup copy, because its read-only open of a live WAL database can fail
 without write access to the `-shm` file. The rebuilt `messages` and
 `deliveries` tables keep an equivalent of every earlier index;
 `deliveries_direct` replaces `deliveries_human_dm`.
+
+## Origins
+
+An origin is the network address a call came from with the device name that
+address had then (`origins.v1`). `with_ctx` ties every message a call inserts
+to the call's origin, and resolving the caller records the origin for that
+human or agent, reads included, logging the first call from a new one. The
+origin comes from the server alone: the connection's peer, or behind a proxy
+its PROXY protocol v2 header (`--proxy-listen`) or, for the web UI, the last
+`X-Forwarded-For` entry (`--web-forwarded-for`). Names come from a tailscaled's
+`whois` (`--tailscale-socket`), are cached for a minute, and never hold a call
+up for more than a second or fail it. `ListOrigins` and the feed show a human
+only their own origins and their agents'. An agent's thread replies are
+blockers, not messages, so they carry none.
 
 ## Hub integration stream
 

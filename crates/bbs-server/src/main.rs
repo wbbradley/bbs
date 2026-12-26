@@ -79,6 +79,19 @@ struct Serve {
     /// credential from `bbs admin integration add`. Off when not given.
     #[arg(long, value_name = "ADDR")]
     integration_listen: Option<std::net::SocketAddr>,
+    /// Behind a proxy that sets X-Forwarded-For, take the browser's address
+    /// from it. Only when nothing but that proxy can reach --web.
+    #[arg(long, requires = "web")]
+    web_forwarded_for: bool,
+    /// Also serve on this address for a proxy that opens each connection with
+    /// a PROXY protocol v2 header, which names the caller's address. Only
+    /// that proxy may be able to reach it.
+    #[arg(long, value_name = "ADDR")]
+    proxy_listen: Option<std::net::SocketAddr>,
+    /// Record callers' Tailscale device names, asking the tailscaled
+    /// listening on this socket.
+    #[arg(long, value_name = "PATH")]
+    tailscale_socket: Option<PathBuf>,
     /// Directory holding bbs.db (default: ~/.local/state/bbs).
     #[arg(long)]
     state_dir: Option<PathBuf>,
@@ -143,8 +156,13 @@ async fn run(args: Serve) -> Result<()> {
         args.web.map(|addr| serve::Web {
             addr,
             origin: args.web_origin,
+            forwarded: args.web_forwarded_for,
         }),
         args.integration_listen,
+        serve::Proxy {
+            listen: args.proxy_listen,
+            tailscaled: args.tailscale_socket,
+        },
         &dir,
         args.namespace.as_deref(),
         args.require_human_token,

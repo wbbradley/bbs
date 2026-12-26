@@ -84,6 +84,24 @@ function ThreadNote({ m }: { m: Message }) {
   );
 }
 
+/** The device a message was sent from, by name when known, and its address. */
+function sentFrom(m: Message): string | null {
+  if (!m.origin_address) return null;
+  return m.origin_device ? `${m.origin_device} · ${m.origin_address}` : m.origin_address;
+}
+
+/** Where an agent's message was sent from; your own say so in the tooltip. */
+function OriginNote({ m }: { m: Message }) {
+  const from = sentFrom(m);
+  if (!from || m.from_kind !== Kind.Agent) return null;
+  return <div className="faint origin-note">from {from}</div>;
+}
+
+const when = (m: Message) => {
+  const from = sentFrom(m);
+  return from ? `${fullTime(m.created_at)}\nfrom ${from}` : fullTime(m.created_at);
+};
+
 export const MessageView = memo(function MessageView({
   m,
   me,
@@ -117,7 +135,7 @@ export const MessageView = memo(function MessageView({
     const fromAgent = m.from_kind === (remote ? Kind.Remote : Kind.Agent) && is(m.from_name);
     if (fromMe && toAgent) {
       return (
-        <div className={`msg mine${hl}`} id={id} title={fullTime(m.created_at)}>
+        <div className={`msg mine${hl}`} id={id} title={when(m)}>
           <div className="msg-body">
             <Markdown text={m.body} />
           </div>
@@ -135,10 +153,11 @@ export const MessageView = memo(function MessageView({
     const plain = !m.cc?.length && !m.thread_group && !m.original_from;
     if (fromAgent && !m.to_group && same(m.to_name, me) && plain) {
       return (
-        <div className={`msg reply${hl}`} id={id} title={fullTime(m.created_at)}>
+        <div className={`msg reply${hl}`} id={id} title={when(m)}>
           <div className="msg-body">
             <Markdown text={m.body} />
           </div>
+          <OriginNote m={m} />
           {replyAll}
         </div>
       );
@@ -147,7 +166,7 @@ export const MessageView = memo(function MessageView({
 
   if (mode.kind === "group" && fromMe) {
     return (
-      <div className={`msg mine${hl}`} id={id} title={fullTime(m.created_at)}>
+      <div className={`msg mine${hl}`} id={id} title={when(m)}>
         <div className="msg-body">
           <Markdown text={m.body} />
         </div>
@@ -196,7 +215,7 @@ export const MessageView = memo(function MessageView({
           {m.auto_reply && <span className="faint"> (auto)</span>}
         </span>
         {showTime && (
-          <span className="when" title={fullTime(m.created_at)}>
+          <span className="when" title={when(m)}>
             {clock(m.created_at)}
           </span>
         )}
@@ -205,6 +224,7 @@ export const MessageView = memo(function MessageView({
       <div className="msg-body">
         <Markdown text={m.body} />
       </div>
+      <OriginNote m={m} />
       {unread && <span className="unread">unread</span>}
       {replyAll}
     </div>
