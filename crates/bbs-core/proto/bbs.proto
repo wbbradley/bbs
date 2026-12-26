@@ -158,6 +158,10 @@ service Bbs {
   // Last-write-wins replace of the caller's note on one live agent.
   rpc PutAgentNote(PutAgentNoteRequest) returns (PutAgentNoteResponse);
 
+  // origins.v1: where the caller and the caller's own live agents have
+  // called from. Requires a human caller, and shows nobody else's.
+  rpc ListOrigins(ListOriginsRequest) returns (ListOriginsResponse);
+
   // A human's "Later" queue (later-queue.v1): messages saved for an agent, to
   // send when it is free. All require a human caller, and only that human
   // sees them; an agent sees a message only once it is sent.
@@ -1066,6 +1070,11 @@ message Message {
   // threads.v1: the thread its sender wrote this message in, or answered a
   // blocker in; absent in a cc's copy, as the thread is another agent's.
   optional int64 thread_id = 28;
+  // origins.v1, feed only: the network address this was sent from and, when
+  // known, that device's name at the time. Only on what the reader or an
+  // agent of theirs sent.
+  optional string origin_address = 29;
+  optional string origin_device = 30;
 }
 
 message WaitRequest {
@@ -1333,6 +1342,20 @@ message PutAgentNoteRequest {
   string body = 2;
 }
 message PutAgentNoteResponse { AgentNote note = 1; }
+message ListOriginsRequest {
+  int64 agent_id = 1; // one of the caller's agents; 0 for all and the caller
+}
+message ListOriginsResponse { repeated SeenOrigin origins = 1; } // last seen first
+// An address one human or agent has called from. The same address appears
+// again under another device name if the device was renamed.
+message SeenOrigin {
+  Kind kind = 1;
+  string name = 2;
+  string address = 3;
+  optional string device = 4; // absent when the address had no known name
+  string first_seen = 5;
+  string last_seen = 6; // to within a minute
+}
 // A message saved in a human's "Later" queue.
 message LaterMessage {
   int64 id = 1;

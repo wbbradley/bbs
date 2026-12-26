@@ -8,6 +8,14 @@ under the new package version and its publication date.
 
 ## Unreleased
 
+### Added
+
+- The server records the address each agent and human calls from, and the one
+  each message was sent from. Behind Tailscale it also records the device's
+  name. The web UI shows you your own and your agents', on messages and under
+  **Devices**. New server options: `--proxy-listen`, `--web-forwarded-for` and
+  `--tailscale-socket`.
+
 ## 0.63.0 - 2026-12-24
 
 ### Changed

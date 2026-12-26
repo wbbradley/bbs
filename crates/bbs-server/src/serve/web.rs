@@ -67,6 +67,7 @@ pub async fn serve(
     listener: tokio::net::TcpListener,
     server: Server,
     boundary: Boundary,
+    forwarded: bool,
 ) -> Result<()> {
     let state = server.0.clone();
     let app = Arc::new(App {
@@ -84,6 +85,11 @@ pub async fn serve(
         .fallback(static_file)
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app);
+    let router = if forwarded {
+        router.layer(middleware::from_fn(forwarded_peer))
+    } else {
+        router
+    };
     axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
@@ -91,6 +97,29 @@ pub async fn serve(
     .with_graceful_shutdown(async move { state.stopping().await })
     .await
     .context("serving the web UI")
+}
+
+/// Put the address the proxy forwarded for in place of the proxy's own. The
+/// proxy appends the address it saw, so only the last entry is its word; a
+/// request without a readable one keeps the proxy's.
+async fn forwarded_peer(
+    mut req: axum::extract::Request,
+    next: middleware::Next,
+) -> axum::response::Response {
+    let client = req
+        .headers()
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit(',').next())
+        .and_then(|v| v.trim().parse::<std::net::IpAddr>().ok());
+    if let Some(ip) = client {
+        // The browser's port is not forwarded.
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::new(ip, 0)));
+    }
+    next.run(req).await
 }
 
 struct App {
@@ -697,6 +726,7 @@ async fn rpc(
         "cancel_blocker" => cancel_blocker,
         "list_agent_notes" => list_agent_notes,
         "put_agent_note" => put_agent_note,
+        "list_origins" => list_origins,
         "send_thread" => send_thread,
         "list_threads" => list_threads,
         "get_thread" => get_thread,

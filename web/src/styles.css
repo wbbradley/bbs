@@ -668,6 +668,13 @@ table.list td.num {
 table.list td.name {
   white-space: nowrap;
 }
+.devices {
+  overflow-x: auto;
+}
+.origin-note {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
 table.list .status {
   color: var(--muted);
   max-width: 420px;

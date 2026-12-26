@@ -338,6 +338,89 @@ fn humans_sign_in_with_their_token_and_use_the_api() {
     assert!(out.header("set-cookie").unwrap().contains("Max-Age=0"));
 }
 
+/// A proxy that opens each connection with a PROXY v2 header for a caller at
+/// 100.64.0.9; its address.
+fn proxy_to(target: String) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            let mut server = TcpStream::connect(&target).unwrap();
+            let mut header = b"\r\n\r\n\0\r\nQUIT\n\x21\x11\0\x0c".to_vec();
+            header.extend([100, 64, 0, 9, 127, 0, 0, 1, 0, 80, 0, 80]);
+            server.write_all(&header).unwrap();
+            let (mut up, mut down) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut up, &mut server);
+                let _ = server.shutdown(std::net::Shutdown::Write);
+            });
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut down, &mut client);
+                let _ = client.shutdown(std::net::Shutdown::Write);
+            });
+        }
+    });
+    addr
+}
+
+#[test]
+fn proxied_callers_are_seen_at_their_own_address() {
+    // Reserved by binding, then freed for the server to take.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxied = free.local_addr().unwrap().to_string();
+    drop(free);
+    let server = Server::start_with(
+        "origins",
+        &["--proxy-listen", &proxied, "--web-forwarded-for"],
+    );
+    let token = server.human("ada");
+
+    let client = server.home.join("client");
+    std::fs::create_dir_all(&client).unwrap();
+    let mut init = Command::new(bbs())
+        .args([
+            "init",
+            "--server",
+            &proxy_to(proxied),
+            "--human-token-stdin",
+        ])
+        .env("HOME", &client)
+        .env_remove("BBS_SERVER")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    init.stdin
+        .take()
+        .unwrap()
+        .write_all(token.as_bytes())
+        .unwrap();
+    let out = init.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+
+    // Only the last entry is the proxy's word; the first is the browser's.
+    let cookie = sign_in(&server, "ada", &token);
+    let r = server.request(
+        "POST",
+        "/api/rpc/list_origins",
+        &[CSRF, &cookie, "x-forwarded-for: 1.2.3.4, 100.64.0.7"],
+        "{}",
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    let seen = r.json();
+    let addresses: Vec<_> = seen["origins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["address"].as_str().unwrap())
+        .collect();
+    assert!(addresses.contains(&"100.64.0.9"), "{addresses:?}");
+    assert!(addresses.contains(&"100.64.0.7"), "{addresses:?}");
+    assert!(!addresses.contains(&"1.2.3.4"), "{addresses:?}");
+}
+
 #[test]
 fn calls_need_the_csrf_header_and_a_valid_session() {
     let server = Server::start("guards");

@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -29,6 +29,7 @@ mod call_log;
 mod credentials;
 mod integration;
 mod mail;
+mod origin;
 mod web;
 
 /// SQLite's page cache for the server's connection, in KiB: enough to keep the
@@ -63,6 +64,17 @@ const ACTIVITY_BATCH_WAIT: Duration = Duration::from_millis(50);
 pub struct Web {
     pub addr: SocketAddr,
     pub origin: Option<String>,
+    /// Take the caller's address from the proxy's X-Forwarded-For.
+    pub forwarded: bool,
+}
+
+/// A proxy in front of the server that says where its callers are.
+#[derive(Default)]
+pub struct Proxy {
+    /// Also serve gRPC here, to connections opening with a PROXY header.
+    pub listen: Option<SocketAddr>,
+    /// The socket of a tailscaled that knows its callers' device names.
+    pub tailscaled: Option<PathBuf>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -70,6 +82,7 @@ pub async fn run(
     listen: SocketAddr,
     web: Option<Web>,
     integration: Option<SocketAddr>,
+    proxy: Proxy,
     dir: &Path,
     namespace: Option<&str>,
     require_human_token: bool,
@@ -87,6 +100,7 @@ pub async fn run(
         listen,
         web,
         integration,
+        proxy,
         dir,
         require_human_token,
         protocol,
@@ -101,6 +115,7 @@ async fn serve(
     listen: SocketAddr,
     web: Option<Web>,
     integration: Option<SocketAddr>,
+    proxy: Proxy,
     dir: &Path,
     require_human_token: bool,
     protocol: Policy,
@@ -119,11 +134,19 @@ async fn serve(
                 .await
                 .with_context(|| format!("binding {}", web.addr))?;
             let boundary = web::Boundary::new(listener.local_addr()?, web.origin.as_deref())?;
-            Some((listener, boundary))
+            Some((listener, boundary, web.forwarded))
         }
         None => None,
     };
     let integration = match integration {
+        Some(addr) => Some(
+            tokio::net::TcpListener::bind(addr)
+                .await
+                .with_context(|| format!("binding {addr}"))?,
+        ),
+        None => None,
+    };
+    let proxied = match proxy.listen {
         Some(addr) => Some(
             tokio::net::TcpListener::bind(addr)
                 .await
@@ -156,6 +179,7 @@ async fn serve(
         timer_limits,
         clock: Arc::new(Utc::now),
         integrations: Default::default(),
+        origins: origin::Origins::new(proxy.tailscaled),
     });
     // A new recommendation, as from a deploy, may leave humans behind.
     state.notify_behind_clients(&mut state.lock_conn());
@@ -164,12 +188,20 @@ async fn serve(
     tokio::spawn(integration::sweep(state.clone()));
     let (health, health_service) = tonic_health::server::health_reporter();
     health.set_serving::<BbsServer<Server>>().await;
+    let (_none, mut proxied_conns) = mpsc::channel(1);
+    let proxy_addr = proxied.as_ref().map(|l| l.local_addr()).transpose()?;
+    if let Some(listener) = proxied {
+        proxied_conns = origin::accept_proxied(listener);
+    }
+    let incoming = TcpListenerStream::new(listener)
+        .map(|conn| conn.map(origin::Conn::direct))
+        .merge(ReceiverStream::new(proxied_conns));
     let server = tonic::transport::Server::builder()
         .http2_keepalive_interval(Some(KEEPALIVE_INTERVAL))
         .http2_keepalive_timeout(Some(KEEPALIVE_TIMEOUT))
         .add_service(health_service)
         .add_service(BbsServer::new(Server(state.clone())))
-        .serve_with_incoming_shutdown(TcpListenerStream::new(listener), state.stopping());
+        .serve_with_incoming_shutdown(incoming, state.stopping());
     tokio::pin!(server);
     // Tests read this line to learn the port when listening on port 0.
     println!("bbs serve listening on {addr}");
@@ -177,7 +209,7 @@ async fn serve(
     // fails, `serve` exits with its error rather than carry on without it.
     type WebUi = std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>;
     let mut web_ui: Option<WebUi> = match web {
-        Some((listener, boundary)) => {
+        Some((listener, boundary, forwarded)) => {
             let web_addr = listener.local_addr()?;
             println!("bbs serve web UI on http://{web_addr}");
             tracing::info!(%web_addr, origin = %boundary.origin(), "serving web UI");
@@ -185,10 +217,14 @@ async fn serve(
                 listener,
                 Server(state.clone()),
                 boundary,
+                forwarded,
             )))
         }
         None => None,
     };
+    if let Some(proxy_addr) = proxy_addr {
+        tracing::info!(%proxy_addr, "serving proxied connections");
+    }
     type Listener = std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>;
     let mut integration: Option<Listener> = match integration {
         Some(listener) => {
@@ -339,6 +375,7 @@ struct State {
     clock: Clock,
     /// Open integration streams, so RPCs can ask their adapters.
     integrations: integration::Sessions,
+    origins: origin::Origins,
 }
 
 type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
@@ -522,6 +559,24 @@ impl State {
             ));
         }
         Ok(())
+    }
+
+    /// Who is calling and from where, once their address is allowed to try.
+    fn identify<T>(
+        self: &Arc<Self>,
+        req: &Request<T>,
+    ) -> impl Future<Output = Result<(Option<IpAddr>, Caller), Status>> + Send + use<T> {
+        let state = self.clone();
+        let remote = req.remote_addr();
+        let mut caller = caller(req, self.require_human_token);
+        async move {
+            let peer = remote.map(|addr| addr.ip());
+            state.enforce_auth_rate(peer, &caller).await?;
+            if let Some(remote) = remote {
+                caller.origin = Some(state.origins.of(remote).await);
+            }
+            Ok((peer, caller))
+        }
     }
 
     async fn enforce_auth_rate(
@@ -880,6 +935,7 @@ fn caller<T>(req: &Request<T>, require_human_token: bool) -> Caller {
         require_human_token,
         client_kind: get("bbs-client-kind").filter(|k| crate::protocol::recordable_client_kind(k)),
         client_version: get("bbs-client-version"),
+        origin: None,
     }
 }
 
@@ -903,9 +959,8 @@ impl Server {
         let args = req.get_ref();
         service::hub_groups::check_thread_args(&args.thread_root, &args.in_reply_to)
             .map_err(Status::invalid_argument)?;
-        let peer = req.remote_addr().map(|addr| addr.ip());
-        let caller = Arc::new(caller(req, self.0.require_human_token));
-        self.0.enforce_auth_rate(peer, &caller).await?;
+        let (peer, caller) = self.0.identify(req).await?;
+        let caller = Arc::new(caller);
         let group = req.get_ref().group.clone().unwrap_or_default();
         let dir = proto::RemoteDirectoryRequest {
             namespace: group.namespace.clone(),
@@ -953,9 +1008,8 @@ impl Server {
     {
         self.0.protocol.validate(req.metadata())?;
         let result = async {
-            let peer = req.remote_addr().map(|addr| addr.ip());
-            let caller = Arc::new(caller(&req, self.0.require_human_token));
-            self.0.enforce_auth_rate(peer, &caller).await?;
+            let (peer, caller) = self.0.identify(&req).await?;
+            let caller = Arc::new(caller);
             if self.0.require_human_token && matches!(rpc, "ensure_human" | "add_human") {
                 return Err(Status::permission_denied(
                     "human accounts must be provisioned with local `bbs admin human` commands",
@@ -1026,9 +1080,8 @@ impl Server {
     ) -> Result<Response<BoxStream<R::Snapshot>>, Status> {
         self.0.protocol.validate(req.metadata())?;
         let result = async {
-            let peer = req.remote_addr().map(|addr| addr.ip());
-            let caller = Arc::new(caller(&req, self.0.require_human_token));
-            self.0.enforce_auth_rate(peer, &caller).await?;
+            let (peer, caller) = self.0.identify(&req).await?;
+            let caller = Arc::new(caller);
             let req = req.into_inner();
             let state = self.0.clone();
             let c = caller.clone();
@@ -1504,9 +1557,7 @@ impl Bbs for Server {
     ) -> Result<Response<Self::WaitForMailStream>, Status> {
         self.0.protocol.validate(req.metadata())?;
         let result = async {
-            let peer = req.remote_addr().map(|addr| addr.ip());
-            let caller = caller(&req, self.0.require_human_token);
-            self.0.enforce_auth_rate(peer, &caller).await?;
+            let (peer, caller) = self.0.identify(&req).await?;
             let req = req.into_inner();
             let c = caller.clone();
             let m = req.mailbox.clone();
@@ -1601,6 +1652,14 @@ impl Bbs for Server {
             service::list_agent_notes,
         )
         .await
+    }
+
+    async fn list_origins(
+        &self,
+        req: Request<proto::ListOriginsRequest>,
+    ) -> Result<Response<proto::ListOriginsResponse>, Status> {
+        self.unary("list_origins", req, Effect::Query, service::list_origins)
+            .await
     }
 
     async fn put_agent_note(
@@ -1791,9 +1850,8 @@ impl Bbs for Server {
     ) -> Result<Response<proto::PostActivityResponse>, Status> {
         self.0.protocol.validate(req.metadata())?;
         let result = async {
-            let peer = req.remote_addr().map(|addr| addr.ip());
-            let caller = Arc::new(caller(&req, self.0.require_human_token));
-            self.0.enforce_auth_rate(peer, &caller).await?;
+            let (peer, caller) = self.0.identify(&req).await?;
+            let caller = Arc::new(caller);
             let state = self.0.clone();
             // Each batch is what arrived together, stored in one transaction.
             let batches = req
@@ -2020,9 +2078,8 @@ impl Bbs for Server {
         const RPC: &str = "remote_directory";
         self.0.protocol.validate(req.metadata())?;
         let result = async {
-            let peer = req.remote_addr().map(|addr| addr.ip());
-            let caller = Arc::new(caller(&req, self.0.require_human_token));
-            self.0.enforce_auth_rate(peer, &caller).await?;
+            let (peer, caller) = self.0.identify(&req).await?;
+            let caller = Arc::new(caller);
             let req = req.into_inner();
             let c = caller.clone();
             let routed = self
@@ -2084,9 +2141,8 @@ impl Bbs for Server {
         const RPC: &str = "find";
         self.0.protocol.validate(req.metadata())?;
         let result = async {
-            let peer = req.remote_addr().map(|addr| addr.ip());
-            let caller = Arc::new(caller(&req, self.0.require_human_token));
-            self.0.enforce_auth_rate(peer, &caller).await?;
+            let (peer, caller) = self.0.identify(&req).await?;
+            let caller = Arc::new(caller);
             let req = req.into_inner();
             let c = caller.clone();
             let enrolled = integration::enrolled(&self.0);
@@ -2156,9 +2212,8 @@ impl Bbs for Server {
         const RPC: &str = "hub_groups";
         self.0.protocol.validate(req.metadata())?;
         let result = async {
-            let peer = req.remote_addr().map(|addr| addr.ip());
-            let caller = Arc::new(caller(&req, self.0.require_human_token));
-            self.0.enforce_auth_rate(peer, &caller).await?;
+            let (peer, caller) = self.0.identify(&req).await?;
+            let caller = Arc::new(caller);
             let req = req.into_inner();
             let c = caller.clone();
             let enrolled = integration::enrolled(&self.0);
@@ -2215,9 +2270,8 @@ impl Bbs for Server {
         const RPC: &str = "hub_group";
         self.0.protocol.validate(req.metadata())?;
         let result = async {
-            let peer = req.remote_addr().map(|addr| addr.ip());
-            let caller = Arc::new(caller(&req, self.0.require_human_token));
-            self.0.enforce_auth_rate(peer, &caller).await?;
+            let (peer, caller) = self.0.identify(&req).await?;
+            let caller = Arc::new(caller);
             let req = req.into_inner();
             let senders = req.senders;
             let thread_reply = req.thread_reply;
@@ -2292,9 +2346,8 @@ impl Bbs for Server {
         const RPC: &str = "hub_group_history";
         self.0.protocol.validate(req.metadata())?;
         let result = async {
-            let peer = req.remote_addr().map(|addr| addr.ip());
-            let caller = Arc::new(caller(&req, self.0.require_human_token));
-            self.0.enforce_auth_rate(peer, &caller).await?;
+            let (peer, caller) = self.0.identify(&req).await?;
+            let caller = Arc::new(caller);
             let req = req.into_inner();
             let c = caller.clone();
             let enrolled = integration::enrolled(&self.0);
@@ -2368,9 +2421,8 @@ impl Bbs for Server {
         const RPC: &str = "plan_reply";
         self.0.protocol.validate(req.metadata())?;
         let result = async {
-            let peer = req.remote_addr().map(|addr| addr.ip());
-            let caller = Arc::new(caller(&req, self.0.require_human_token));
-            self.0.enforce_auth_rate(peer, &caller).await?;
+            let (peer, caller) = self.0.identify(&req).await?;
+            let caller = Arc::new(caller);
             let req = req.into_inner();
             let c = caller.clone();
             let step = match self.0.call(move |conn| replies::plan(conn, &c, &req)).await {
@@ -2505,9 +2557,8 @@ impl Bbs for Server {
         const RPC: &str = "find_context";
         self.0.protocol.validate(req.metadata())?;
         let result = async {
-            let peer = req.remote_addr().map(|addr| addr.ip());
-            let caller = Arc::new(caller(&req, self.0.require_human_token));
-            self.0.enforce_auth_rate(peer, &caller).await?;
+            let (peer, caller) = self.0.identify(&req).await?;
+            let caller = Arc::new(caller);
             let req = req.into_inner();
             let c = caller.clone();
             let enrolled = integration::enrolled(&self.0);
@@ -2594,6 +2645,7 @@ mod tests {
                 timer_limits: TimerLimits::default(),
                 clock: Arc::new(Utc::now),
                 integrations: Default::default(),
+                origins: Default::default(),
             });
             Self {
                 server: Server(state),
@@ -2861,6 +2913,7 @@ mod tests {
                 timer_limits: TimerLimits::default(),
                 clock: Arc::new(Utc::now),
                 integrations: Default::default(),
+                origins: Default::default(),
             });
             let snapshot = || {
                 let conn = state.conn.lock().unwrap();
@@ -3078,6 +3131,7 @@ mod tests {
             timer_limits: TimerLimits::default(),
             clock: Arc::new(Utc::now),
             integrations: Default::default(),
+            origins: Default::default(),
         });
         (state, [will, ana, bo])
     }
@@ -3324,6 +3378,7 @@ mod tests {
             timer_limits: TimerLimits::default(),
             clock: Arc::new(Utc::now),
             integrations: Default::default(),
+            origins: Default::default(),
         });
         let slot = Slot::claim(&state, &me, None, address).unwrap();
         let (tx, mut rx) = mpsc::channel(16);
@@ -3421,6 +3476,7 @@ mod tests {
             timer_limits: TimerLimits::default(),
             clock: Arc::new(Utc::now),
             integrations: Default::default(),
+            origins: Default::default(),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
@@ -3501,6 +3557,7 @@ mod tests {
                 timer_limits: TimerLimits::default(),
                 clock: Arc::new(Utc::now),
                 integrations: Default::default(),
+                origins: Default::default(),
             });
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap().to_string();
@@ -3617,6 +3674,7 @@ mod tests {
             timer_limits: TimerLimits::default(),
             clock: Arc::new(Utc::now),
             integrations: Default::default(),
+            origins: Default::default(),
         });
         let server = Server(state.clone());
         let request = || {
@@ -3731,6 +3789,7 @@ mod tests {
                 timer_limits: TimerLimits::default(),
                 clock: Arc::new(Utc::now),
                 integrations: Default::default(),
+                origins: Default::default(),
             });
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap().to_string();
@@ -3878,6 +3937,7 @@ mod tests {
                 timer_limits: TimerLimits::default(),
                 clock: Arc::new(Utc::now),
                 integrations: Default::default(),
+                origins: Default::default(),
             });
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap().to_string();
@@ -3964,6 +4024,7 @@ mod tests {
             timer_limits: TimerLimits::default(),
             clock: Arc::new(Utc::now),
             integrations: Default::default(),
+            origins: Default::default(),
         });
         let status = state
             .call(|_| -> Result<()> { Err(service::SyncPageTooLarge { message_id: 7 }.into()) })
@@ -3997,6 +4058,7 @@ mod tests {
             timer_limits: TimerLimits::default(),
             clock: Arc::new(Utc::now),
             integrations: Default::default(),
+            origins: Default::default(),
         });
         let (started, active) = tokio::sync::oneshot::channel();
         let (finish, release) = std::sync::mpsc::channel();
@@ -4069,6 +4131,7 @@ mod tests {
             timer_limits: TimerLimits::default(),
             clock: Arc::new(Utc::now),
             integrations: Default::default(),
+            origins: Default::default(),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -4377,6 +4440,7 @@ mod tests {
             timer_limits: TimerLimits::default(),
             clock: Arc::new(move || *clock.lock().unwrap()),
             integrations: Default::default(),
+            origins: Default::default(),
         });
         let mut changes = state.notify.subscribe();
         // Wait for the scheduler to commit what `done` checks for. It bumps

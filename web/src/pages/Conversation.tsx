@@ -11,6 +11,7 @@ import { GoalDialog, GoalStrip } from "../components/Goal";
 import { FocusMark, FocusToggle } from "../components/Focus";
 import { MessageView } from "../components/MessageView";
 import { LaterDrawer } from "../components/LaterDrawer";
+import { DevicesButton } from "../components/Devices";
 import { NoteDrawer, type NoteHandle } from "../components/NoteDrawer";
 import { PageHeader } from "../components/PageHeader";
 import { Timeline } from "../components/Timeline";
@@ -413,6 +414,7 @@ export function Conversation({ agent, openNav }: { agent: string } & PageProps) 
                 Later{laterCount > 0 ? ` (${laterCount})` : ""}
               </button>
             )}
+            {owned && noteId !== null && <DevicesButton agent={{ id: noteId, name: agent }} />}
             {owned && info && !info.goal && info.goal_reported_at && board.has("agent-goal.v1") && (
               <button className="btn small" onClick={() => setGoalOpen("new")} title="Give the agent a goal to work toward across turns">
                 Goal

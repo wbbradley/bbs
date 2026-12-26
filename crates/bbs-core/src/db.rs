@@ -74,6 +74,7 @@ const POST_HUB_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0040_message_notices.sql"),
     include_str!("../migrations/0041_later_unassigned.sql"),
     include_str!("../migrations/0042_threads.sql"),
+    include_str!("../migrations/0043_origins.sql"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,6 +178,145 @@ pub fn note_agent_client(
     )?;
     if changed > 0 {
         CLIENT_CHANGED.with(|c| c.set(true));
+    }
+    Ok(())
+}
+
+/// Where a call came from, as the server saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    pub address: String,
+    /// The device's name on the network, when it could be looked up.
+    pub device: Option<String>,
+}
+
+fn origin_id(conn: &Connection, origin: &Origin) -> Result<i64> {
+    let device = origin.device.as_deref().unwrap_or_default();
+    conn.prepare_cached("INSERT OR IGNORE INTO origins (address, device) VALUES (?1, ?2)")?
+        .execute(params![origin.address, device])?;
+    Ok(conn
+        .prepare_cached("SELECT id FROM origins WHERE address = ?1 AND device = ?2")?
+        .query_row(params![origin.address, device], |r| r.get(0))?)
+}
+
+/// Record that `who` called from `origin`; true if it never had before.
+/// `last_seen` is rewritten only once it is older than `stale_before`.
+pub fn note_principal_origin(
+    conn: &Connection,
+    who: &Principal,
+    origin: &Origin,
+    now: &str,
+    stale_before: &str,
+) -> Result<bool> {
+    let kind = match who.kind {
+        Kind::Agent => "agent",
+        Kind::Human => "human",
+    };
+    let id = origin_id(conn, origin)?;
+    let new = conn
+        .prepare_cached(
+            "INSERT OR IGNORE INTO principal_origins
+                 (kind, principal_id, origin_id, first_seen, last_seen)
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+        )?
+        .execute(params![kind, who.id, id, now])?
+        > 0;
+    if !new {
+        conn.prepare_cached(
+            "UPDATE principal_origins SET last_seen = ?4
+             WHERE kind = ?1 AND principal_id = ?2 AND origin_id = ?3 AND last_seen < ?5",
+        )?
+        .execute(params![kind, who.id, id, now, stale_before])?;
+    }
+    Ok(new)
+}
+
+/// An origin one human or agent called from.
+pub struct SeenOrigin {
+    pub kind: Kind,
+    pub name: String,
+    pub origin: Origin,
+    pub first_seen: String,
+    pub last_seen: String,
+}
+
+/// Where `agent`, or else `human` and their live agents, called from, last
+/// seen first.
+pub fn seen_origins(conn: &Connection, human: i64, agent: Option<i64>) -> Result<Vec<SeenOrigin>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT p.kind, coalesce(a.name, h.name), o.address, nullif(o.device, ''),
+                p.first_seen, p.last_seen
+         FROM principal_origins p JOIN origins o ON o.id = p.origin_id
+         LEFT JOIN agents a ON p.kind = 'agent' AND a.id = p.principal_id
+         LEFT JOIN humans h ON p.kind = 'human' AND h.id = p.principal_id
+         WHERE (p.kind = 'human' AND p.principal_id = ?1 AND ?2 IS NULL)
+            OR (p.kind = 'agent' AND a.retired_at IS NULL AND (?2 IS NULL OR a.id = ?2)
+                AND p.principal_id IN (SELECT agent_id FROM agent_owners WHERE human_id = ?1))
+         ORDER BY p.last_seen DESC, p.origin_id DESC",
+    )?;
+    let rows = stmt.query_map(params![human, agent], |r| {
+        Ok(SeenOrigin {
+            kind: match r.get_ref(0)?.as_str()? {
+                "agent" => Kind::Agent,
+                _ => Kind::Human,
+            },
+            name: r.get(1)?,
+            origin: Origin {
+                address: r.get(2)?,
+                device: r.get(3)?,
+            },
+            first_seen: r.get(4)?,
+            last_seen: r.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The origins of those of `messages` that `human` or an agent of theirs sent.
+pub fn message_origins_for(
+    conn: &Connection,
+    human: i64,
+    messages: &[i64],
+) -> Result<HashMap<i64, Origin>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT o.address, nullif(o.device, '') FROM message_origins mo
+         JOIN origins o ON o.id = mo.origin_id
+         JOIN messages m ON m.id = mo.message_id
+         JOIN entity_addresses sa ON sa.id = m.sender_address_id
+         JOIN entity_local_bindings sb ON sb.entity_id = sa.entity_id
+         LEFT JOIN agent_owners ow ON ow.agent_id = sb.agent_id
+         WHERE mo.message_id = ?2 AND (sb.human_id = ?1 OR ow.human_id = ?1)",
+    )?;
+    let mut out = HashMap::new();
+    for &id in messages {
+        let origin = stmt
+            .query_row([human, id], |r| {
+                Ok(Origin {
+                    address: r.get(0)?,
+                    device: r.get(1)?,
+                })
+            })
+            .optional()?;
+        out.extend(origin.map(|origin| (id, origin)));
+    }
+    Ok(out)
+}
+
+pub fn last_message_id(conn: &Connection) -> Result<i64> {
+    Ok(conn
+        .prepare_cached("SELECT COALESCE(MAX(id), 0) FROM messages")?
+        .query_row([], |r| r.get(0))?)
+}
+
+/// Record `origin` for every message added after message `after`.
+pub fn note_message_origins(conn: &Connection, after: i64, origin: &Origin) -> Result<()> {
+    if last_message_id(conn)? > after {
+        let id = origin_id(conn, origin)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO message_origins (message_id, origin_id)
+             SELECT id, ?2 FROM messages WHERE id > ?1",
+            [after, id],
+        )?;
     }
     Ok(())
 }

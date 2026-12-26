@@ -45,6 +45,7 @@ pub const THREADS: &str = "threads.v1";
 pub const BLOCKER_CHOICES: &str = "blocker-choices.v1";
 /// Goal proposals: blockers whose approval sets the agent's goal.
 pub const BLOCKER_GOALS: &str = "blocker-goals.v1";
+pub const ORIGINS: &str = "origins.v1";
 pub const AGENT_NOTES: &str = "agent-notes.v1";
 pub const SEND_REQUEST_KEY: &str = "send-request-key.v1";
 /// D138: a send with cc; an older server would drop the cc.
@@ -456,6 +457,20 @@ impl Backend {
             Backend::Local(l) => service::list_agent_notes(&mut l.conn, &l.caller, req),
             Backend::Remote(r) => rpc!(r, list_agent_notes, req, &[AGENT_NOTES])
                 .map_err(|e| missing_rpc(e, AGENT_NOTES)),
+        }
+    }
+
+    /// Where the caller and their agents have called from; requires origins.v1
+    /// and a human caller.
+    pub async fn list_origins(
+        &mut self,
+        req: proto::ListOriginsRequest,
+    ) -> Result<proto::ListOriginsResponse> {
+        match self {
+            Backend::Local(l) => service::list_origins(&mut l.conn, &l.caller, req),
+            Backend::Remote(r) => {
+                rpc!(r, list_origins, req, &[ORIGINS]).map_err(|e| missing_rpc(e, ORIGINS))
+            }
         }
     }
 
